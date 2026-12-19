@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <optional>
 #include <string>
@@ -426,4 +427,44 @@ inline std::vector<BodyPart> relayed_failure_parts(bool ambient, const std::vect
     if (part.content_type != "application/sdp" && !part.content_type.ends_with("-signed+xml")) relayed.push_back(part);
   return relayed;
 }
+//------------------------------------------------------------------------------
+// TS 24.379 and TS 24.281 clause 6.3.3.2.3.2 step 7: the controlling function's SIP 200 (OK) to the initial INVITE
+// "shall include Warning header field(s) received in incoming responses to the SIP INVITE request". Appends the values
+// of the Warning header fields of one such response (names compared case-insensitively) to `kept`, each value once.
+inline void append_received_warnings(std::vector<std::string> &kept, const std::vector<SipHeader> &headers) {
+  for (const auto &header : headers) {
+    if (header.name.size() != 7) continue;
+    std::string name = header.name;
+    for (auto &character : name) character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+    if (name != "warning" || header.value.empty()) continue;
+    if (std::find(kept.begin(), kept.end(), header.value) == kept.end()) kept.push_back(header.value);
+  }
+}
+
+//------------------------------------------------------------------------------
+// The Warning header field values of the invitees' provisional and successful responses (append_received_warnings),
+// kept per invitee: TS 24.281 clause 9.2.1.5.1 p3 2) and p4 1) (TS 24.379 clause 10.1.1.5.1, the twin), the
+// non-controlling function caches each client's 183 (Session Progress) and 200 (OK) responses, and on a client's SIP
+// 3xx, 4xx, 5xx or 6xx response p5 2) "shall remove the cached provisional responses received from the [MCVideo]
+// client" (drop): its Warning no longer reaches the 200 (OK) to the controlling function (clause 6.3.3.2.3.2 step 7,
+// values). A value received from two invitees stays while one of them keeps it.
+struct ReceivedWarnings {
+  std::vector<std::pair<std::string, std::string>> kept; // (invitee, Warning value), in order of receipt
+  void add(const std::string &from, const std::vector<SipHeader> &headers) {
+    std::vector<std::string> values;
+    append_received_warnings(values, headers);
+    for (auto &value : values)
+      if (std::find(kept.begin(), kept.end(), std::pair{from, value}) == kept.end()) kept.emplace_back(from, value);
+  }
+  void drop(const std::string &from) {
+    std::erase_if(kept, [&](const auto &entry) { return entry.first == from; });
+  }
+  std::vector<std::string> values() const {
+    std::vector<std::string> all;
+    for (const auto &[from, value] : kept)
+      if (std::find(all.begin(), all.end(), value) == all.end()) all.push_back(value);
+    return all;
+  }
+};
+
 } // namespace mcx

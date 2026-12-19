@@ -117,8 +117,10 @@ public:
   // identifier, its negotiated "mc_queueing", its participant type and privacy, and 'P: has no permission' (or 'P:
   // has permission' for the client holding the floor when the function switches from the controlling mode, clause
   // 6.5.2.3.2). sequence: the last Message Sequence Number the client was sent (clause 8.2.3.10), continued here.
+  // priority: the maximum priority negotiated in "mc_priority" (TS 24.380 and TS 24.581 clauses 6.5.2.2 step 2c and
+  // 6.5.2.3.2 step 3c), none when the client negotiated none.
   void add(const std::string &client, bool queueing, std::string participant_type = "unknown", bool privacy = false,
-           bool permitted = false, std::uint16_t sequence = 0);
+           bool permitted = false, std::uint16_t sequence = 0, std::optional<std::uint8_t> priority = std::nullopt);
 
   // TS 24.380 clause 6.5.3 steps 1 and 2 (clauses 6.5.5.5.3 and 6.5.5.6.2): the client leaves the session.
   void remove(const std::string &client);
@@ -132,6 +134,8 @@ public:
   [[nodiscard]] std::optional<std::string> talker() const;
   [[nodiscard]] std::optional<std::uint32_t> reference(const std::string &client) const;
   [[nodiscard]] std::optional<State> state(const std::string &client) const;
+  // The client's negotiated "mc_priority" stored by add (none: not negotiated, or no such client).
+  [[nodiscard]] std::optional<std::uint8_t> negotiated_priority(const std::string &client) const;
   [[nodiscard]] TrackInfo track(const std::string &client) const;
   // TS 24.380 clause 6.5.4.2 step 2: the clients whose request waits in the passive request queue.
   [[nodiscard]] std::vector<std::string> passive_queue() const;
@@ -140,6 +144,7 @@ protected:
   struct Participant {
     std::uint32_t reference{};
     bool queueing{false}, privacy{false};
+    std::optional<std::uint8_t> priority; // the negotiated "mc_priority" (clause 6.5.2.2 step 2c)
     std::string participant_type;
     State state{State::NoPermission};
     std::uint16_t sequence{};

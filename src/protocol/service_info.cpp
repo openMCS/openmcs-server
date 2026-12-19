@@ -12,6 +12,8 @@
 
 #include "mcx/refer.hpp"
 
+#include <functional>
+
 namespace mcx {
 
 //------------------------------------------------------------------------------
@@ -320,7 +322,11 @@ std::string regroup_xml(const Regroup &regroup, const ServiceProfile &service) {
   if (regroup.action != "create" && regroup.action != "remove") invalid("unsupported regroup action");
   const bool create = regroup.action == "create";
   if (regroup.regroup_uri.empty() || (create && regroup.preconfigured_group.empty())) invalid("incomplete regroup");
-  if (!regroup.groups.empty() && !regroup.users.empty()) invalid("a regroup names groups or users, not both");
+  // TS 24.281 annex F.6.3 (TS 24.379 annex F.7.3): groups or users, "but not both", save in a group regroup's
+  // creation notice to a terminating participating function, which names the constituent groups and, in
+  // <users-for-regroup>, the members it serves (TS 24.281 clauses 21.2.4.1 and 21.2.4.3 steps 6) and 7), annex F.6.3
+  // 1)c)); the server checks the rule on the requests it takes (McServer::regroup_message, regroup_from_function).
+  if (!create && !regroup.groups.empty() && !regroup.users.empty()) invalid("a regroup names groups or users, not both");
   if (create && regroup.groups.empty() && regroup.users.empty()) invalid("a regroup names groups or users");
 
   // Every identity is a URI (TS 24.379 annex F.7.2: the group and user IDs and the regroup URI are anyURI).
@@ -385,9 +391,10 @@ Regroup parse_regroup(std::string_view xml, const ServiceProfile &service) {
   list("groups-for-regroup", "group", out.groups);
   list("users-for-regroup", "user", out.users);
 
-  // TS 24.379 annex F.7.3: groups or users, not both. A removal names neither (TS 24.379 clause 16.2.1.2 step 9,
-  // clause 16.2.2.5 step 3 e, clause 16.2.3.3), or the users it concerns (clause 16.2.3.2 step 6 f).
-  if (!out.groups.empty() && !out.users.empty()) invalid("a regroup names groups or users, not both");
+  // TS 24.379 annex F.7.3: groups or users, not both, save in a group regroup's creation notice to a terminating
+  // participating function (see regroup_xml). A removal names neither (TS 24.379 clause 16.2.1.2 step 9, clause
+  // 16.2.2.5 step 3 e, clause 16.2.3.3), or the users it concerns (clause 16.2.3.2 step 6 f).
+  if (!create && !out.groups.empty() && !out.users.empty()) invalid("a regroup names groups or users, not both");
   if (create && out.groups.empty() && out.users.empty()) invalid("a regroup names groups or users");
   return out;
 }
@@ -668,6 +675,33 @@ McpttInfo parse_service_info(std::string_view xml, const ServiceProfile &service
       }
   }
 
+  return out;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clauses 6.3.2.3.1 and 6.3.2.3.2: the <GKTP> elements of the <MKFC-GKTPs> of a service information
+// document, each an I_MESSAGE carrying an MKFC (TS 24.481 clause 7.7.2: hexBinary content). Annex F.1 has no place for
+// <MKFC-GKTPs>: it is looked for anywhere under the root (<mcvideo-Params> or its <anyExt>).
+std::vector<std::string> service_info_mkfc_gktps(std::string_view xml, const ServiceProfile &service) {
+  const InfoNames names(service);
+  auto doc = document(xml);
+  auto root = xmlDocGetRootElement(doc.get());
+  if (!is(root, names.root.c_str(), names.ns.c_str())) invalid("wrong MCPTT root namespace");
+  std::vector<std::string> out;
+  const auto local = [](xmlNode *node, const char *name) {
+    return node->type == XML_ELEMENT_NODE && xmlStrcmp(node->name, reinterpret_cast<const xmlChar *>(name)) == 0;
+  };
+  const std::function<void(xmlNode *)> walk = [&](xmlNode *node) {
+    for (auto child = node->children; child; child = child->next) {
+      if (local(child, "MKFC-GKTPs")) {
+        for (auto gktp = child->children; gktp; gktp = gktp->next)
+          if (local(gktp, "GKTP")) out.push_back(trim(text(gktp)));
+      } else if (child->type == XML_ELEMENT_NODE) {
+        walk(child);
+      }
+    }
+  };
+  walk(root);
   return out;
 }
 

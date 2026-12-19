@@ -22,17 +22,6 @@ namespace mcx {
 
 namespace {
 //------------------------------------------------------------------------------
-// TS 24.379 clause 9A.3.1.2: the "expires" attribute (xs:dateTime) of an activation lasting `seconds` from now.
-std::string activation_expiry(std::uint64_t seconds) {
-  const auto at = static_cast<std::time_t>(std::time(nullptr) + static_cast<std::int64_t>(seconds));
-  std::tm calendar{};
-  gmtime_r(&at, &calendar);
-  char text[32];
-  std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &calendar);
-  return text;
-}
-
-//------------------------------------------------------------------------------
 // Helper: the user a per-functional alias document is about: the tuple id, or the "user" of its one entry.
 std::string document_user(const FunctionalAliasStatus &status, const std::string &alias) {
   if (!status.tuple_id.empty() && status.tuple_id != alias) return status.tuple_id;
@@ -70,7 +59,7 @@ SipResponse McServer::served_alias_publish(const SipMessage &message, const User
   }
   if (request.mcdata || request.mcvideo != (svc_.service == Service::mcvideo))
     return reject(400, "functional alias of another service");
-  if (request.user_id != user.id || request.client_id != user.client) return reject(403, "identity mismatch");
+  if (request.user_id == user.id && request.client_id != user.client) return reject(403, "identity mismatch");
 
   // Steps 4A and 4B (MCPTT only): the aliases the user may change, those whose <mcptt-user-list> names it.
   if (svc_.service == Service::mcptt)
@@ -92,6 +81,14 @@ SipResponse McServer::served_alias_publish(const SipMessage &message, const User
   if (!deactivate && expires != "4294967295") {
     response.status_code = 423;
     response.headers = {{"Min-Expires", "4294967295"}};
+    return response;
+  }
+  // Steps 8 and 9: the 200 (OK) with the candidate expiration time comes before the "entity" attribute of the PIDF's
+  // <presence> is looked at; one other than the served MC service ID goes no further.
+  if (request.user_id != user.id) {
+    event("functional_alias_entity_ignored", {{"user_id", user.id}, {"entity", request.user_id}});
+    response.status_code = 200;
+    response.headers = {{"Expires", deactivate ? "0" : "4294967295"}, {"SIP-ETag", random_id()}};
     return response;
   }
   // Steps 10 to 14: the candidate entries replace the served ones.
@@ -523,7 +520,7 @@ void McServer::notify_peer_alias(const std::string &dialog, const std::string &p
   status.publish_id = publish_id;
   if (functional_aliases_.active(subscription.alias, subscription.user)) {
     status.tuple_id = subscription.user;
-    status.entries.push_back({{}, subscription.user, {}, activation_expiry(max_expires_s)});
+    status.entries.push_back({{}, subscription.user, {}, alias_expiry(max_expires_s)});
   }
   sip_.notify(dialog, "presence", subscription.ended ? "terminated;reason=timeout" : "active", "application/pidf+xml",
               functional_alias_status_xml(status));

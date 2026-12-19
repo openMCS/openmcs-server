@@ -29,6 +29,21 @@ constexpr std::string_view kResourceShareSupported = "supported";
 constexpr std::string_view kBothDirections = "UL-DL";
 
 //------------------------------------------------------------------------------
+// TS 24.229 clause 7.9A.10 with RFC 6809 section 6.3: whether a Feature-Caps header field value has the
+// g.3gpp.priority-share feature-capability indicator ("*;+g.3gpp.priority-share", with or without a value).
+bool priority_share_indicated(std::string_view value) {
+  std::string lower(value);
+  for (auto &character : lower) character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+  constexpr std::string_view tag = "+g.3gpp.priority-share";
+  for (auto at = lower.find(tag); at != std::string::npos; at = lower.find(tag, at + 1)) {
+    const auto end = at + tag.size();
+    if (end == lower.size() || lower[end] == ';' || lower[end] == ',' || lower[end] == '=' || lower[end] == ' ')
+      return true;
+  }
+  return false;
+}
+
+//------------------------------------------------------------------------------
 // TS 24.229 table 7.9.7-1: the value of a "+g.3gpp.registration-token" feature parameter in a Contact or Feature-Caps
 // header field value (quotes and angle brackets removed), or empty.
 std::string registration_token(std::string_view value) {
@@ -75,6 +90,9 @@ void McServer::record_core_registration(const SipMessage &message, const std::st
           sip_fragment_header(part.body, "Resource-Share").starts_with(kResourceShareSupported);
       registration.call_id = sip_fragment_header(part.body, "Call-ID");
       if (registration.call_id.empty()) registration.call_id = sip_fragment_header(part.body, "i");
+      // TS 24.229 clause 4.16 step 1 (with its NOTE) and clause 7.9A.10: the P-CSCF's g.3gpp.priority-share
+      // feature-capability indicator in a Feature-Caps header field of the client's REGISTER.
+      registration.priority_share = priority_share_indicated(sip_fragment_header(part.body, "Feature-Caps"));
     }
   core_registrations_[identity] = registration;
 }
@@ -380,6 +398,7 @@ void McServer::pre_session_modify(const std::shared_ptr<PreSession> &session, st
   if (priority) offer.floor_priority = priority;
   const auto dialog = session->dialog;
   auto done = [this, dialog, user = session->user, update, priority](const SipResponse &answer) {
+    if (answer.status_code < 200) return; // the final answer only (SipEngine::reinvite passes 180 and 183)
     event("pre_established_session_modified",
           {{"user_id", user}, {"method", update ? "UPDATE" : "INVITE"}, {"status", answer.status_code}});
     if (answer.status_code / 100 == 2)
@@ -877,7 +896,7 @@ void McServer::pre_session_adhoc_refer(const SipMessage &message, const User &us
   // needs one configured (mcptt.controller); NOTE 9: always in the system the call was initiated in.
   const bool controller_known = role_ != "participating" || !call_controller().empty();
   const auto decision =
-      check_adhoc_refer(adhoc_locally_authorised(cfg_.at(svc_.name).value("adhoc_call", Json::object()), user.id),
+      check_adhoc_refer(adhoc_locally_authorised(adhoc_service(), user.id),
                         controller_known, user_profile(user.id).value("adhoc_call", Json::object()), info, svc_);
   if (!decision) {
     response.status_code = decision.status;
@@ -1246,6 +1265,7 @@ void McServer::pre_session_answer(const std::shared_ptr<Leg> &leg, const SipResp
     try {
       sip_.reinvite(session->dialog, offer, {},
                     [this, dialog = session->dialog, id = leg->dialog, connect, response](const SipResponse &answer) {
+                      if (answer.status_code < 200) return; // the final answer only
                       const auto found = pre_sessions_.find(dialog);
                       if (found == pre_sessions_.end() || found->second->call_leg != id) return;
                       if (answer.status_code / 100 == 2) {
@@ -1300,6 +1320,7 @@ void McServer::pre_session_priority_reinvite(PreSession &session, const SipRespo
   try {
     sip_.reinvite(session.dialog, session.local, info,
                   [this, user = session.user](const SipResponse &answer) {
+                    if (answer.status_code < 200) return; // the final answer only
                     event("pre_session_priority_reinvite", {{"user_id", user}, {"status", answer.status_code}});
                   },
                   {{"Resource-Priority", session.refer_priority}});
@@ -1496,7 +1517,16 @@ bool McServer::pre_session_invite_member(const std::shared_ptr<Session> &call, c
   }
   try {
     sip_.reinvite(session->dialog, offer, priority_parts(info),
-                  [this, dialog = session->dialog, id = leg->dialog, connect](const SipResponse &response) {
+                  [this, dialog = session->dialog, id = leg->dialog, connect,
+                   call = std::weak_ptr<Session>(call)](const SipResponse &response) {
+                    // TS 24.379 clause 6.3.2.2.6.3: the client's 180 (Ringing) of a private call goes to the
+                    // controlling function, in this server: the caller hears it (clause 11.1.1.4.2). Other provisional
+                    // responses wait with the call for the final one.
+                    if (response.status_code < 200) {
+                      if (const auto alive = call.lock(); alive && response.status_code == 180 && alive->private_call)
+                        private_call_ringing(alive);
+                      return;
+                    }
                     const auto found = pre_sessions_.find(dialog);
                     if (found == pre_sessions_.end() || found->second->call_leg != id) return;
                     if (response.status_code / 100 == 2) {
@@ -1561,8 +1591,11 @@ bool McServer::pre_session_adhoc_reinvite(const std::shared_ptr<Session> &call, 
                         {"pre_established", true},
                         {"reinvite", true},
                         {"session_type", info.session_type}});
+  // TS 24.281 clause 22.4.2.1.1 p2 8): the initiator's location-info body, as in the INVITE this re-INVITE stands for.
+  auto parts = service_parts(info);
+  if (call->initiator_location) parts.push_back(*call->initiator_location);
   try {
-    sip_.reinvite(session->dialog, offer, service_parts(info),
+    sip_.reinvite(session->dialog, offer, std::move(parts),
                   [this, dialog = session->dialog, id = leg->dialog, user = user.id](const SipResponse &response) {
                     if (response.status_code < 200) return;
                     event("pre_session_adhoc_reinvite_answered", {{"user_id", user}, {"status", response.status_code}});

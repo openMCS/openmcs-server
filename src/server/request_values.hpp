@@ -165,4 +165,34 @@ constexpr bool implicit_affiliation_cancelled(int status_code, bool failed_with_
   return failed_with_exception || status_code >= first_failure_status;
 }
 
+//------------------------------------------------------------------------------
+// RFC 3261 sections 20.32 and 20.37 (option tags) and RFC 3262 section 3: whether a Supported or Require header field
+// value (a comma-separated list) names the option tag, such as "100rel".
+inline bool lists_option_tag(std::string_view value, std::string_view tag) {
+  std::size_t at = 0;
+  while (at <= value.size()) {
+    const auto end = std::min(value.find(',', at), value.size());
+    auto item = value.substr(at, end - at);
+    while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) item.remove_prefix(1);
+    while (!item.empty() && (item.back() == ' ' || item.back() == '\t')) item.remove_suffix(1);
+    if (item == tag) return true;
+    at = end + 1;
+  }
+  return false;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clause 9.2.2.4.1.1 steps 13) a) and 14) a), clause 9.2.2.4.1.2 steps 4) a) and 6) a), clause 9.2.2.4.1.3
+// steps 2) a) and 4) a) (TS 24.379 clauses 10.1.2.4.1.1 to 10.1.2.4.1.3 the same): a chat group request with an
+// emergency or imminent peril indication (indicated), or an initial INVITE into a group in either state
+// (initial and priority_state), must carry the Resource-Priority of the group's state after it (expected, clause
+// 6.3.3.1.18 of TS 24.281); the value to correct to (clause 6.3.3.1.7), empty when no check applies, nothing is
+// provisioned or the received value is the expected one.
+inline std::string resource_priority_correction(std::string_view received, std::string_view expected, bool indicated,
+                                                bool initial, bool priority_state) {
+  if (!indicated && !(initial && priority_state)) return {};
+  if (expected.empty() || received == expected) return {};
+  return std::string(expected);
+}
+
 } // namespace mcx

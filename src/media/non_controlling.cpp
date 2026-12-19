@@ -220,21 +220,30 @@ FloorRequestBody parse_transmission_request(std::string_view xml) {
 NonControllingRelay::NonControllingRelay(std::uint32_t (*reference_source)()) : reference_source_(reference_source) {}
 
 //------------------------------------------------------------------------------
-// TS 24.380 clauses 6.5.2.2 step 2 and 6.5.2.3.2 step 3: a temporary identifier not in use, the negotiated
-// queueing, the participant type and privacy, and the participant interface's first state.
+// TS 24.380 clauses 6.5.2.2 step 2 and 6.5.2.3.2 step 3 (TS 24.581 the same): a temporary identifier not in use, the
+// negotiated queueing and priority (step 2c / 3c), the participant type and privacy, and the participant interface's
+// first state.
 void NonControllingRelay::add(const std::string &client, bool queueing, std::string participant_type, bool privacy,
-                              bool permitted, std::uint16_t sequence) {
+                              bool permitted, std::uint16_t sequence, std::optional<std::uint8_t> priority) {
   if (participants_.contains(client)) return;
   Participant participant;
   std::string ignored;
   do participant.reference = reference_source_();
   while (by_reference(participant.reference, ignored));
   participant.queueing = queueing;
+  participant.priority = priority;
   participant.privacy = privacy;
   participant.participant_type = participant_type.empty() ? "unknown" : std::move(participant_type);
   participant.state = permitted ? State::HasPermission : State::NoPermission;
   participant.sequence = sequence;
   participants_[client] = std::move(participant);
+}
+
+//------------------------------------------------------------------------------
+// Helper: the client's negotiated "mc_priority" (TS 24.380 and TS 24.581 clause 6.5.2.2 step 2c).
+std::optional<std::uint8_t> NonControllingRelay::negotiated_priority(const std::string &client) const {
+  const auto found = participants_.find(client);
+  return found == participants_.end() ? std::nullopt : found->second.priority;
 }
 
 //------------------------------------------------------------------------------

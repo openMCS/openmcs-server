@@ -1288,6 +1288,16 @@ std::vector<FloorNotice> FloorArbitrator::request(std::string_view participant, 
   }
   if (owner_) {
     if (*owner_ == participant) return {};
+    // TS 24.380 6.3.5.4.4 p6 6. and TS 24.581 6.3.5.4.4 p4 1.a.: a pre-emptive request of a participant that did not
+    // negotiate queueing, while another participant's pre-emptive request is already queued, is denied with cause
+    // #1 (Another client has permission); only the first pre-emptive request revokes the transmitter (p6 5., p3 5.).
+    // A queue-capable requester stays queued (no clause covers it) and the transmitter-is-pre-emptive case is the
+    // deny below.
+    const bool other_preemptive_queued = std::any_of(queue_.begin(), queue_.end(), [&](const auto &entry) {
+      return entry.preemptive && entry.participant != participant;
+    });
+    if (preemptive > owner_preemptive_ && !queue_capable && other_preemptive_queued)
+      return {{FloorNoticeKind::Denied, id, *owner_, 1}};
     if (preemptive > owner_preemptive_) {
       const auto found = std::find_if(queue_.begin(), queue_.end(),
                                       [&](const auto &entry) { return entry.participant == participant; });
@@ -1310,7 +1320,11 @@ std::vector<FloorNotice> FloorArbitrator::request(std::string_view participant, 
         revoke_cause_ = 4;
         notices.push_back({FloorNoticeKind::Revoke, *owner_, *owner_, 4, owner_priority_});
       }
-      if (queue_capable) notices.push_back(queue_position(participant));
+      if (queue_capable) notices.push_back(report_position(participant));
+      {
+        auto moved = moved_positions(participant);
+        notices.insert(notices.end(), moved.begin(), moved.end());
+      }
       if (options_.revoke_grace_ms == 0) {
         auto next = finish_owner(now_ms);
         notices.insert(notices.end(), next.begin(), next.end());
@@ -1332,7 +1346,10 @@ std::vector<FloorNotice> FloorArbitrator::request(std::string_view participant, 
         if (left.preemptive != right.preemptive) return left.preemptive > right.preemptive;
         return !left.preemptive && left.priority > right.priority;
       });
-      return {queue_position(participant)};
+      std::vector<FloorNotice> notices{report_position(participant)};
+      auto moved = moved_positions(participant);
+      notices.insert(notices.end(), moved.begin(), moved.end());
+      return notices;
     }
     return {{FloorNoticeKind::Denied, id, *owner_, 1}};
   }
@@ -1434,7 +1451,7 @@ QueuedRequestsCancellation FloorArbitrator::cancel_queued(const std::optional<st
                                                                       : QueuedRequestsResult::Removed);
   for (std::size_t index = 0; index < queue_.size(); ++index) {
     const auto was = std::find(before.begin(), before.end(), queue_[index].participant) - before.begin();
-    if (static_cast<std::size_t>(was) != index) outcome.positions.push_back(queue_position(queue_[index].participant));
+    if (static_cast<std::size_t>(was) != index) outcome.positions.push_back(report_position(queue_[index].participant));
   }
   return outcome;
 }
@@ -1611,6 +1628,44 @@ FloorNotice FloorArbitrator::queue_position(std::string_view participant) const 
               queue_[index].priority,         static_cast<std::uint8_t>(index + 1)};
   }
   return {FloorNoticeKind::QueuePosition, std::string(participant), std::string(participant), 0, 0, 254};
+}
+
+//------------------------------------------------------------------------------
+// A Queue Position Request: the Queue Info of the participant (queue_position); a queued participant is marked as
+// having requested its queue status, with the position reported (TS 24.380 clause 6.3.5.2.2 p1 3.b.iv., TS 24.581
+// clause 6.3.5.2.2 p1 3.c.iv.).
+FloorNotice FloorArbitrator::queue_status(std::string_view participant) {
+  for (auto &entry : queue_)
+    if (entry.participant == participant) entry.status_requested = true;
+  return report_position(participant);
+}
+
+//------------------------------------------------------------------------------
+// Helper: the Queue Info of a participant, about to be sent to it: the position is remembered as the one its last
+// Queue Position Info reported.
+FloorNotice FloorArbitrator::report_position(std::string_view participant) {
+  auto notice = queue_position(participant);
+  for (auto &entry : queue_)
+    if (entry.participant == participant) entry.reported_position = notice.queue_position;
+  return notice;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.380 clause 6.3.5.2.2 p1 3.b.iv. and TS 24.581 clause 6.3.5.2.2 p1 3.c.iv.: after a request was queued, a Queue
+// Position Info with the updated status to every other queued participant that requested its queue status and whose
+// position changed since the previous Queue Position Info sent to it. Queueing is negotiated by every queued
+// participant but a non-queueing pre-emptive one, which never sends a Queue Position Request. The clauses name the
+// implicit request of a joining client; an explicit request queued ahead of others moves them the same way and gets
+// the same update.
+std::vector<FloorNotice> FloorArbitrator::moved_positions(std::string_view requester) {
+  std::vector<FloorNotice> notices;
+  for (std::size_t index = 0; index < queue_.size(); ++index) {
+    auto &entry = queue_[index];
+    if (entry.participant == requester || !entry.status_requested) continue;
+    if (entry.reported_position == static_cast<std::uint8_t>(index + 1)) continue;
+    notices.push_back(report_position(entry.participant));
+  }
+  return notices;
 }
 
 //------------------------------------------------------------------------------

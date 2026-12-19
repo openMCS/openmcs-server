@@ -118,6 +118,11 @@ public:
   virtual void start_idle(std::uint64_t now_ms) = 0;
   // TS 24.380 clause 8.2.3.5: the Queue Info of a participant.
   [[nodiscard]] virtual FloorNotice queue_position(std::string_view participant) const = 0;
+  // A Floor (Transmission) Queue Position Request from a participant, answered with its Queue Info (TS 24.380 clause
+  // 8.2.3.5). The arbitration remembers that a queued participant requested its queue status and the position the
+  // answer reported: TS 24.380 clause 6.3.5.2.2 p1 3.b.iv. and TS 24.581 clause 6.3.5.2.2 p1 3.c.iv. send the updated
+  // Queue Position Info to the queued clients "which have requested the queue status".
+  virtual FloorNotice queue_status(std::string_view participant) { return queue_position(participant); }
   [[nodiscard]] virtual FloorState state() const = 0;
   [[nodiscard]] virtual std::uint16_t revoke_cause() const = 0;
   [[nodiscard]] virtual bool awaiting_grant_media() const = 0;
@@ -146,6 +151,11 @@ public:
     (void)participant, (void)now_ms, (void)cause;
     return {};
   }
+
+  // TS 24.581 clauses 6.3.5.5.7 step 1b and 6.3.4.4.5 step 1: a Transmission Request of the permitted participant
+  // stops timer T4 (Transmission Grant), the repetition of the grant of a queued request (TS 24.380: T20); the rest of
+  // the arbitration is unchanged. An arbitration without that timer has nothing to stop.
+  virtual void stop_grant_timer() {}
 
   // TS 24.380 clause 6.3.4.8.2: a temporary group session enters 'G: Initialising' (clause 6.3.4.2.2 step 4). An
   // arbitration without that state (MCVideo transmission control) is never put in it.

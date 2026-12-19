@@ -409,8 +409,35 @@ static void Clause_5_2_8_2_3_UserKms() {
 }
 
 //------------------------------------------------------------------------------
+// RFC 3262 section 3: "100rel" among the option tags of Supported or Require; TS 24.281 clauses 9.2.2.4.1.1 to
+// 9.2.2.4.1.3 (TS 24.379 clauses 10.1.2.4.1.1 to 10.1.2.4.1.3): a chat request with a priority indication, or an
+// INVITE into a group in a priority state, is corrected to the state's Resource-Priority when it carries another one
+// or none (clause 6.3.3.1.7); a re-INVITE without indication, or a provisioned value matched, is left alone.
+static void Clause_6_3_3_1_7_ResourcePriorityCorrection() {
+  assert(lists_option_tag("100rel, timer", "100rel"));
+  assert(lists_option_tag("timer,100rel", "100rel"));
+  assert(!lists_option_tag("timer", "100rel"));
+  assert(!lists_option_tag("100relx", "100rel"));
+  // Emergency join with the normal value (MV.session.14), and without any: corrected to the emergency value.
+  assert(resource_priority_correction("mcpttp.0", "mcpttp.15", true, true, true) == "mcpttp.15");
+  assert(resource_priority_correction("", "mcpttp.15", true, true, true) == "mcpttp.15");
+  // The right value: nothing to correct.
+  assert(resource_priority_correction("mcpttp.15", "mcpttp.15", true, true, true).empty());
+  // A plain join into a group in emergency (step 13: "or the in-progress emergency state of the group to true").
+  assert(resource_priority_correction("", "mcpttp.15", false, true, true) == "mcpttp.15");
+  // A plain join into a group in the normal state, or a re-INVITE without indication: no check.
+  assert(resource_priority_correction("", "mcpttp.0", false, true, false).empty());
+  assert(resource_priority_correction("", "mcpttp.15", false, false, true).empty());
+  // An emergency cancellation with the emergency value: corrected to the normal one (9.2.2.4.1.2 step 6) a)).
+  assert(resource_priority_correction("mcpttp.15", "mcpttp.0", true, false, false) == "mcpttp.0");
+  // No provisioned value: nothing to judge.
+  assert(resource_priority_correction("", "", true, true, true).empty());
+}
+
+//------------------------------------------------------------------------------
 int main() {
   Section_20_19_Expires();
+  Clause_6_3_3_1_7_ResourcePriorityCorrection();
   Section_2_1_PercentDecoding();
   Clause_9_2_2_3_11_ImplicitAffiliationCancellation();
   Clause_6_3_13_3_2_2_ConfigurationDocuments();

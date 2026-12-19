@@ -591,6 +591,7 @@ public:
   // Call after initial Idle is sent. Release/T1/T3 arm this automatically.
   void start_idle(std::uint64_t now_ms) override;
   [[nodiscard]] FloorNotice queue_position(std::string_view participant) const override;
+  FloorNotice queue_status(std::string_view participant) override;
   [[nodiscard]] FloorState state() const override;
 
   [[nodiscard]] std::uint16_t revoke_cause() const override { return revoke_cause_; }
@@ -603,6 +604,8 @@ public:
   QueuedRequestsCancellation cancel_queued(const std::optional<std::vector<std::string>> &users) override;
   [[nodiscard]] std::vector<QueuedFloorRequest> queued_requests() const override;
   std::vector<FloorNotice> revoke(std::string_view participant, std::uint64_t now_ms, std::uint16_t cause) override;
+  // T20 (TS 24.581: T4) stopped: the grant of a queued request is no longer repeated.
+  void stop_grant_timer() override { queued_grant_ = false; }
   void initialise() override;
   void cache_constituent_request(const ConstituentFloorRequest &request) override;
   std::vector<FloorNotice> initialised(const std::optional<InitiatorFloorRequest> &initiator,
@@ -618,11 +621,17 @@ public:
 private:
   std::vector<FloorNotice> idle_notices() const;
   std::vector<FloorNotice> finish_owner(std::uint64_t now_ms);
+  FloorNotice report_position(std::string_view participant);
+  std::vector<FloorNotice> moved_positions(std::string_view requester);
 
   struct Queued {
     std::string participant;
     std::uint8_t priority;
     std::uint8_t preemptive{0};
+    // TS 24.380 clause 6.3.5.2.2 p1 3.b.iv., TS 24.581 clause 6.3.5.2.2 p1 3.c.iv.: the participant requested its queue status (a Queue
+    // Position Request), and the position the last Queue Position Info sent to it reported (0: none).
+    bool status_requested{false};
+    std::uint8_t reported_position{0};
   };
 
   std::vector<Queued> queue_;

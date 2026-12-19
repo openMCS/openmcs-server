@@ -93,6 +93,8 @@ std::string SipEngine::Impl::send_response(const resip::SipMessage &request, con
     if (!sip_detail::ascii_equal(header.name, "Content-Length") && !sip_detail::ascii_equal(header.name, "Contact"))
       section += header.name + ": " + header.value + "\r\n";
   for (const auto &header : response.headers) section += header.name + ": " + header.value + "\r\n";
+  if (response.status_code != 100 && asserts_identity(config, request.methodStr().c_str(), response.headers))
+    section += "P-Asserted-Identity: " + config.asserted_identity + "\r\n";
   if (!content_type.empty()) section += "Content-Type: " + content_type + "\r\n";
   const auto start_line = text.substr(0, text.find("\r\n"));
   text = start_line + "\r\n" + section + "Content-Length: " + std::to_string(content_type.empty() ? 0 : body.size()) +
@@ -168,6 +170,15 @@ void SipEngine::Impl::receive_request(const resip::SipMessage &message) {
     }
     send_response(message, response);
     return;
+  } catch (const SdpNotAcceptable &error) {
+    // RFC 3261 section 21.4.26: an offer whose media cannot be accepted (TS 24.281 clause 9.2.1.4.2 p2 2) and its
+    // twins, SdpNotAcceptable) is answered 488 (Not Acceptable Here), not 400.
+    report_error(error.what());
+    try {
+      send_response(message, status(488, "Not Acceptable Here"));
+    } catch (...) {
+    }
+    return;
   } catch (const std::exception &error) {
     report_error(error.what());
   } catch (...) {
@@ -218,6 +229,15 @@ void SipEngine::Impl::respond_deferred(const std::string &transaction_id, const 
       response.status_code / 100 == 2)
     return accept_subscription(*request, response);
   send_response(*request, response);
+  // RFC 6665 section 4.1.3: a NOTIFY with Subscription-State "terminated", accepted, ends the subscription, as for one
+  // answered at once (receive_in_dialog).
+  if (request->method() == resip::NOTIFY && response.status_code / 100 == 2) {
+    const auto headers = resip_engine::headers_of(*request);
+    const auto dialog = dialogs.find(request->header(resip::h_CallId).value().c_str());
+    if (dialog != dialogs.end() && !dialog->second->invite &&
+        sip_detail::ascii_lower(std::string(get_header(headers, "Subscription-State"))).starts_with("terminated"))
+      dialogs.erase(dialog);
+  }
 }
 
 } // namespace mcx

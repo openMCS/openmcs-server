@@ -14,6 +14,11 @@
 #include <algorithm>
 
 namespace mcx {
+namespace {
+//------------------------------------------------------------------------------
+// Helper: a well-formed offer whose media this endpoint cannot accept (SdpNotAcceptable, answered 488).
+[[noreturn]] void not_acceptable(const char *message) { throw SdpNotAcceptable(message); }
+} // namespace
 
 //------------------------------------------------------------------------------
 // RFC 4567: checks the key management data of "a=key-mgmt:mikey", which is base64.
@@ -389,7 +394,7 @@ void parse_video_attribute(const std::string &line, const std::string &value, Vi
   if (line.starts_with("a=rtpmap:")) {
     auto fields = tokens(value.substr(7), ' ');
     if (fields.size() != 2 || number(fields[0], 127) != video.payload_type) invalid("conflicting SDP payload mapping");
-    if (fields[1] != "H264/90000") invalid("unsupported video codec");
+    if (fields[1] != "H264/90000") not_acceptable("unsupported video codec");
     state.matched_video_codec = true;
   } else if (media_direction(value) && line.starts_with("a=")) {
     video.direction = std::string(value);
@@ -554,9 +559,9 @@ void finish_sdp(MediaDescription &out, const SdpState &state) {
   // MCPTT floor control has no video section, and MCVideo transmission control needs
   // one (TS 24.281 clause 6.2.1 step 3).
   if (out.video && out.control == MediaControl::floor) invalid("unsupported SDP media");
-  if (!out.video && out.control == MediaControl::transmission) invalid("incomplete MCVideo SDP");
+  if (!out.video && out.control == MediaControl::transmission) not_acceptable("incomplete MCVideo SDP");
   if (out.video) {
-    if (!state.matched_video_codec) invalid("incomplete MCVideo SDP");
+    if (!state.matched_video_codec) not_acceptable("incomplete MCVideo SDP");
     if (!state.video_address.empty() && state.video_address != out.address)
       invalid("a separate video address is not supported");
   }

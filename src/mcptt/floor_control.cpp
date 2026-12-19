@@ -162,7 +162,7 @@ void McpttServer::floor_packet(Leg &leg, const Datagram &datagram) {
       notices(*session, released);
     if (leg.function_link) link_next_waiting(leg, session, arbitrator);
   } else if (packet.type == FloorType::QueuePositionRequest) {
-    send_notice(leg, arbitrator.queue_position(leg.user));
+    send_notice(leg, arbitrator.queue_status(leg.user));
   } else if (packet.type == FloorType::QueuedFloorRequests) {
     queued_floor_requests(leg, session, arbitrator, packet);
   } else if (packet.type == FloorType::RevokeRequest) {

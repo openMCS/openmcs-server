@@ -106,7 +106,7 @@ SipResponse McServer::relay_remote_group_call(const User &user, McpttInfo &info,
 // relay a remote change of the selected group request (to the targeted user) or response (to the requester)
 // after its authorisation.
 SipResponse McServer::relay_group_selection_change(const User &user, McpttInfo &info, const std::string &target,
-                                                   const User &recipient, const std::string &service_type,
+                                                   const User *recipient, const std::string &service_type,
                                                    const std::string &transaction) {
   SipResponse response;
   const auto reject = [&](int status, const std::string &warning) {
@@ -139,11 +139,15 @@ SipResponse McServer::relay_group_selection_change(const User &user, McpttInfo &
       return reject(403, warn(Warning::not_affiliated));
     info.service["affiliation-required"] = "true";
   }
+  // TS 24.281 clause 9.2.4.3.2 p1 3) (TS 24.379 clause 10.1.4.3.2 step 3): the terminating participating function
+  // without a binding of the targeted user refuses with 404 (Not Found), after the requester was authorised (TS 24.281
+  // clause 9.2.4.3.1 p1 3)a): 403 with warning 155 comes first).
+  if (!recipient || recipient->expires <= std::time(nullptr)) return reject(404, "");
   // TS 24.281 clause 9.2.4.4 step 7: the group moves to <calling-group-id>, the targeted user to <request-uri>.
   info.calling_user = user.id;
   info.calling_group = group;
   info.client_id.clear();
-  relay_service_message(recipient, info, false, transaction);
+  relay_service_message(*recipient, info, false, transaction);
   event(request ? "group_selection_change_relayed" : "group_selection_change_response_relayed",
         {{"user_id", user.id},
          {"target", target},
@@ -258,6 +262,12 @@ SipResponse McServer::private_service_message(const SipMessage &message, const U
     }
   if (target.empty() || target == user.id) return reject(403, warn(Warning::called_party_unknown));
   const auto *recipient = by_id(target);
+  // Remote change of the selected group (TS 24.379 clause 10.1.4, TS 24.281 clause 9.2.4): the group
+  // is in <request-uri>, the targeted user (request) or the requester (response) in
+  // the resource list. Combined participating and controlling function; the requester is authorised before the
+  // target's binding is looked up (relay_group_selection_change).
+  if (service_type == "group-selection-change-request" || service_type == "group-selection-change-response")
+    return relay_group_selection_change(user, info, target, recipient, service_type, message.transaction_id);
   if (!recipient || recipient->expires <= std::time(nullptr)) return reject(480, "");
 
   // Remotely initiated group call (TS 24.379 clause 10.1.5): the resource list names
@@ -267,11 +277,6 @@ SipResponse McServer::private_service_message(const SipMessage &message, const U
       service_type == "remotely-initiated-group-call-response")
     return relay_remote_group_call(user, info, target, *recipient, service_type, message.transaction_id);
 
-  // Remote change of the selected group (TS 24.379 clause 10.1.4, TS 24.281 clause 9.2.4): the group
-  // is in <request-uri>, the targeted user (request) or the requester (response) in
-  // the resource list. Combined participating and controlling function.
-  if (service_type == "group-selection-change-request" || service_type == "group-selection-change-response")
-    return relay_group_selection_change(user, info, target, *recipient, service_type, message.transaction_id);
   const auto policy = requester_rules(user, "private_call");
   const auto type = info.service.contains("request-type") ? info.service.at("request-type") : std::string{};
   if (auto refused = authorize_private_service(user, info, target, policy, type, response)) return *refused;

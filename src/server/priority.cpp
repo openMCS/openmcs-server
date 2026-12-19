@@ -247,7 +247,9 @@ void McServer::send_priority_notification(const std::shared_ptr<Leg> &leg) {
 // in-progress emergency state (new_state, step 6 d)), the participants learn of it from the re-INVITE and the others
 // from one MESSAGE carrying the emergency and the alert indication; when the group is already in that state and
 // another user indicates an emergency (additional, step 6 c)), every other affiliated member gets that MESSAGE and
-// nothing else. The sender gets the MESSAGE as well only when tell_sender (priority_fanout_tells_sender: a cancellation
+// nothing else; the same for a further imminent peril indication while the group is in imminent peril (TS 24.379
+// clause 10.1.1.4.8 1) a) i); TS 24.281 clause 9.2.1.4.8 p3 1)a)i), 9.2.2.4.1.1 p2 14)b)i)A),B) and 9.2.2.4.1.3 p2
+// 2)b)i)A),B): the MESSAGE with <imminentperil-ind> "true"). The sender gets the MESSAGE as well only when tell_sender (priority_fanout_tells_sender: a cancellation
 // by SIP MESSAGE whose clause, 12.1.3.2 2) c) or 1) b) iv) and 2) d) iv), or 12.1.3.3, names every affiliated
 // member); it is never re-INVITEd (clause 12.1.3.2 1) b) iii) and 2) d) iii): "the other affiliated and joined
 // members").
@@ -325,10 +327,12 @@ void McServer::priority_fanout(const std::string &group, const std::string &send
 
 //------------------------------------------------------------------------------
 // TS 24.379 clause 10.1.1.4.7 step 6: an authorised emergency request either put the group into the in-progress
-// emergency state (step 6 d)) or came while it was in it already (step 6 c)).
-McServer::EmergencyChange McServer::emergency_change(const McpttInfo &info, bool was_emergency, bool is_emergency) {
-  if (info.emergency != true || !is_emergency) return EmergencyChange::none;
-  return was_emergency ? EmergencyChange::additional : EmergencyChange::new_state;
+// emergency state (step 6 d)) or came while it was in it already (step 6 c)); an imminent peril indication while the
+// group is in imminent peril is a further one too (TS 24.379 clause 10.1.1.4.8 1) a) i); TS 24.281 clauses 9.2.1.4.8
+// p3 1)a)i), 9.2.2.4.1.1 p2 14)b)i) and 9.2.2.4.1.3 p2 2)b)i)): mcx::priority_indication.
+McServer::EmergencyChange McServer::emergency_change(const McpttInfo &info, bool was_emergency, bool is_emergency,
+                                                     bool was_imminent, bool is_imminent) {
+  return priority_indication(info, was_emergency, is_emergency, was_imminent, is_imminent);
 }
 
 //------------------------------------------------------------------------------
@@ -348,11 +352,16 @@ SipResponse &McServer::broadcast_priority_refused(SipResponse &response) {
 // combination of indications, the user's authorisations, Resource-Priority); a refusal is a SIP 403
 // with the current state (clause 6.3.3.1.14), a partly authorised request is corrected.
 bool McServer::validate_priority(const SipMessage &message, const User &user, const Json &profile, McpttInfo &info,
-                                 SipResponse &response, std::optional<McpttInfo> &correction, bool alert_only) {
+                                 SipResponse &response, std::optional<McpttInfo> &correction, bool alert_only,
+                                 bool *emergency_cancel_refused) {
   const auto policy = profile.value("priority_policy", Json::object());
   const auto requested_emergency = info.emergency, requested_imminent = info.imminent_peril;
   const auto found = priorities_.find(info.request_uri);
   const PriorityState state = found == priorities_.end() ? PriorityState{} : found->second;
+  // The 403 carries the group's state (clause 6.3.3.1.14 and the cancellation steps: <emergency-ind> "true" and the
+  // outstanding alert); an unauthorised emergency request gets that of clause 6.3.3.1.14 of TS 24.379 (TS 24.281
+  // clause 6.3.3.1.13): <emergency-ind> and <alert-ind> "false" (unauthorised_emergency).
+  bool unauthorised_emergency = false;
   auto reject = [&](const std::string &reason) {
     response.status_code = 403;
     response.headers.push_back({"Warning", warning_value(reason)});
@@ -360,6 +369,11 @@ bool McServer::validate_priority(const SipMessage &message, const User &user, co
     current.emergency = state.emergency;
     current.imminent_peril = state.imminent;
     current.alert = state.alerts.contains(info.originated_by.empty() ? user.id : info.originated_by);
+    if (unauthorised_emergency) {
+      current.emergency = false;
+      current.imminent_peril.reset();
+      current.alert = false;
+    }
     response.parts = priority_parts(current);
     response.content_type = svc_.info_mime;
     response.body = service_info_xml_(current);
@@ -403,16 +417,28 @@ bool McServer::validate_priority(const SipMessage &message, const User &user, co
   const bool alert_right = group_rights.value("alert", false) || private_rights.value("alert", false);
   const bool alert_cancel_right =
       group_rights.value("alert_cancel", false) || private_rights.value("alert_cancel", false);
-  // Clause 6.3.3.1.13.2.
+  // Clause 6.3.3.1.13.2; the 403 of clause 6.3.3.1.14 (TS 24.379 clause 10.1.1.4.7 step 3 a), TS 24.281 clauses
+  // 9.2.1.4.7 step 3) a) and 9.2.2.4.1.2 step 3) a)).
   if (info.emergency == true && !(group_rights.value("emergency", false) && entry_allows("emergency_group") &&
-                                  group_allows("allow_emergency_call", "emergency_users")))
+                                  group_allows("allow_emergency_call", "emergency_users"))) {
+    unauthorised_emergency = true;
     return reject(warn(Warning::function_not_allowed, "user authorisation: emergency call not authorized"));
+  }
 
   // Clause 6.3.3.1.13.4: local policy: the user's <allow-cancel-group-emergency>, or the group's list of those who
-  // may cancel.
+  // may cancel. TS 24.281 clause 11.2.3.2 2) and TS 24.379 clause 12.1.3.2 2): an authorised emergency alert cancellation MESSAGE that carries
+  // an unauthorised emergency call cancellation is accepted as the alert cancellation alone (2) c): the alert-only
+  // notification); its receipt carries <emergency-ind> "true" while the group stays in the emergency state (2) j) i) B),
+  // emergency_cancel_refused).
   if (info.emergency == false &&
-      !(group_rights.value("emergency_cancel", false) || priority_allowed(policy, "emergency_cancel_users", user.id)))
-    return reject(warn(Warning::function_not_allowed, "user authorisation: emergency cancellation not authorized"));
+      !(group_rights.value("emergency_cancel", false) || priority_allowed(policy, "emergency_cancel_users", user.id))) {
+    const bool alert_cancel =
+        alert_only && info.alert == false && alert_cancel_right;
+    if (!alert_cancel)
+      return reject(warn(Warning::function_not_allowed, "user authorisation: emergency cancellation not authorized"));
+    info.emergency.reset();
+    if (emergency_cancel_refused) *emergency_cancel_refused = state.emergency;
+  }
 
   // Clause 6.3.3.1.13.5.
   if (info.imminent_peril == true && !(group_rights.value("imminent", false) && entry_allows("imminent_group") &&
@@ -435,7 +461,11 @@ bool McServer::validate_priority(const SipMessage &message, const User &user, co
     correction->alert = false;
     info.alert.reset();
   }
-  if (info.alert == false && info.emergency != true &&
+  // An unauthorised alert cancellation, with or without <emergency-ind> "true" (TS 24.281 clause 9.2.1.4.7 step 13
+  // and clause 9.2.2.4.1.2 step 12: <alert-ind> "false" in a re-INVITE that keeps the emergency: 200 (OK) with warning
+  // 149 and the SIP INFO of clause 6.3.3.1.17 step 3) b) with <alert-ind> "true"; TS 24.379 clauses 10.1.1.4.7 and
+  // 10.1.2.4.1.2 the same).
+  if (info.alert == false &&
       state.alerts.contains(info.originated_by.empty() ? user.id : info.originated_by) && !alert_cancel_right) {
     // TS 24.281 clause 11.2.3.2 1) b): an unauthorised MCVideo emergency alert cancellation carrying an authorised
     // emergency call cancellation (checked above) while the group is in the in-progress emergency state cancels that
@@ -508,6 +538,7 @@ void McServer::apply_priority(const std::string &group, const std::string &user,
   const auto policy = profile.value("priority_policy", Json::object());
   auto &state = priorities_[group];
   state.profile = profile;
+  if (info.emergency || (info.imminent_peril && !state.emergency)) state.status_by = user;
   if (info.emergency) {
     if (*info.emergency) {
       if (!state.emergency) {
@@ -609,6 +640,93 @@ void McServer::negotiate_priority(Leg &leg, const Json &profile, std::optional<s
 // Helper: the floor arbitration options from the service configuration (floor_arbitrator_options).
 FloorArbitratorOptions McServer::floor_options() const {
   return floor_arbitrator_options(svc_.name, cfg_.at(svc_.name), service_config_);
+}
+
+//------------------------------------------------------------------------------
+// RFC 3262 section 3: the request supports or requires reliable provisional responses (option tag "100rel" in
+// Supported, its compact form "k", or Require).
+bool McServer::supports_reliable_provisional(const SipMessage &message) {
+  for (const auto &header : message.headers) {
+    std::string name = header.name;
+    for (auto &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if ((name == "supported" || name == "k" || name == "require") && lists_option_tag(header.value, "100rel"))
+      return true;
+  }
+  return false;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clause 9.2.2.4.1.1 steps 13 a) and 14 a), clauses 9.2.2.4.1.2 and 9.2.2.4.1.3 (TS 24.379 clauses
+// 10.1.2.4.1.1 to 10.1.2.4.1.3): the Resource-Priority to correct a chat group request to (resource_priority_correction).
+std::string McServer::resource_priority_correction_value(const SipMessage &message, const McpttInfo &requested,
+                                                         const PriorityState &next, bool initial) const {
+  return resource_priority_correction(
+      get_header(message.headers, "Resource-Priority"),
+      service_resource_priority().value(priority_name(next), std::string{}),
+      requested.emergency.has_value() || requested.imminent_peril.has_value(), initial, next.emergency || next.imminent);
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clause 6.3.3.1.7 (TS 24.379 clause 6.3.3.1.8): steps 1) to 4): a SIP 183 (Session Progress) with Require
+// "100rel" and the SDP answer of the final answer (the session identity as its Contact, as the 200 (OK) has it); its
+// PRACK leads to the UPDATE (resource_priority_update). The 200 (OK) to the PRACK is the SIP layer's.
+SipResponse McServer::start_resource_priority_correction(const std::shared_ptr<Leg> &leg, SipResponse final,
+                                                         const std::string &value, const std::string &transaction) {
+  SipResponse progress;
+  progress.status_code = 183;
+  progress.reason = "Session Progress";
+  progress.reliable = true;
+  progress.local_media = final.local_media;
+  progress.contact_uri = final.contact_uri;
+  progress.focus = final.focus;
+  if (transaction.empty()) {
+    leg->answer = final;
+    leg->resource_priority_correction = true;
+  }
+  progress.on_prack = [this, dialog = leg->dialog, value, final, transaction](bool acknowledged) {
+    if (!acknowledged) {
+      // RFC 3262 section 3: no PRACK: the SIP layer has refused an initial INVITE (500); a re-INVITE gets its final
+      // answer without the correction.
+      event("resource_priority_correction_failed", {{"dialog", dialog}, {"reason", "no PRACK"}});
+      if (!transaction.empty()) schedule([this, transaction, final] { sip_.respond(transaction, final); });
+      return;
+    }
+    schedule([this, dialog, value, final, transaction] { resource_priority_update(dialog, value, final, transaction); });
+  };
+  event("resource_priority_correction", {{"dialog", leg->dialog}, {"user_id", leg->user}, {"value", value}});
+  return progress;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clause 6.3.3.1.7 (TS 24.379 clause 6.3.3.1.8), on the PRACK: steps 2) to 5): a SIP UPDATE request with
+// an SDP offer based on the user's offer (clause 6.3.3.1.1, offer_media) and the Resource-Priority of the group's
+// state; TS 24.281 clause 9.2.2.4.1.1 step 13) a) iii) (and the re-INVITE steps): on its 200 (OK) the request goes on:
+// its final answer. A failed UPDATE does not hold the call: the final answer goes all the same.
+void McServer::resource_priority_update(const std::string &dialog, const std::string &value, SipResponse final,
+                                        const std::string &transaction) {
+  const auto found = legs_.find(dialog);
+  if (found == legs_.end()) return;
+  const auto leg = found->second;
+  const auto finish = [this, weak = std::weak_ptr<Leg>(leg), transaction, final](int status) {
+    const auto leg = weak.lock();
+    if (!leg) return;
+    event("resource_priority_corrected", {{"dialog", leg->dialog}, {"user_id", leg->user}, {"status", status}});
+    if (!transaction.empty()) return sip_.respond(transaction, final);
+    if (!leg->resource_priority_correction) return;
+    leg->resource_priority_correction = false;
+    sip_.answer(leg->dialog, leg->answer);
+  };
+  try {
+    sip_.update(dialog, offer_media(*leg),
+                [this, finish](const SipResponse &answer) {
+                  if (answer.status_code < 200) return;
+                  schedule([finish, status = answer.status_code] { finish(status); });
+                },
+                {{"Resource-Priority", value}});
+  } catch (const std::exception &error) {
+    event("resource_priority_correction_failed", {{"dialog", dialog}, {"reason", error.what()}});
+    finish(500);
+  }
 }
 
 } // namespace mcx

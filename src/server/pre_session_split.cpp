@@ -255,15 +255,25 @@ bool McServer::pre_session_relay_incoming(const std::shared_ptr<Relay> &relay, c
     sip_.reinvite(session->dialog, reoffer, info_parts,
                   [this, dialog = session->dialog, id = relay->client_dialog, connect, ok,
                    failed](const SipResponse &answer) {
-                    // Clause 6.3.2.2.6.3: a 180 (Ringing) or 183 (Session Progress) of the client is passed on.
+                    // TS 24.379 clause 6.3.2.2.6.3 (180 steps 1) to 3), 183 steps 1), 2) and 4)): a 180 (Ringing) or
+                    // 183 (Session Progress) of the client to the re-INVITE is generated as in clause 6.3.2.2.4.1 (the
+                    // service's Contact feature tags are the engine's; step 2): the MC service information of the
+                    // client's provisional response copied), with P-Asserted-Identity this function's PSI, and
+                    // forwarded to the controlling function.
                     if (answer.status_code == 180 || answer.status_code == 183)
-                      schedule([this, dialog, id, status = answer.status_code] {
+                      schedule([this, dialog, id, status = answer.status_code, reason = answer.reason,
+                                parts = application_parts(answer.parts)] {
                         const auto found = pre_sessions_.find(dialog);
                         const auto relay =
                             found == pre_sessions_.end() ? nullptr : pre_session_relay(*found->second);
                         if (!relay || found->second->call_leg != id) return;
                         SipResponse progress;
                         progress.status_code = status;
+                        progress.reason = reason;
+                        progress.headers.push_back({"P-Asserted-Identity", "<" + own_service_uri() + ">"});
+                        progress.parts = parts;
+                        progress.provisional_parts = !parts.empty();
+                        event("pre_session_progress_forwarded", {{"user_id", relay->user}, {"status", status}});
                         try {
                           sip_.answer(relay->peer_dialog, progress);
                         } catch (const std::exception &error) {

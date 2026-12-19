@@ -206,6 +206,11 @@ void SipEngine::answer(std::string_view dialog_id, const SipResponse &response) 
       if (contact.compare(at, 4, "sip:") == 0) contact.insert(at + 3, "s");
     }
     dialog.response_contact = contact;
+    // RFC 3261 sections 12.1.1 and 12.2: the Contact of the answer is this side's target for the dialog, which its
+    // later answers (to a re-INVITE or UPDATE) and target refresh requests keep: the session identity the client
+    // knows (TS 24.379 and TS 24.281 clause 6.3.2.1.4.2 at a participating function answering once the controlling
+    // function has).
+    if (response.status_code < 300) dialog.contact = contact;
   }
   if (dialog.answer_sdp_pending && response.status_code >= 200 && response.status_code < 300) {
     if (!response.local_media && !response.local_sdp)
@@ -275,6 +280,18 @@ void SipEngine::bye(std::string_view dialog_id, SipResponseHandler handler, cons
 }
 
 //------------------------------------------------------------------------------
+// The application answers the BYE of the dialog (receive_in_dialog).
+void SipEngine::answer_bye_later(std::string_view dialog_id) {
+  if (const auto found = impl_->dialogs.find(std::string(dialog_id)); found != impl_->dialogs.end())
+    found->second->application_answers_bye = true;
+}
+
+bool SipEngine::dialog_active(std::string_view dialog_id) const {
+  const auto found = impl_->dialogs.find(std::string(dialog_id));
+  return found != impl_->dialogs.end() && !found->second->terminating;
+}
+
+//------------------------------------------------------------------------------
 // RFC 3261 section 8.2.6: the application's response to a deferred request.
 void SipEngine::respond(std::string_view transaction_id, const SipResponse &response) {
   impl_->ensure_started();
@@ -290,6 +307,11 @@ std::optional<DialogIdentifiers> SipEngine::dialog_identifiers(std::string_view 
   if (found == impl_->dialogs.end() || found->second->local_tag.empty() || found->second->remote_tag.empty())
     return std::nullopt;
   return DialogIdentifiers{found->second->call_id, found->second->local_tag, found->second->remote_tag};
+}
+
+std::string SipEngine::remote_target(std::string_view dialog_id) const {
+  const auto found = impl_->dialogs.find(std::string(dialog_id));
+  return found == impl_->dialogs.end() ? std::string{} : found->second->remote_target;
 }
 
 

@@ -79,6 +79,11 @@ bool McServer::regroup_affiliated(const User &user, const std::string &group) co
 // its floor key ready. [receiving]: whether it receives the call's media, which a leg answered with a 2xx, its ACK
 // pending, already does (Leg::answer_sent).
 bool McServer::eligible(const Leg &leg, bool receiving) {
+  // TS 24.581 6.3.4.6.2 p2 1. and 6.3.6.5.2 p2 1. (MCVideo), TS 24.380 6.3.4.6.2 p2 1. (MCPTT): on a call release the
+  // media distributor stops sending RTP media first; a leg this server ended with its BYE (bye(), every release path
+  // of the controlling function: T4/T1, TNG3, TNG2, too few affiliated, the last participant or the originator gone,
+  // admin cancel, a participant removed) receives none from the moment the BYE is decided, before it is sent.
+  if (receiving && releasing_here(leg)) return false;
   // The leg between the functions of a temporary group session has no user of its own (non_controlling.cpp).
   if (leg.function_link)
     return (leg.active || (receiving && leg.answer_sent)) && !leg.held && leg.remote && current_session(leg.session);

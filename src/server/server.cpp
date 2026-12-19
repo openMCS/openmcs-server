@@ -82,10 +82,105 @@ void McServer::state(std::string_view dialog, SipCallState state, int code) {
   auto session = leg->session;
   if (state == SipCallState::early && code / 100 == 2)
     leg->answer_sent = true; // the 2xx sent, its ACK pending
-  else if (state == SipCallState::confirmed)
+  else if (state == SipCallState::confirmed) {
+    // TS 24.379 clause 11.1.6.4.4 and TS 24.281 clause 15.4.4: a participant's BYE of an ambient call is answered by
+    // the application (sip_dispatch, release_departed_leg).
+    if (!session->ambient.empty()) sip_.answer_bye_later(leg->dialog);
     leg_confirmed(leg, session);
+  }
   else if (state == SipCallState::disconnected)
     leg_disconnected(leg, session, code, ended_here);
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clauses 6.3.3.1.3.1 p1 2) and 6.3.3.2.2 p1 (TS 24.379 the same clauses): "shall cache SIP feature tags, if
+// received in the Contact header field and if the specific feature tags are supported". The feature tags (RFC 3840
+// section 9) this server supports, that is, acts on in the procedures of TS 24.379, TS 24.281 and TS 24.282: the MC
+// services' media feature tags (g.3gpp.mcptt, g.3gpp.mcvideo, g.3gpp.mcdata and its subservices), the ICSI
+// (g.3gpp.icsi-ref), isfocus (RFC 4579: a controlling or non-controlling function's Contact) and the media types
+// audio and video. Others (application, expires, ...) are left out; the contact parameters of a name-addr are those
+// after its '>'.
+std::map<std::string, std::string> McServer::supported_contact_tags(std::string_view contact) {
+  static const std::set<std::string> supported{"g.3gpp.mcptt", "g.3gpp.mcvideo", "g.3gpp.mcdata",
+                                               "g.3gpp.icsi-ref", "isfocus", "audio", "video"};
+  std::map<std::string, std::string> tags;
+  auto at = contact.find('>');
+  if (at == std::string_view::npos) at = contact.find(';');
+  if (at == std::string_view::npos) return tags;
+  const auto params = contact.substr(at + 1);
+  std::size_t start = 0;
+  while (start < params.size()) {
+    // One parameter up to the next ';' outside a quoted string.
+    std::size_t end = start;
+    bool quoted = false;
+    while (end < params.size() && (quoted || (params[end] != ';' && params[end] != ','))) {
+      if (params[end] == '"') quoted = !quoted;
+      ++end;
+    }
+    auto param = std::string(params.substr(start, end - start));
+    start = end + 1;
+    if (end < params.size() && params[end] == ',') break; // a further Contact value
+    param.erase(0, param.find_first_not_of(" \t"));
+    param.erase(param.find_last_not_of(" \t") + 1);
+    if (param.empty()) continue;
+    const auto equals = param.find('=');
+    auto name = param.substr(0, equals);
+    auto value = equals == std::string::npos ? std::string{} : param.substr(equals + 1);
+    name.erase(name.find_last_not_of(" \t") + 1);
+    if (name.starts_with('+')) name.erase(0, 1);
+    for (auto &character : name) character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+    value.erase(0, value.find_first_not_of(" \t"));
+    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') value = value.substr(1, value.size() - 2);
+    const bool mcdata_subservice = name.starts_with("g.3gpp.mcdata.");
+    if (supported.contains(name) || mcdata_subservice) tags[name] = value;
+  }
+  return tags;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clause 6.3.3.2.2 p1 (TS 24.379 clause 6.3.3.2.2): on receipt of an initial INVITE request that became a leg
+// of a call here (the request handled), its Contact's supported feature tags are cached with the leg. A re-INVITE
+// (a To tag) caches nothing; nor does an INVITE for a leg that has its cache already.
+void McServer::contact_of_invite(const SipMessage &message) {
+  if (message.method != "INVITE" || get_header(message.headers, "To").find(";tag=") != std::string_view::npos) return;
+  const auto found = legs_.find(message.dialog_id);
+  if (found == legs_.end() || found->second->contact_tags) return;
+  found->second->contact_tags = supported_contact_tags(get_header(message.headers, "Contact"));
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clause 6.3.3.1.3.1 p1 2) (TS 24.379 clause 6.3.3.1.3.1 step 2): on receipt of the SIP 200 (OK) response to
+// the initial outgoing INVITE request of a leg, its Contact's supported feature tags are cached with the leg. The
+// first 2xx of a leg is that of its initial INVITE; a later one (a re-INVITE's) changes nothing. A leg over a
+// pre-established session has no initial INVITE of its own.
+void McServer::contact_of_answer(const SipResponse &response) {
+  if (response.status_code / 100 != 2) return;
+  const auto cseq = get_header(response.headers, "CSeq");
+  if (cseq.size() < 6 || cseq.substr(cseq.size() - 6) != "INVITE") return;
+  const auto found = legs_.find(response.dialog_id);
+  if (found == legs_.end() || found->second->contact_tags || !found->second->pre_session.empty()) return;
+  found->second->contact_tags = supported_contact_tags(get_header(response.headers, "Contact"));
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clause 6.7 p1 ("The participating MCVideo function shall enable or disable priority sharing as specified
+// in 3GPP TS 24.229"; TS 24.379 clause 6.7 for MCPTT) with TS 24.229 clauses 4.16 and 5.7.1.23: when the client's
+// REGISTER, in the message/sip body of the third-party REGISTER, had the g.3gpp.priority-share feature-capability
+// indicator (CoreRegistration::priority_share), the Priority-Share header field goes in the 18x and 2xx responses to
+// the served user's initial INVITE request (clause 5.7.1.23.2 item 1) and in the initial INVITE request to the served
+// user (clause 5.7.1.23.3 item 1). Whether priority sharing can be applied is local policy (clause 5.7.1.23.1),
+// mcptt.priority_sharing (mcvideo.priority_sharing): "allowed" (the default: every session of such a user), "not-allowed"
+// or "none" (this server does not support priority sharing: no header field). Clause 5.7.1.23.1, "in all other cases
+// remove the header field": the header fields this function passes on are a fixed list without it (relayed_headers).
+std::vector<SipHeader> McServer::priority_share_headers(std::string_view uri) const {
+  const auto policy = cfg_.at(svc_.name).value("priority_sharing", std::string("allowed"));
+  if (policy == "none") return {};
+  const auto identity = header_uri(uri);
+  const auto user = users_.find(identity);
+  if (user == users_.end() || !user->second.peer.empty()) return {};
+  const auto registration = core_registrations_.find(identity);
+  if (registration == core_registrations_.end() || !registration->second.priority_share) return {};
+  return {{"Priority-Share", policy == "not-allowed" ? "not-allowed" : "allowed"}};
 }
 
 //------------------------------------------------------------------------------
@@ -249,7 +344,7 @@ void McServer::release_departed_leg(const std::shared_ptr<Leg> &leg, const std::
   leg->floor.reset();
   // TS 24.380 clause 6.5.3 step 2: at the non-controlling function the client's floor participant interface goes.
   if (session->non_controlling)
-    session->non_controlling->remove(leg->user);
+    non_controlling_leave(*session, leg->user);
   else
     notices(*session, session->arbitrator->release(leg->user, monotonic_ms()));
   // TS 24.380 clause 6.3.4.8.4: a refused or failed invitation is its constituent group's final SIP response.
@@ -257,12 +352,29 @@ void McServer::release_departed_leg(const std::shared_ptr<Leg> &leg, const std::
   if (!session->ambient.empty()) {
     // TS 24.379 clause 11.1.6.4.3: the listening user's BYE follows the listened-to user's
     // release; TS 24.379 clause 11.1.6.4.4: a participant's BYE releases the other one.
+    // TS 24.379 clause 11.1.6.4.4 and TS 24.281 clause 15.4.4 p2 2): the participant's BYE is answered 200 (OK) only on
+    // the 200 (OK) to the BYE sent to the other participant (at once when none goes, at the latest after
+    // relay_bye_wait_ms: answer_overdue_byes).
+    const auto transaction = std::exchange(leg->bye_transaction, {});
+    SipResponseHandler answered;
+    if (!transaction.empty())
+      answered = [this, transaction](const SipResponse &response) {
+        if (response.status_code >= 200) schedule([this, transaction] { answer_relayed_bye(transaction); });
+      };
+    bool waits = false;
     if (session->ambient_released && leg->user == session->listened_to) {
-      release_ambient_listening(*session);
+      waits = release_ambient_listening(*session, answered);
       for (auto &next : std::exchange(session->after_release, {})) schedule(std::move(next));
     } else
-      for (const auto &other : session_legs(*session))
-        if (!other->awaiting_answer) bye(other->dialog);
+      for (const auto &other : session_legs(*session)) {
+        if (other->awaiting_answer) continue;
+        if (answered && !waits && other->pre_session.empty() && sip_.dialog_active(other->dialog)) {
+          bye(other->dialog, answered);
+          waits = true;
+        } else
+          bye(other->dialog);
+      }
+    if (!transaction.empty() && !waits) answer_relayed_bye(transaction);
     if (session->dialogs.empty()) {
       sessions_.erase(session->group);
       event("ambient_call_released", {{"session_uri", session->uri}, {"reason", session->ambient_release_reason}});
@@ -277,7 +389,7 @@ void McServer::release_departed_leg(const std::shared_ptr<Leg> &leg, const std::
   // TS 24.379 clause 6.3.3.2.4 3A): an authorised user's BYE with the Reason "User requested release" releases an ad hoc
   // group call for each participant (clause 6.3.3.1.5), whatever the release policy of step 3 says.
   else if (session->adhoc && leg->release_requested &&
-           adhoc_release_authorised(cfg_.at(svc_.name).value("adhoc_call", Json::object()), leg->user,
+           adhoc_release_authorised(adhoc_service(), leg->user,
                                     leg->origin || leg->user == session->initiator)) {
     event("adhoc_call_released_by_user", {{"user_id", leg->user}, {"session_uri", session->uri}});
     for (const auto &other : session_legs(*session)) bye(other->dialog);
@@ -326,7 +438,9 @@ void McServer::tick() {
         if (current_session(session) && session->no_answer_deadline) expire_no_answer(session);
       });
   for (const auto &[group, session] : sessions_) supervise_session(group, session, now);
+  service_tick(now);
   retry_floor_messages(now);
+  answer_overdue_byes(now);
   expire_users(now);
   csk_renewal_tick(now);
   if (now - last_save_ > 200) save_status(now);
@@ -469,6 +583,13 @@ void McServer::supervise_call_timers(const std::string &group, const std::shared
   // TS 24.379 clause 11.1.4.1 NOTE: a private call without floor control is ended only by a
   // client; it has neither T4 (Inactivity) nor the private call timer.
   const bool supervised = !session->no_media_control;
+  // TS 24.581 clauses 6.3.4.3.2 step 1c, 6.3.4.3.3 step 3a and 6.3.4.3.6 step 3a (MCVideo): timer T1 (Inactivity) runs
+  // only in 'G: Transmit Idle': a grant stops it, the next Transmission Idle starts it again. While a participant has
+  // the permission to transmit, the call is not inactive, whether it sends media or not (the arbitration ends a
+  // permission without media on its own). MCPTT keeps T4 (Inactivity) from the last RTP media (TS 24.379 clause
+  // 6.3.8.1).
+  if (svc_.service == Service::mcvideo && supervised && session->arbitrator && session->arbitrator->owner())
+    session->last_media = now;
   if ((supervised && inactivity && now >= session->last_media && now - session->last_media >= inactivity) ||
       (supervised && tng3 && now >= session->normal_since && now - session->normal_since >= duration) || tng2 ||
       (!session->private_call && !session->adhoc &&
@@ -519,7 +640,7 @@ void McServer::revalidate_group_call(const std::string &group, const std::shared
     for (const auto &leg : session_legs(*session))
       if (leg->local.protected_media != policy.value("protect_media", false))
         throw std::runtime_error("established media protection policy changed");
-    session->policy = policy.value("call_policy", cfg_.at(svc_.name).value("call_policy", Json::object()));
+    session->policy = group_call_policy(policy);
     session->policy["protect_floor"] = policy.value("protect_floor", false);
     if (session->hierarchy.empty()) {
       const auto members = policy.at("members").get<std::vector<std::string>>();
@@ -541,7 +662,10 @@ void McServer::revalidate_group_call(const std::string &group, const std::shared
     for (const auto &leg : session_legs(*session)) revoked.push_back(leg->user);
   }
   for (const auto &id : revoked) {
-    if (auto *user = by_id(id)) user->groups.erase(group);
+    if (auto *user = by_id(id)) {
+      user->groups.erase(group);
+      user->entries.erase(group);
+    }
     disconnect_user(id, session);
   }
 }
@@ -577,6 +701,7 @@ void McServer::expire_users(std::uint64_t now) {
     if (user.expires && user.expires <= std::time(nullptr)) {
       user.expires = 0;
       user.groups.clear();
+      user.entries.clear();
       expired.push_back(user.id);
     }
   for (auto &id : expired) {
@@ -600,9 +725,13 @@ void McServer::save_status(std::uint64_t now) {
   // The groups each authorised user is affiliated with here, local or served
   // by a peer, so that a test can wait for an affiliation to reach this server.
   status_["affiliations"] = Json::object();
+  // TS 24.281 clauses 7.3.2 p2 2c) and 7.3.3 p3 3c) (TS 24.379 the same steps): the users this server determined to
+  // use an MC gateway UE.
+  status_["gateway_ue_users"] = Json::array();
   for (auto &[sip, user] : users_)
     if (user.expires > std::time(nullptr)) {
       status_["authorized_users"] = status_.value("authorized_users", 0u) + 1;
+      if (user.gateway_ue) status_["gateway_ue_users"].push_back(user.id);
       if (!user.groups.empty()) {
         status_["affiliated_users"] = status_.value("affiliated_users", 0u) + 1;
         status_["affiliations"][user.id] = user.groups;
@@ -775,12 +904,25 @@ McServer::McServer(const ServiceProfile &service, Json cfg, bool disable_tls)
             // clauses): an INVITE toward a client asserts the service's identity and supports "tdialog" and
             // "norefersub". An INVITE relayed for a user to another MCPTT server keeps that user's identity.
             config.invite_request_headers = {{"P-Asserted-Identity", identity}, {"Supported", "tdialog, norefersub"}};
+            // Every other request (BYE, MESSAGE, NOTIFY, INFO, SUBSCRIBE) and response this function sends asserts
+            // its PSI unless it names a P-Asserted-Identity itself: TS 24.281 clauses 6.3.2.1.5 p1 4), 6.3.2.2.8.1
+            // p1 3), 9.2.4.4 p2 11), 9.2.5.3.1.1 p2 1)a), 9.2.5.3.2.1 p1 4), 11.2.2.1 p2 1)a), 11.2.2.3 p1 4)d),
+            // 12.1A.2.1 p2 1)a), 12.1A.2.3 p1 4)d), 12.1A.2.5 p2 1)a), 18.2.2 p1 6), 20.4.2.2.2 p2 1)a), 20.4.2.3.2 p2
+            // 7)a), 21.2.2.3 p2 3), 21.2.2.4 p1 3)f), 21.2.2.5 p1 3)f), 21.3.2.2 p3 3), 21.3.2.4 p1 3)f); TS 24.379
+            // the same for MCPTT (6.3.2.1.5 step 4, 6.3.2.2.8.1 step 3, the emergency alert and regroup MESSAGEs).
+            config.asserted_identity = identity;
+            // TS 24.281 clause 6.7 p1 (TS 24.379 clause 6.7) with TS 24.229 clause 5.7.1.23: Priority-Share.
+            config.served_user_headers = [this](std::string_view uri) { return priority_share_headers(uri); };
             return config;
           }(),
-          {[this](const SipMessage &message) { return incoming(message); },
+          {[this](const SipMessage &message) {
+             auto response = incoming(message);
+             contact_of_invite(message); // TS 24.281 clause 6.3.3.2.2 p1
+             return response;
+           },
            [this](std::string_view dialog, SipCallState call_state, int code) { state(dialog, call_state, code); },
            [this](std::string_view dialog, const MediaDescription &media) { media_answered(dialog, media); },
-           {},
+           [this](const SipResponse &response) { contact_of_answer(response); }, // TS 24.281 clause 6.3.3.1.3.1 p1 2)
            [](std::string_view reason) { event("sip_error", {{"reason", reason}}); },
            [this](std::string_view dialog) {
              const auto id = std::string(dialog);
@@ -811,6 +953,10 @@ McServer::McServer(const ServiceProfile &service, Json cfg, bool disable_tls)
   for (const auto &[group, name] : group_controllers.items())
     if (!peers_.contains(name.get<std::string>()))
       throw std::runtime_error("group controller " + name.get<std::string>() + " is not a configured server");
+  // TS 24.281 clauses 21.2.2.2 and 21.3.2.2 p2 (TS 24.379 likewise): the controlling functions tried in turn after a
+  // regroup creation's 480 (Temporarily Unavailable).
+  for (const auto &name : mcptt.value("regroup_controllers", std::vector<std::string>{}))
+    if (!peers_.contains(name)) throw std::runtime_error("regroup controller " + name + " is not a configured server");
   configured_peer_users(mcptt.value("participating_servers", Json::object()));
   status_ = {{"sip_transport", disable_tls ? "tcp" : "tls"},
              {"instance_id", random_id()},
@@ -870,7 +1016,7 @@ void McServer::media_answered(std::string_view dialog, const MediaDescription &a
 }
 
 //------------------------------------------------------------------------------
-// prototype/resiprocate/PLAN.md phase 4: the sockets whose packets end the SIP wait of the run loop: the floor
+// The sockets whose packets end the SIP wait of the run loop: the floor
 // control, audio and video sockets of every leg, relay and pre-established session.
 std::vector<int> McServer::media_sockets() const {
   std::vector<int> sockets;

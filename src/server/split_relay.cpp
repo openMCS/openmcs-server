@@ -10,6 +10,9 @@
 #include "server.hpp"
 #include "talking_location.hpp"
 
+#include "mcx/keying.hpp"
+#include "mcx/keying_json.hpp"
+
 namespace mcx {
 
 namespace {
@@ -136,8 +139,23 @@ std::string McServer::check_service_mapping(const std::string &id, const SipMess
 // authorises nothing (TS 24.484 clause 8.3.2.7: only "true" authorises).
 std::vector<BodyPart> McServer::talking_location_parts(std::vector<BodyPart> parts, const User &user,
                                                        const McpttInfo &info, bool implicit) {
-  // TS 24.379 only: the MCVideo relay passes its bodies on as before.
-  if (svc_.service != Service::mcptt) return parts;
+  if (svc_.service != Service::mcptt) {
+    // TS 24.281: the bodies are copied (clause 6.3.2.1.3 step 9); only the ad hoc group call has a location step, with
+    // no profile condition: TS 24.281 clause 22.3.2.1.1 p2 17) (clause 22.3.2.2.1 step 16 for the REFER): with an
+    // implicit request (clause 6.4) the client's location body with a <Report> is copied, otherwise the location of
+    // the client this function has available is included.
+    if (info.session_type != "adhoc" || !implicit || !svc_.location_mime) return parts;
+    // A location body of the client (perhaps encrypted, TS 24.281 clause 6.6.2.5) is passed on as it is.
+    const bool has_body = std::any_of(parts.begin(), parts.end(),
+                                      [this](const BodyPart &part) { return part.content_type == svc_.location_mime; });
+    const auto own = has_body ? std::nullopt : location_.last_location_xml(user.id);
+    if (own) parts.push_back({svc_.location_mime, *own});
+    event("talking_location", {{"user_id", user.id},
+                               {"session_type", info.session_type},
+                               {"implicit", implicit},
+                               {"outcome", has_body ? "passed" : own ? "added" : "none"}});
+    return parts;
+  }
   const auto found = std::find_if(parts.begin(), parts.end(),
                                   [this](const BodyPart &part) { return part.content_type == svc_.location_mime; });
   bool allowed = false;
@@ -210,8 +228,27 @@ SipResponse McServer::relay_outgoing(const SipMessage &message, User &user, cons
   }
   relay->ambient_party = outgoing.session_type == svc_.ambient && outgoing.ambient_listening_type == "local-init";
   if (outgoing.session_type == "prearranged" || outgoing.session_type == "chat") relay->group = outgoing.request_uri;
+  // An ad hoc group call counts against N6 as well (TS 24.379 clause 17.3.2.1.1 step 6, group_calls): its own key.
+  if (outgoing.session_type == "adhoc") relay->group = "adhoc:" + message.dialog_id;
   relay->implicit_group = begin_implicit_affiliation(user, outgoing, false);
-  const auto headers = relayed_to(peer, relayed_headers(message.headers));
+  auto passed = relayed_headers(message.headers);
+  // TS 24.281 clauses 9.2.1.3.1.1 p2+2 4)a) and b) and 22.3.2.1.1 p2 12)a) and b) (TS 24.379 clauses 10.1.1.3.1.1
+  // step 4 and 17.3.2.1.1 step 12; the REFER twins TS 24.281 clause 22.3.2.2.1 step 14, TS 24.379 clause 17.3.2.2.1
+  // step 14): the Answer-Mode and Priv-Answer-Mode header fields of a prearranged or ad hoc group call request are not
+  // copied toward the controlling function. The request toward a non-controlling function (clause 6.3.2.1.8, which
+  // says nothing of them) is treated alike. A private call keeps them (TS 24.379 clause 11.1.1.3.1.1).
+  if (outgoing.session_type == "prearranged" || outgoing.session_type == "adhoc")
+    std::erase_if(passed, [](const SipHeader &header) {
+      std::string name = header.name;
+      for (auto &character : name) character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+      return name == "answer-mode" || name == "priv-answer-mode";
+    });
+  auto headers = relayed_to(peer, passed);
+  // This function's address as the route of the dialog at the controlling function (as for the conference SUBSCRIBE,
+  // TS 24.281 clause 9.2.3.3 step 6): its Contact becomes the session identity once the controlling function has
+  // answered (relayed_reinvite_answer, TS 24.281 clause 9.2.2.3.1.4), which the controlling function's later requests
+  // then name as their Request-URI.
+  headers.push_back({"Record-Route", "<" + sip_.contact_target() + ";lr>"});
   auto parts = with_calling_user(
       talking_location_parts(application_parts(message.parts), user, outgoing, message.remote_media->implicit_request),
       user.id);
@@ -232,6 +269,37 @@ SipResponse McServer::relay_outgoing(const SipMessage &message, User &user, cons
   // The INVITE of a call over a pre-established session (pre_session_dispatch): the relay takes the session's media.
   const auto session = pre_session_relaying_;
   if (session) pre_session_relay_bind(session, relay);
+  // TS 24.281 clause 9.2.2.3.1.1 p3 1) to 3): on a 302 (Moved Temporarily) of the controlling function to an on-demand
+  // chat group call's INVITE, the INVITE (generated as in step 9), clause 6.3.2.1.3, the SDP offer based on the
+  // client's, clause 6.3.2.1.1.1) goes to the Contact of the 302 instead of the answer to the client (relay_answer).
+  // p3 1) cites clause 6.3.2.1.10, which TS 24.281 V19.6.0 does not have: the INVITE is the one of step 9) again, with
+  // the Request-URI the Contact's URI. Sent when the Contact names the PSI of a configured peer (the route to it); a
+  // Contact naming no peer is passed to the client as before. TS 24.379 has no such step for an on-demand chat call.
+  if (svc_.service == Service::mcvideo && outgoing.session_type == "chat" && !session)
+    relay->redirect = [this, weak = std::weak_ptr<Relay>(relay), passed, parts,
+                       offer = *message.remote_media](const std::string &contact) {
+      const auto relay = weak.lock();
+      const auto uri = header_uri(contact);
+      const auto peer = peer_with_service_uri(uri);
+      if (!relay || relay->ended || peer.empty()) return false;
+      auto headers = relayed_to(peer, passed);
+      headers.push_back({"Record-Route", "<" + sip_.contact_target() + ";lr>"});
+      relays_.erase(relay->peer_dialog);
+      relay->peer = peer;
+      relay->peer_remote.reset();
+      relay->peer_dialog = sip_.invite(
+          uri, mirror(offer, relay->local), parts,
+          [this, weak](const SipResponse &answer) {
+            schedule([this, weak, answer] {
+              if (auto relay = weak.lock()) relay_answer(relay, answer, false);
+            });
+          },
+          headers);
+      relays_[relay->peer_dialog] = relay;
+      sip_.answer_bye_later(relay->peer_dialog);
+      event("call_redirected", {{"user_id", relay->user}, {"server", peer}, {"target", uri}});
+      return true;
+    };
   try {
     relay->peer_dialog = sip_.invite(
         target, mirror(*message.remote_media, relay->local), parts,
@@ -250,6 +318,10 @@ SipResponse McServer::relay_outgoing(const SipMessage &message, User &user, cons
     throw;
   }
   add_relay(relay);
+  // TS 24.379 and TS 24.281 clauses 6.3.2.1.5 and 6.3.2.2.8.1: a BYE on either side is answered once the other side
+  // has answered the BYE passed on (relay_request); the client's dialog exists once this INVITE is answered.
+  sip_.answer_bye_later(relay->peer_dialog);
+  schedule([this, dialog = message.dialog_id] { sip_.answer_bye_later(dialog); });
   event("call_relayed", {{"user_id", user.id}, {"server", peer}, {"target", target}, {"direction", "originating"}});
   response.status_code = 100;
   response.reason = "Trying";
@@ -285,6 +357,14 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
       response.headers = {{"Warning", warning_value(decision.warning)}};
       return response;
     }
+    // TS 24.281 clause 10.2.2.3.2 p2 3): a called user whose client sent no Answer-Mode Indication (clauses 7.3.3 and
+    // 7.3.4) is refused 480 with warning 146, as on a combined server (private_call.cpp). MCVideo only.
+    if (svc_.service == Service::mcvideo && info.session_type == "private" &&
+        cached_answer_mode(user, std::time(nullptr)).empty()) {
+      response.status_code = 480;
+      response.headers = {{"Warning", warning_value(warn(Warning::service_settings_unknown))}};
+      return response;
+    }
   }
   auto relay = make_relay(user.id, peer);
   relay->peer_dialog = message.dialog_id;
@@ -301,14 +381,36 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
     relay->alias = session_alias(peer, header_uri(contact));
     headers.push_back({"Contact", focus_contact_header(relay->alias)});
   }
+  // TS 24.379 and TS 24.281 clause 6.3.2.2.5.2 step 1: automatic commencement of an on-demand call, by the
+  // controlling function's Priv-Answer-Mode or Answer-Mode, or by the client's Answer-Mode Indication.
+  const bool automatic =
+      automatic_commencement(get_header(message.headers, "Answer-Mode"), get_header(message.headers, "Priv-Answer-Mode"),
+                             cached_answer_mode(user, std::time(nullptr)));
   auto invite = [this, weak = std::weak_ptr<Relay>(relay), sip = user.sip, id = user.id,
-                 parts = application_parts(message.parts), headers, info,
+                 parts = application_parts(message.parts), headers, info, automatic,
                  contact = header_uri(get_header(message.headers, "Contact"))]() mutable {
     const auto relay = weak.lock();
     if (!relay || relay->ended) return;
     // TS 24.379 clauses 6.3.2.2.5.3 and 6.3.2.2.6.3: over the user's free pre-established session.
     if (const auto *served = by_id(id); served && pre_session_relay_incoming(relay, *served, info, headers, parts, contact))
       return;
+    // TS 24.379 and TS 24.281 clause 6.3.2.2.5.2 step 1 a) and b) and step 2: the 183 (Session Progress) without SDP,
+    // P-Answer-State "Unconfirmed", this function's PSI asserted (SipConfig::invite_provisional_headers), once the
+    // INVITE's dialog exists here.
+    if (automatic)
+      schedule([this, weak] {
+        const auto relay = weak.lock();
+        if (!relay || relay->ended) return;
+        SipResponse progress;
+        progress.status_code = 183;
+        progress.reason = "Session Progress";
+        progress.headers = {{"P-Answer-State", "Unconfirmed"}};
+        try {
+          sip_.answer(relay->peer_dialog, progress);
+        } catch (const std::exception &error) {
+          event("relay_answer_failed", {{"user_id", relay->user}, {"reason", error.what()}});
+        }
+      });
     relay->client_dialog = sip_.invite(
         sip, mirror(*relay->peer_remote, relay->local), parts,
         [this, weak](const SipResponse &answer) {
@@ -317,6 +419,7 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
           });
         },
         headers);
+    sip_.answer_bye_later(relay->client_dialog); // as in relay_outgoing
     add_relay(relay);
   };
   relays_[relay->peer_dialog] = relay;
@@ -330,6 +433,15 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
   response.reason = "Trying";
   response.deferred = true;
   response.peer_route = "<" + peers_.at(peer).route + ";lr>";
+  // TS 24.379 and TS 24.281 clause 6.3.2.2.4.2 step 3 c): toward the controlling function this function's Contact is
+  // a session identity mapped to the one of the controlling function's Contact (the alias the client is given too),
+  // in the 200 (OK) and in every later answer and target refresh of the dialog (its re-INVITEs: TS 24.281 clauses
+  // 9.2.1.3.6, 9.2.2.3.1.4). Step 2: the refresher "uas" when the INVITE names none.
+  if (const auto contact = header_uri(get_header(message.headers, "Contact")); !contact.empty())
+    response.contact_uri = relay->alias.empty() ? session_alias(peer, contact) : relay->alias;
+  response.uas_refresher = true;
+  // As in relay_outgoing: the BYE of either side is answered once the other side has answered it.
+  schedule([this, dialog = relay->peer_dialog] { sip_.answer_bye_later(dialog); });
   return response;
 }
 
@@ -338,12 +450,30 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
 // received on the other side.
 void McServer::relay_answer(const std::shared_ptr<Relay> &relay, const SipResponse &response, bool toward_peer) {
   if (relay->ended || response.status_code <= 100) return;
+  // TS 24.281 clause 9.2.2.3.1.1 p3 1) to 3): the controlling function's 302 to a chat call's INVITE (relay->redirect).
+  if (!toward_peer && response.status_code == 302 && relay->redirect) {
+    const auto redirect = std::exchange(relay->redirect, {});
+    try {
+      if (redirect(std::string(get_header(response.headers, "Contact")))) return;
+    } catch (const std::exception &error) {
+      event("relay_answer_failed", {{"user_id", relay->user}, {"reason", error.what()}});
+    }
+  }
   const auto downstream = toward_peer ? relay->peer_dialog : relay->client_dialog;
   SipResponse answer;
   answer.status_code = response.status_code;
   answer.reason = response.reason;
   answer.headers = relayed_headers(response.headers);
-  if (response.status_code >= 300) {
+  if (response.status_code < 200) {
+    // TS 24.281 clause 6.3.2.2.4.1 p2 2) (the terminating participating function's 180 (Ringing) to the controlling
+    // function) and clause 6.3.2.1.4.1 p1 4) (the originating participating function's provisional response to the
+    // client), TS 24.379 likewise: the service information (and the other bodies but the SDP) of the received
+    // provisional response are copied into the one sent. Clause 6.3.2.2.6.2 p2 and p3 (TS 24.379 likewise): each
+    // 180 (Ringing) and each 183 (Session Progress) of the client is forwarded, a later one too (a 180 then a 183
+    // with a Warning header field).
+    answer.parts = application_parts(response.parts);
+    answer.provisional_parts = !answer.parts.empty();
+  } else if (response.status_code >= 300) {
     answer.content_type = response.content_type;
     answer.body = response.body;
     // A redirect (a call to a functional alias, 300) keeps its Contact.
@@ -373,6 +503,10 @@ void McServer::relay_answer(const std::shared_ptr<Relay> &relay, const SipRespon
       set_relay_remote(*relay, toward_peer, *media);
       answer.local_media = mirror(*media, relay->local);
       answer.parts = application_parts(response.parts);
+      // TS 24.281 clauses 9.2.1.3.1.1 p4 1) and 9.2.2.3.1.1 (2xx) 1): the controlling function's <MKFC-GKTPs> of a
+      // prearranged or chat group call (an ad hoc group call's is ignored, clause 22.3.2.1.1 NOTE 12).
+      if (!toward_peer && !relay->group.empty() && !relay->group.starts_with("adhoc:"))
+        relay_mkfcs(*relay, response.parts, relay->group);
       const auto contact = get_header(response.headers, "Contact");
       if (!toward_peer && contact.find("isfocus") != std::string_view::npos) {
         relay->alias = session_alias(relay->peer, header_uri(contact));
@@ -393,6 +527,54 @@ void McServer::relay_answer(const std::shared_ptr<Relay> &relay, const SipRespon
   if (answer.status_code >= 200 && !relay->implicit_group.empty())
     end_implicit_affiliation(relay->user, std::exchange(relay->implicit_group, {}), answer.status_code < 300);
   if (answer.status_code >= 300) end_relay(relay);
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clause 6.3.2.3.2: each I_MESSAGE of the <MKFC-GKTPs> of the controlling function's answer: 1) its signature
+// checked with the initiator (IDRi, the controlling function's URI) and 2) its recipient (IDRr) this function's URI,
+// else the procedure ends for it; 3) decrypted, the MKFC with its MKFC-ID kept for the call's media-transmission
+// control entity (Relay::mkfcs). The MKFC is carried as a GMK (TS 33.180 annex H.2, KeyClient::open_mkfc).
+void McServer::relay_mkfcs(Relay &relay, const std::vector<BodyPart> &parts, const std::string &group) {
+  for (const auto &part : parts) {
+    if (part.content_type != svc_.info_mime) continue;
+    std::vector<std::string> gktps;
+    try {
+      gktps = service_info_mkfc_gktps(part.body, svc_);
+    } catch (const std::exception &) {
+      continue; // an unreadable (or encrypted) document: no <MKFC-GKTPs> found
+    }
+    for (const auto &gktp : gktps) {
+      std::string outcome = "extracted", reason, initiator;
+      try {
+        const auto message = keying::unhex(gktp);
+        initiator = keying::mikey_initiator(message);
+        if (!keys_) throw std::runtime_error("no key management");
+        // Step 2's check of the recipient; open_mkfc checks the signature (step 1) and decrypts (step 3).
+        if (const auto receiver = keying::mikey_receiver(message).first; receiver != own_service_uri()) {
+          outcome = "recipient mismatch";
+          reason = receiver;
+        } else {
+          relay.mkfcs.push_back(keys_->open_mkfc(initiator, group, message));
+        }
+      } catch (const std::exception &error) {
+        outcome = "invalid";
+        reason = error.what();
+      }
+      event("mkfc_processed", {{"user_id", relay.user},
+                               {"group_id", group},
+                               {"initiator", initiator},
+                               {"outcome", outcome},
+                               {"reason", reason}});
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
+// Helper: the configured peer whose PSI is the URI, empty for none.
+std::string McServer::peer_with_service_uri(const std::string &uri) const {
+  for (const auto &[name, peer] : peers_)
+    if (!uri.empty() && header_uri(peer.service_uri) == uri) return name;
+  return {};
 }
 
 //------------------------------------------------------------------------------
@@ -459,11 +641,27 @@ SipResponse McServer::relay_request(const SipMessage &message, const std::shared
     // released user (TS 24.281 clause 15.4.3). end_relay's own BYE is then a no-op.
     std::vector<BodyPart> onward;
     if (!relay->bye_parts.empty()) onward.push_back(relay->bye_parts.front());
+    // TS 24.379 and TS 24.281 clause 6.3.2.2.8.1 ("Upon receiving a SIP 200 (OK) response to the SIP BYE request ...
+    // shall send a SIP 200 (OK) response to the SIP BYE request received from the controlling function") and clause
+    // 6.3.2.1.5 (the same toward the client): the BYE is answered once the other side has answered the BYE passed on
+    // (SipEngine::answer_bye_later), at the latest after relay_bye_wait_ms (answer_overdue_byes). Where no BYE goes
+    // on (that dialog already ended, or a call over a pre-established session), at once.
+    const bool waits = !message.transaction_id.empty() && sip_.dialog_active(other);
+    SipResponseHandler answered;
+    if (waits) {
+      pending_bye_answers_[message.transaction_id] = monotonic_ms() + relay_bye_wait_ms;
+      answered = [this, id = message.transaction_id](const SipResponse &answer) {
+        if (answer.status_code >= 200) schedule([this, id] { answer_relayed_bye(id); });
+      };
+    }
     try {
-      bye(other, {}, {}, onward);
+      bye(other, std::move(answered), {}, onward);
     } catch (const std::exception &error) {
       event("relay_release_failed", {{"reason", error.what()}});
+      if (waits) pending_bye_answers_.erase(message.transaction_id);
+      return response;
     }
+    if (waits) response.deferred = true;
     return response;
   }
   if (message.method == "INFO" || message.method == "MESSAGE") {
@@ -520,20 +718,28 @@ SipResponse McServer::relay_reinvite(const SipMessage &message, const std::share
     response.status_code = 488;
     return response;
   }
-  const auto parts = application_parts(message.parts);
+  auto parts = application_parts(message.parts);
   if (parts.empty() && opposite && own && own->floor_ssrc == offer.floor_ssrc) {
     // A session refresh stays on its own side of the relay. One that changes the floor control SSRC goes on to the
     // other side like any change: the SSRC is passed on (mirror) and is the one the other side sends floor control
     // with (TS 24.380 clause 4.3.3.1), which an answer given here would leave unchanged.
     set_relay_remote(*relay, !from_peer, offer);
     response.local_media = mirror(*opposite, relay->local);
+    if (from_peer) response.contact_uri = relay->alias; // as relayed_reinvite_answer
     return response;
   }
+  // TS 24.281 clause 22.3.5.1.1 steps 6 and 7 (TS 24.379 clause 17.3.5.1.1 likewise): the client's service information
+  // goes on with the user in <mcvideo-calling-user-id>, as for the initial INVITE (relay_outgoing).
+  if (!from_peer && std::any_of(parts.begin(), parts.end(),
+                                [this](const BodyPart &part) { return part.content_type == svc_.info_mime; }))
+    parts = with_calling_user(std::move(parts), relay->user);
   try {
     sip_.reinvite(
         other, mirror(offer, relay->local), parts,
         [this, weak = std::weak_ptr<Relay>(relay), id = message.transaction_id, from_peer,
          offer](const SipResponse &answer) {
+          // The final answer is relayed; a provisional one (SipEngine::reinvite passes 180 and 183) is not.
+          if (answer.status_code < 200) return;
           schedule([this, weak, id, from_peer, offer, answer] {
             sip_.respond(id, relayed_reinvite_answer(answer, weak.lock(), from_peer, offer));
           });
@@ -589,6 +795,10 @@ SipResponse McServer::relayed_reinvite_answer(const SipResponse &answer, const s
   set_relay_remote(*relay, from_peer, *media);
   reply.local_media = mirror(*media, relay->local);
   reply.parts = application_parts(answer.parts);
+  // TS 24.281 clauses 9.2.2.3.1.4 and 9.2.1.3.6 with 6.3.2.2.4.2 step 3 c) (TS 24.379 clauses 10.1.2.3.1.4 and
+  // 10.1.1.3.6): the 200 (OK) to the controlling function's re-INVITE has the session identity this function maps to
+  // the controlling function's, also in a dialog this function started (a chat call its client joined).
+  if (from_peer) reply.contact_uri = relay->alias;
   return reply;
 }
 
@@ -636,6 +846,8 @@ SipResponse McServer::relay_subscription(const SipMessage &message, const User &
   relay->alias = alias;
   auto headers = relayed_to(target.peer, relayed_headers(message.headers));
   headers.push_back({"Accept", std::string(get_header(message.headers, "Accept"))});
+  // TS 24.281 clause 9.2.3.3 step 6 (TS 24.379 clause 10.1.3.3 step 6): a Record-Route with this function's address.
+  headers.push_back({"Record-Route", "<" + sip_.contact_target() + ";lr>"});
   const auto upstream = relayed_for(message, user.id); // step 5
   relay->upstream_dialog = sip_.subscribe(
       target.remote, "conference", static_cast<unsigned>(*expires), headers,
@@ -656,13 +868,19 @@ SipResponse McServer::relay_subscription(const SipMessage &message, const User &
           if (!relay) return;
           if (answer.status_code >= 300) {
             event("conference_relay_rejected", {{"status", answer.status_code}});
+            // The NOTIFYs held for the client are answered as before the change of clause 9.2.3.3 p5 (no client).
+            for (const auto &held : std::exchange(relay->pending, {})) {
+              SipResponse ok;
+              ok.status_code = 200;
+              sip_.respond(held.transaction, ok);
+            }
             conference_relays_.erase(relay->client_dialog);
             conference_relays_.erase(relay->upstream_dialog);
             return;
           }
           relay->accepted = true;
-          for (const auto &[state, parts] : std::exchange(relay->pending, {})) {
-            forward_conference(*relay, state, parts);
+          for (const auto &[state, parts, transaction] : std::exchange(relay->pending, {})) {
+            forward_conference(*relay, state, parts, transaction);
             if (state.starts_with("terminated")) {
               conference_relays_.erase(relay->client_dialog);
               conference_relays_.erase(relay->upstream_dialog);
@@ -679,8 +897,11 @@ SipResponse McServer::relay_subscription(const SipMessage &message, const User &
 
 //------------------------------------------------------------------------------
 // TS 24.379 clause 10.1.3.3: a conference event NOTIFY passed to the client, with the session URI
-// replaced by the local alias.
-void McServer::forward_conference(ConferenceRelay &relay, const std::string &state, std::vector<BodyPart> parts) {
+// replaced by the local alias. TS 24.281 clause 9.2.3.3 (TS 24.379 clause 10.1.3.3) "Upon receiving a SIP response to
+// the SIP NOTIFY request": the client's response is copied to the controlling function's NOTIFY (transaction); one
+// that cannot go to the client is answered 481 (Call/Transaction Does Not Exist).
+void McServer::forward_conference(ConferenceRelay &relay, const std::string &state, std::vector<BodyPart> parts,
+                                  const std::string &transaction) {
   for (auto &part : parts)
     if (part.content_type == "application/conference-info+xml") {
       auto conference = parse_conference_info(part.body);
@@ -691,9 +912,22 @@ void McServer::forward_conference(ConferenceRelay &relay, const std::string &sta
   const auto boundary = "mcx-" + random_id();
   try {
     const auto [type, body] = message_body(parts, boundary);
-    sip_.notify(relay.client_dialog, "conference", state, type, body);
+    sip_.notify(relay.client_dialog, "conference", state, type, body, {},
+                [this, transaction](const SipResponse &answer) {
+                  if (answer.status_code < 200 || transaction.empty()) return;
+                  SipResponse reply;
+                  reply.status_code = answer.status_code;
+                  reply.reason = answer.reason;
+                  reply.headers = relayed_headers(answer.headers);
+                  schedule([this, transaction, reply] { sip_.respond(transaction, reply); });
+                });
   } catch (const std::exception &error) {
     event("conference_relay_failed", {{"reason", error.what()}});
+    if (!transaction.empty()) {
+      SipResponse gone;
+      gone.status_code = 481;
+      schedule([this, transaction, gone] { sip_.respond(transaction, gone); });
+    }
   }
 }
 
@@ -717,11 +951,13 @@ SipResponse McServer::relay_conference(const SipMessage &message, const std::sha
     return response;
   }
   const auto state = std::string(get_header(message.headers, "Subscription-State"));
+  // TS 24.281 clause 9.2.3.3 (TS 24.379 clause 10.1.3.3): the NOTIFY is answered as the client answers it.
+  response.deferred = !message.transaction_id.empty();
   if (!relay->accepted) {
-    relay->pending.emplace_back(state, message.parts);
+    relay->pending.push_back({state, message.parts, message.transaction_id});
     return response;
   }
-  forward_conference(*relay, state, message.parts);
+  forward_conference(*relay, state, message.parts, message.transaction_id);
   if (state.starts_with("terminated")) {
     conference_relays_.erase(relay->client_dialog);
     conference_relays_.erase(relay->upstream_dialog);
@@ -777,10 +1013,26 @@ void McServer::relay_packets(Relay &relay, RelayStream stream) {
     // A call over a pre-established session gives the session's sockets back as it ends, which a call control
     // message read here can do (pre_session_relay_control).
     if (!socket) break;
-    auto datagram = socket->receive();
+    // TS 24.380 and TS 24.581 clause 6.4.2 step 2: the floor (transmission) control messages kept until the SDP answer
+    // of the controlling function (below) go first, once both sides are known.
+    std::optional<Datagram> datagram;
+    const bool kept = floor && relay.client_remote && relay.peer_remote && !relay.early_floor.empty();
+    if (kept) {
+      datagram = std::move(relay.early_floor.front());
+      relay.early_floor.pop_front();
+    } else
+      datagram = socket->receive();
     if (!datagram) break;
-    if (pre_session_relay_stun(relay, stream, *datagram)) continue;
-    if (!relay.client_remote || !relay.peer_remote || relay.ended) continue;
+    if (!kept && pre_session_relay_stun(relay, stream, *datagram)) continue;
+    if (!relay.client_remote || !relay.peer_remote || relay.ended) {
+      // F-S3: the controlling function may send a transmission control message (an early Transmission Granted of an
+      // implicit request, TS 24.581 clause 6.2.4.2.2 NOTE) before its SIP 200 (OK) reaches this server: it is kept, not
+      // dropped, until that answer names the controlling function's address (clause 6.4.2 step 2: forwarded "immediately"
+      // as soon as it can be). Media are not kept.
+      if (floor && !relay.ended && !relay.peer_remote && relay.early_floor.size() < Relay::early_floor_limit)
+        relay.early_floor.push_back(std::move(*datagram));
+      continue;
+    }
     const auto &client = *relay.client_remote, &remote = *relay.peer_remote;
     if (stream == RelayStream::video && (!client.video || !remote.video)) {
       status_["relay_dropped"] = status_.value("relay_dropped", 0u) + 1;
@@ -850,6 +1102,27 @@ void McServer::relay_packets(Relay &relay, RelayStream stream) {
     status_["relay_forwarded"] = status_.value("relay_forwarded", 0u) + 1;
     if (stream == RelayStream::video) status_["relay_video_forwarded"] = status_.value("relay_video_forwarded", 0u) + 1;
   }
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 and TS 24.281 clauses 6.3.2.1.5 and 6.3.2.2.8.1: the 200 (OK) to a BYE passed on by a relay
+// (relay_request), once the other side has answered it.
+void McServer::answer_relayed_bye(const std::string &transaction) {
+  if (pending_bye_answers_.erase(transaction) == 0) return;
+  SipResponse ok;
+  ok.status_code = 200;
+  ok.reason = "OK";
+  sip_.respond(transaction, ok);
+}
+
+//------------------------------------------------------------------------------
+// Helper: a BYE passed on that the other side has not answered within relay_bye_wait_ms is answered all the same, before
+// the BYE's sender gives up its transaction (RFC 3261 section 17.1.2.2, 64*T1).
+void McServer::answer_overdue_byes(std::uint64_t now) {
+  std::vector<std::string> overdue;
+  for (const auto &[transaction, deadline] : pending_bye_answers_)
+    if (now >= deadline) overdue.push_back(transaction);
+  for (const auto &transaction : overdue) answer_relayed_bye(transaction);
 }
 
 } // namespace mcx

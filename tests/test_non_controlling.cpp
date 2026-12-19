@@ -531,6 +531,36 @@ void test_transmission_relay() {
 
 } // namespace
 
+//------------------------------------------------------------------------------
+// TS 24.581 clause 6.5.2.3.3 steps 2 and 3: the active transmission request queue of an MCVideo call joined to a
+// temporary group session goes up as Transmission Requests in its order: the client's own fields (2.a.i.), its
+// temporary identifier at the end of a Track Info it sent (2.a.ii.) or in a Track Info of its own with the negotiated
+// queueing and the participant type (2.a.iii.), then the passive queue (step 3); the client with the permission and an
+// unknown one are skipped.
+void test_transmission_move_queue() {
+  using namespace mcx::transmission;
+  NonControllingTransmission relay(video_reference);
+  relay.add(carol, true, "unknown", false, true);
+  relay.add(dave, true);
+  relay.add("sip:erin@mcx.test", false, "dispatcher");
+  const auto dave_ref = *relay.reference(dave), erin_ref = *relay.reference("sip:erin@mcx.test");
+  const FloorField crafted = track_info_field(TrackInfo{0, "PROB", {42}});
+  auto out = relay.move_queue({{dave, {Type::Request, true, 5, {priority_field(1)}}},
+                               {"sip:erin@mcx.test", {Type::Request, false, 0, {priority_field(1), crafted}}},
+                               {carol, {Type::Request, false, 0, {priority_field(1)}}},
+                               {"sip:frank@mcx.test", {Type::Request, false, 0, {}}}});
+  check(out.upstream.size() == 2 && out.downstream.empty(), "one Transmission Request per queued client");
+  check(out.upstream[0].type == Type::Request && !out.upstream[0].ack_required && field(out.upstream[0], Field::Priority),
+        "the client's fields, no acknowledgement asked");
+  check(read_track_info(*field(out.upstream[0], Field::TrackInfo)) == TrackInfo{1, "unknown", {dave_ref}},
+        "a Track Info of its own: queueing, participant type, the temporary identifier first");
+  check(read_track_info(*field(out.upstream[1], Field::TrackInfo)) == TrackInfo{0, "PROB", {42, erin_ref}},
+        "the temporary identifier at the end of the client's Track Info");
+  check(read_user_id(*field(out.upstream[0], Field::UserId)) == dave, "the User ID of the requester");
+  check(relay.passive_queue() == std::vector<std::string>{dave, "sip:erin@mcx.test"}, "passive queue in order");
+  check(relay.move_queue({}).upstream.empty(), "no active queue, nothing sent");
+}
+
 int main() {
   test_track_info();
   test_floor_request_body();
@@ -540,6 +570,7 @@ int main() {
   test_transmission_request_body();
   test_transmission_ack();
   test_transmission_relay();
+  test_transmission_move_queue();
   if (failures) return 1;
   std::puts("non-controlling function tests passed");
   return 0;

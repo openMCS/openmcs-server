@@ -6,7 +6,9 @@
 # CI stage 2, the Helm chart (docs/CI.md): helm/openmcx linted, rendered with its default values and with each file
 # of helm/openmcx/examples, and every rendered manifest checked against the Kubernetes API schemas (kubeconform,
 # strict: unknown fields fail). OpenShift's SecurityContextConstraints has no schema there and is left out of that
-# check, not of the rendering. Helm and kubeconform run from images pinned by digest; nothing is installed.
+# check, not of the rendering. Helm and kubeconform run from images pinned by digest; nothing is installed. The
+# schemas are pinned too (tools/ci/k8s-schemas.sha256): fetched once into .cache/ci/k8s-schemas, checked against their
+# SHA-256, and read from there only, so the check does not depend on the network once the cache has them.
 #
 #   tools/ci/helm
 #
@@ -21,6 +23,30 @@ out=artifacts/ci/helm
 rm -rf "$out" && mkdir -p "$out"
 helm() { docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/w:ro" -w /w "$HELM" "$@"; }
 status=0
+
+# The pinned schemas: each file of the list, downloaded only when it is missing or its SHA-256 differs.
+lock=tools/ci/k8s-schemas.sha256
+commit=$(sed -n 's/^# commit //p' "$lock")
+version=$(sed -n 's/^# version //p' "$lock")
+schemas=.cache/ci/k8s-schemas/$version-${commit:0:12}
+mkdir -p "$schemas"
+while read -r sum file; do
+  [[ -z $sum || $sum == \#* ]] && continue
+  if ! echo "$sum  $schemas/$file" | sha256sum --check --status >/dev/null 2>&1; then
+    url=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/$commit/$version/$file
+    if ! curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 -o "$schemas/$file.part" "$url"; then
+      echo "helm: could not download the schema $file ($url)"
+      exit 1
+    fi
+    if ! echo "$sum  $schemas/$file.part" | sha256sum --check --status; then
+      echo "helm: the schema $file does not have the SHA-256 of $lock"
+      rm -f "$schemas/$file.part"
+      exit 1
+    fi
+    mv "$schemas/$file.part" "$schemas/$file"
+  fi
+done < "$lock"
+echo "schemas: Kubernetes ${version%%-*}, yannh/kubernetes-json-schema ${commit:0:7}, $(grep -c '\.json$' "$lock") files"
 
 if helm lint --strict "$CHART" > "$out/lint.txt" 2>&1; then
   echo "helm lint: ok"
@@ -45,7 +71,8 @@ for value in "${values[@]}"; do
     continue
   fi
   kinds=$(grep -c '^kind:' "$out/$name.yaml")
-  if docker run --rm -v "$PWD/$out:/m:ro" "$KUBECONFORM" -strict -summary -output text \
+  if docker run --rm --network none -v "$PWD/$out:/m:ro" -v "$PWD/$schemas:/schemas:ro" "$KUBECONFORM" -strict \
+      -summary -output text -schema-location '/schemas/{{ .ResourceKind }}{{ .KindSuffix }}.json' \
       -skip SecurityContextConstraints "/m/$name.yaml" > "$out/$name.check" 2>&1; then
     echo "helm template ($name): ok, $kinds manifests valid ($(tail -1 "$out/$name.check"))"
   else

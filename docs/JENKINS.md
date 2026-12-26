@@ -62,8 +62,8 @@ LAB_ADMIN_IMAGE=openmcx/openmcx-admin:develop
 To check that the agent is connected and can use Docker, run the `lab-smoke` job (a few seconds).
 
 To run the lab stages on any server branch, start the `lab-manual` job with parameters. `SERVER_REF` is the branch;
-`LAB_SELECT`, `LAB_TUTORIALS` and `RUN_ANDROID` make a short run. The stages use the `tools/jenkins` of the job's own
-branch, so the branch under test need not have them.
+`LAB_SELECT`, `LAB_TUTORIALS` and `RUN_ANDROID` make a short run. The stages use the `tools/jenkins` of `main`, where
+the job reads its Jenkinsfile, so the branch under test need not have them.
 
 ## Pull requests
 

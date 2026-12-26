@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# The base of a push to main for the CI stages that check commits (docs/CI.md): prints BASE=<commit> for $GITHUB_ENV.
+#
+#   tools/ci/push-base BEFORE      BEFORE: main before the push (github.event.before)
+#
+# BEFORE when it is an ancestor of HEAD; otherwise (a new branch, or main rewritten by a force push, so BEFORE is not
+# in the history any more) the parent of HEAD, with a warning, so that at least the last commit is checked.
+# OpenMCS build tooling, no 3GPP behaviour.
+set -uo pipefail
+cd "$(dirname "$0")/../.." || exit 1
+before=${1:?usage: tools/ci/push-base BEFORE}
+if [[ ! $before =~ ^0+$ ]] && git merge-base --is-ancestor "$before" HEAD 2>/dev/null; then
+  echo "BASE=$before"
+  exit 0
+fi
+parent=$(git rev-parse --verify -q HEAD~1) || parent=HEAD
+msg="main before the push (${before:0:7}) is not in the history of HEAD (force push?): checking the last commit only"
+if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::warning::$msg" >&2; else echo "warning: $msg" >&2; fi
+echo "BASE=$parent"

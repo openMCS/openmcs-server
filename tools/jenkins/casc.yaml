@@ -128,7 +128,7 @@ jobs:
             scm {
               git {
                 remote { url('https://github.com/openMCS/openmcs-server.git') }
-                branch('test/jenkins-lab')
+                branch('main')
               }
             }
             scriptPath('tools/jenkins/Jenkinsfile.lab')

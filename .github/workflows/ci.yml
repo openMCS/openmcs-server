@@ -96,6 +96,11 @@ jobs:
           { echo '### 2 · Code Style and Lint'; echo '```'; grep -v '^::' artifacts-static.txt; echo '```';
             echo "Elapsed: $(( (SECONDS - start) / 60 ))m $(( (SECONDS - start) % 60 ))s"; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: Kubernetes schemas (pinned, cached)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/ci/k8s-schemas
+          key: k8s-schemas-${{ hashFiles('tools/ci/k8s-schemas.sha256') }}
       - name: Helm chart (lint, rendering, Kubernetes schemas)
         run: |
           set +e

@@ -1,0 +1,23 @@
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+# The Kubernetes API schemas tools/ci/helm checks the chart's manifests against (kubeconform, strict), pinned: the
+# files of yannh/kubernetes-json-schema at one commit, for one Kubernetes version (that of the kind lab cluster),
+# each with its SHA-256. tools/ci/helm keeps them in .cache/ci/k8s-schemas and downloads only a missing one;
+# kubeconform reads them from there and never from the network.
+#
+# A kind the chart starts to render that is not listed fails the check ("could not find schema"): add its file here,
+# with its SHA-256 (sha256sum of the file at the commit below). To move to another Kubernetes version or commit,
+# change both lines and every SHA-256.
+#
+# commit d1c4696e4196b30341bd6831f1eaead0585ce936
+# version v1.37.0-standalone-strict
+fed751af12c2873a7db2b4cd1294c2959497fda8520f1fc8e5d21adf967ad72e  configmap-v1.json
+0b64451c0b8c36ea06dfebf952718810ae24a07779fb0ed2a6b03f1cc8735a54  deployment-apps-v1.json
+1dbe7c98d227ab2614d85d4e70c2d04872239bb91c4ed30abc2cfadccef40e4b  job-batch-v1.json
+71ef77ba30d96ec6d07bcfd8af9884ab83f4d877484579cad7f517804216bc1c  persistentvolumeclaim-v1.json
+005bd663d1ffdf7434209ea0808f9101a537f3d1bbba86c7dc97e062927b7fcf  rolebinding-rbac-v1.json
+09e6af32ea82c8ed3ca322261d67de0a776ec79da15635a599e43e63afbec4af  role-rbac-v1.json
+8193d6c3561475c6d3d5c44e1faedb1df53905373d904bc17015694326d659cf  serviceaccount-v1.json
+8bf019854daed511e7c174896a898173fa65d88ec5937c687a37303d4cc9351b  service-v1.json
+05cb2c0c4cb956b1e76ca1b3ecbfc90275b47f210fe5654e084d3c5d4f17eb10  statefulset-apps-v1.json

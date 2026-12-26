@@ -9,7 +9,10 @@ OpenMCS tests a change in two places:
   the Android regression, the phones, and the publishing of images. Their logs and captures stay on the lab machine;
   GitHub receives one check per stage with its counts only.
 
-For now the workflow runs for pull requests into `main` and by hand (`workflow_dispatch`), not for pushes to `main`.
+The workflow runs for pull requests into `main`, for every push to `main` and by hand (`workflow_dispatch`). A push is
+checked like a pull request whose base is `main` before the push; when `main` was rewritten by a force push, so that its
+old head is no longer in the history, the last commit only, with a warning (`tools/ci/push-base`). A new push to a pull
+request cancels its older run; runs on `main` are never cancelled, so each push keeps its result.
 To run it again on a pull request's head without a new commit, set the label `retrigger-ci` on the pull request:
 `.github/workflows/ci-retrigger.yml` runs the commit's latest CI run again and takes the label off, so that it can be
 set again later. Labels do not start CI themselves, so setting another label adds no skipped jobs to the pull request.
@@ -51,6 +54,14 @@ by each run, with a table of the jobs, their results and times, and a link to th
 (`workflow_run`), since a pull request from a fork gets a read-only token in CI; it reads only the run's job list and
 runs no code of the pull request. GitHub runs a `workflow_run` workflow from `main` only, so it comments once it is
 merged.
+
+### Required checks
+
+Once applied, the ruleset `Main: required checks` (`.github/rulesets/main.json`, applied with
+`gh api -X POST repos/openMCS/openmcs-server/rulesets --input .github/rulesets/main.json`) makes `main` take changes
+only through a pull request whose CI passed: the check `7 · Summary`, which passes only when the six other jobs
+passed, from GitHub Actions. It has no bypass, so it holds for maintainers and administrators too; a pull request
+behind `main` need not be updated first. The Jenkins lab checks (8 to 11) are never required.
 
 ## 2. The same checks by hand
 

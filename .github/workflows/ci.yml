@@ -13,12 +13,15 @@
 #   6 Memory Leaks and Safety      the C++ unit tests under ASan, LSan and UBSan; the Go tests with the race detector
 #   7 Summary                      one table of the run, one row per job
 # The heavy tests (full regression, tutorials, Android, phones) and publishing run in Jenkins on the lab machine.
-# Pull requests only for now: pushes to main are not built (docs/CI.md). The label retrigger-ci runs this workflow
-# again on the pull request's head (ci-retrigger.yml); labels do not start it themselves.
+# It runs for pull requests into main and for every push to main (what was pushed, against what main was before;
+# docs/CI.md). The label retrigger-ci runs this workflow again on the pull request's head (ci-retrigger.yml); labels
+# do not start it themselves.
 name: CI
 
 on:
   pull_request:
+    branches: [main]
+  push:
     branches: [main]
   workflow_dispatch:
 
@@ -26,11 +29,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A new push to a pull request cancels its older run; on main every push keeps its own result.
+  group: ci-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+  # The commits under test start after BASE: the pull request's base; for a push, main before it (see the Base
+  # commit steps); by hand, origin/main.
+  BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
 
 jobs:
   gate:
@@ -42,6 +48,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Base commit
+        if: github.event_name == 'push'
+        run: tools/ci/push-base "$BASE" >> "$GITHUB_ENV"
       - name: Sign-off, licence lines, pinned dependencies
         run: |
           set -o pipefail
@@ -67,6 +76,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Base commit
+        if: github.event_name == 'push'
+        run: tools/ci/push-base "$BASE" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Lint image (openmcx-lint:0.3, cached)
         run: |

@@ -393,7 +393,8 @@ def main():
         "-days",
         args.certificate_days,
         "-subj",
-        "/CN=OpenMCS local lab CA",
+        # Two interconnected labs trust each other's CA (tools/interconnect-lab.py): each has a name of its own.
+        f"/CN={source.get('ca_name', 'OpenMCS local lab CA')}",
         "-addext",
         "basicConstraints=critical,CA:TRUE,pathlen:0",
         "-addext",
@@ -402,7 +403,8 @@ def main():
     # TS 33.310 clause 6.1.3a: "Mandatory non-critical Distribution points: CRL distribution point"; the clients refuse a
     # server certificate without one. The crl service of docker/compose/compose.yaml serves the CRL over plain HTTP
     # (clause 7.1: "accessible without relying on a secure connection").
-    distribution_point = "http://crl:8080/lab.crl"
+    # "crl_host": the name an interconnected lab's partner reaches the crl service under (tools/interconnect-lab.py).
+    distribution_point = f"http://{source.get('crl_host', 'crl')}:8080/lab.crl"
     roles = (
         [
             "sip-core",

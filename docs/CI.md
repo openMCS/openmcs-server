@@ -33,6 +33,8 @@ it again after a lab run starts another.
 
 The development and lint images are built with `docker buildx bake -f docker/bake.hcl` and a layer cache in GitHub's
 cache, so a pull request that does not change `docker/Dockerfile.dev` or `docker/Dockerfile.lint` reuses them. The
+action `.github/actions/image-cache` hands the build step the variables buildx needs for it: a `run` step does not have
+them, and without them buildx skips the cache silently. A cache that cannot be written does not fail the run. The
 server images are always compiled from the pull request, since that is what the build stage tests.
 
 Lint compares instead of counting: the code has a backlog of findings

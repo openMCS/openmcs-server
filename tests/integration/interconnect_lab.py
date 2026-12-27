@@ -20,7 +20,7 @@ USERS = {
     'bob': ('b', 'client-a'), 'dave': ('b', 'client-b'), 'frank': ('b', 'client-c'), 'heidi': ('b', 'client-d'),
 }  # fmt: skip
 SHOWN = ('authorized', 'affiliated', 'group_id', 'call_state', 'call_type', 'call_group', 'private_peer', 'talking',
-         'received_packets', 'floor_denials', 'last_call_failure', 'last_error')  # fmt: skip
+         'received_packets', 'priority', 'group_key_id', 'floor_denials', 'last_call_failure', 'last_error')  # fmt: skip
 
 
 # ------------------------------------------------------------------------------
@@ -56,6 +56,17 @@ class InterconnectLab:
     def status(self, user):
         """The status of a user's client."""
         return self.role_status(*USERS[user])
+
+    # ------------------------------------------------------------------------------
+    def last_event(self, user, prefix, group):
+        """The name of the last event of a user's client about a group whose name starts with the prefix."""
+        system, role = USERS[user]
+        run = subprocess.run(self.compose(system) + ['logs', '--no-color', '--no-log-prefix', role],
+                             capture_output=True, text=True, check=True)  # fmt: skip
+        for line in reversed(run.stdout.splitlines()):
+            if f'"event":"{prefix}' in line and f'"group_id":"{group}"' in line:
+                return json.loads(line)['event']
+        return ''
 
     # ------------------------------------------------------------------------------
     def sessions(self, system):

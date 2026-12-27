@@ -15,13 +15,16 @@ prepare makes two labs of tools/prepare-prearranged-test.py, DIR/a (domain a.tes
 DIR/b (domain b.test: bob, dave, frank, heidi), each with its own SIP core, servers, common services, KMS and CA, in
 its own Compose project (NAME-a, NAME-b) and network. The services of SHARED are also on the network
 NAME-interconnect, under the names <service>.<domain>; nothing else of one system can be reached from the other.
-A container on both networks finds a bare service name on its own system's network first (gw_priority).
+A container on both networks finds a bare service name on its own system's network first (gw_priority). The GMS and
+the KMS are known by their full names (gms.<domain>, kms.<domain>): their URIs are key identities (TS 33.180), so the
+two systems' must differ. up gives each KMS the other's certificate before the other services start.
 
 The options after prepare's own go to both labs, for example --images TAG --client-image IMAGE --private-call.
 """
 
 import argparse
 import json
+import secrets
 from pathlib import Path
 import shutil
 import subprocess
@@ -63,8 +66,20 @@ def lab_input(system):
 
 
 # ------------------------------------------------------------------------------
+def full_names(directory):
+    """Name each system's GMS and KMS by their full names, everywhere in its configuration."""
+    for key, system in SYSTEMS.items():
+        for path in [directory / key / 'compose.json', *(directory / key / 'generated').glob('*.json')]:
+            text = path.read_text()
+            for name in ('gms', 'kms'):
+                text = text.replace(f'https://{name}:', f'https://{name}.{system["domain"]}:')
+            path.write_text(text)
+
+
+# ------------------------------------------------------------------------------
 def shared_group(directory):
-    """A prearranged group in each system, shared@<domain>, of the first two users of both systems."""
+    """Two groups in each system, prearranged shared@<domain> and chat shared-chat@<domain>, of the first two users of
+    both systems, protected and with priority calls as the system's own first group."""
     ids = {
         key: [load(directory / key / f'generated/{role}.json')['mcptt']['user_id'] for role in ROLES[:2]]
         for key in SYSTEMS
@@ -72,24 +87,41 @@ def shared_group(directory):
     for key, system in SYSTEMS.items():
         path = directory / key / 'generated/site.json'
         site = load(path)
-        group = f'sip:shared@{system["domain"]}'
-        site['groups'].append(dict(id=group, members=ids['a'] + ids['b'], protect_media=False, protect_floor=False))
+        members, own = ids['a'] + ids['b'], site['groups'][0]
+        for name, kind in (('shared', {}), ('shared-chat', dict(type='chat'))):
+            group = dict(id=f'sip:{name}@{system["domain"]}', members=members, **kind)
+            group.update({field: own[field] for field in ('protect_media', 'protect_floor')})
+            if 'priority_policy' in own:
+                group['priority_policy'] = {
+                    field: members if field.endswith('_users') else value
+                    for field, value in own['priority_policy'].items()
+                }
+            site['groups'].append(group)
         for user in site['users']:
             if user['mcptt_id'] in ids[key]:
-                user['groups'].append(group)
+                user['groups'] += [f'sip:{name}@{one["domain"]}' for one in SYSTEMS.values()
+                                   for name in ('shared', 'shared-chat')]  # fmt: skip
         save(path, site)
 
 
 # ------------------------------------------------------------------------------
 def partner_targets(directory):
-    """The partner in the common services' configuration. A user whose private calls are limited to named users may also call the partner's four users."""
+    """The partner in the common services' configuration (docs/DEVELOPER_GUIDE.md, "Interconnection"). A user whose
+    private calls are limited to named users may also call the partner's four users."""
+    secret = secrets.token_hex(32)
     ids = {
         key: [load(directory / key / f'generated/{role}.json')['mcptt']['user_id'] for role in ROLES] for key in SYSTEMS
     }
     for key, other in (('a', 'b'), ('b', 'a')):
         path = directory / key / 'generated/site.json'
         site = load(path)
-        site['partner_systems'] = [dict(domain=SYSTEMS[other]['domain'])]
+        domain = SYSTEMS[other]['domain']
+        site['gms_service_uri'] = f'sip:gms@{SYSTEMS[key]["domain"]}'
+        partner = dict(domain=domain, gms=f'https://gms.{domain}:8443', gms_service_uri=f'sip:gms@{domain}',
+                       secret=secret, ca_file='/config/tls/ca-partners.crt')  # fmt: skip
+        if site['groups'][0]['protect_media']:
+            partner['kms'] = f'https://kms.{domain}:8443'
+        site['partner_systems'] = [partner]
         for user in site['users']:
             if (user.get('private_call') or {}).get('targets'):
                 user['private_call']['targets'] += ids[other]
@@ -97,8 +129,9 @@ def partner_targets(directory):
 
 
 # ------------------------------------------------------------------------------
-def interconnect(directory, key, network):
-    """Put the shared services of one system on the common network and make its MCPTT server trust the partner's CA."""
+def interconnect(directory, key, network, spk):
+    """Put the shared services of one system on the common network and make its MCPTT server and GMS trust the partner's
+    CA. spk: the SPK of the two MCPTT servers (TS 33.180 clause 5.5), or None."""
     lab, domain = directory / key, SYSTEMS[key]['domain']
     path = lab / 'compose.json'
     compose = load(path)
@@ -106,14 +139,16 @@ def interconnect(directory, key, network):
     for name in SHARED:
         alias = dict(aliases=[f'{name}.{domain}'])
         compose['services'][name]['networks'] = {'mcx': dict(alias, gw_priority=1), 'interconnect': alias}
+    compose['services']['kms']['networks'] = {'mcx': dict(aliases=[f'kms.{domain}'])}
     # TS 33.180 clause 6.1.1 (TS 33.310): the CAs of both systems.
     tls = lab / 'generated/tls'
     bundle = tls / 'ca-partners.crt'
     bundle.write_text(''.join((directory / name / 'generated/tls/ca.crt').read_text() for name in SYSTEMS))
     bundle.chmod(0o644)
-    compose['services']['mcptt-server']['volumes'].append(
-        dict(type='bind', source=str(bundle), target='/config/tls/ca-partners.crt', read_only=True)
-    )
+    for name in ('mcptt-server', 'gms'):
+        compose['services'][name]['volumes'].append(
+            dict(type='bind', source=str(bundle), target='/config/tls/ca-partners.crt', read_only=True)
+        )
     save(path, compose)
     config_path = lab / 'generated/mcptt-server.json'
     config = load(config_path)
@@ -122,9 +157,10 @@ def interconnect(directory, key, network):
     config['sip']['advertise'] = config['media']['advertise'] = f'mcptt-server.{domain}'
     # docs/DEVELOPER_GUIDE.md, "Interconnection": the partner's MCPTT server, by the partner's domain.
     partner = SYSTEMS['b' if key == 'a' else 'a']['domain']
-    config['mcptt']['interconnection'] = dict(
-        partners={partner: dict(host=f'mcptt-server.{partner}', service_uri=f'sip:mcptt@{partner}')}
-    )
+    entry = dict(host=f'mcptt-server.{partner}', service_uri=f'sip:mcptt@{partner}')
+    if spk:
+        entry.update(spk=spk, kms_uri=f'https://kms.{partner}:8443')
+    config['mcptt']['interconnection'] = dict(partners={partner: entry})
     save(config_path, config)
 
 
@@ -145,11 +181,15 @@ def prepare(directory, project, options):
         speech.mkdir(parents=True, exist_ok=True)
         for wav in (ROOT / 'artifacts/speech').glob('*.wav'):
             shutil.copy(wav, speech)
+    full_names(directory)
     shared_group(directory)
     partner_targets(directory)
+    spk = None
+    if '--protected' in options:
+        spk = dict(id=0x30000000 | secrets.randbits(28), key=secrets.token_hex(16), rand=secrets.token_hex(16))
     network = f'{project}-interconnect'
     for key in SYSTEMS:
-        interconnect(directory, key, network)
+        interconnect(directory, key, network, spk)
         subprocess.run([*compose_command(directory, project, key), 'config', '--quiet'], check=True)
     save(directory / 'interconnect.json', dict(project=project, network=network))
 
@@ -179,10 +219,30 @@ def both(command_of, label):
 
 
 # ------------------------------------------------------------------------------
+def exchange_kms_certificates(directory, lab):
+    """TS 33.180 clause 5.2.8.3: each KMS's certificate (its public parameters) loaded onto the other KMS."""
+    both(lambda key: [*compose_command(directory, lab['project'], key), 'up', '-d', '--wait', 'kms'], 'KMS start')
+    certificates = {}
+    for key in SYSTEMS:
+        read = subprocess.run(
+            [*compose_command(directory, lab['project'], key), 'exec', '-T', 'kms', 'cat', '/data/kms-authority.json'],
+            check=True, capture_output=True, text=True)  # fmt: skip
+        certificates[key] = json.loads(read.stdout)['public_parameters']
+    for key, other in (('a', 'b'), ('b', 'a')):
+        path = directory / key / 'generated/site.json'
+        site = load(path)
+        site['security']['external_kms_certificates'] = [certificates[other]]
+        save(path, site)
+    both(lambda key: [*compose_command(directory, lab['project'], key), 'restart', 'kms'], 'KMS restart')
+
+
+# ------------------------------------------------------------------------------
 def up(directory, lab):
     """Start both systems."""
     if subprocess.run(['docker', 'network', 'inspect', lab['network']], capture_output=True).returncode:
         subprocess.run(['docker', 'network', 'create', lab['network']], check=True, stdout=subprocess.DEVNULL)
+    if 'kms' in load(directory / 'a/generated/site.json')['partner_systems'][0]:
+        exchange_kms_certificates(directory, lab)
     both(lambda key: [*compose_command(directory, lab['project'], key), 'up', '-d', '--wait'], 'start')
 
 

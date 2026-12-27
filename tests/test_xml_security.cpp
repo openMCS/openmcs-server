@@ -510,6 +510,23 @@ int main() {
       rejects([] { (void)signalling_profile("mcdata"); }, "a service without a signalling profile");
     }
 
+    // TS 24.379 clauses 7A.2.1 step 2 and 7A.3.2: the three elements of a REGISTER for migration, all protected, none, or
+    // only some of them.
+    {
+      const std::string info = "<?xml version=\"1.0\"?><mcpttinfo xmlns=\"urn:3gpp:ns:mcpttInfo:1.0\"><mcptt-Params>"
+                               "<mcptt-access-token type=\"Normal\"><mcpttString>a.b.c</mcpttString></mcptt-access-token>"
+                               "<mcptt-request-uri type=\"Normal\"><mcpttURI>sip:ann@a.test</mcpttURI></mcptt-request-uri>"
+                               "<anyExt><selected-user-profile-index type=\"Normal\"><user-profile-index>7"
+                               "</user-profile-index></selected-user-profile-index></anyExt></mcptt-Params></mcpttinfo>";
+      const auto sealed = encrypt(info, key, signalling_profile());
+      check(migration_protected(sealed) == true && sealed.find("<user-profile-index>") == std::string::npos &&
+                decrypt(sealed, key).find("<user-profile-index>7<") != std::string::npos,
+            "a REGISTER for migration, protected");
+      check(migration_protected(info) == false, "a REGISTER for migration, in the clear");
+      check(!migration_protected(encrypt(info, key, {{"mcptt-access-token", "mcptt-request-uri"}, {}})),
+            "a REGISTER for migration, the profile index in the clear");
+    }
+
     // W3C Canonical XML 1.1 clause 2.4: join-URI-References, its examples and RFC 3986 cases with the clause's
     // modifications (the expected values follow the clause; where libxml2 2.9.14 differs, its result is noted).
     {

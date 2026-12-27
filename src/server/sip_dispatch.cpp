@@ -756,6 +756,17 @@ void McServer::third_party_register(const SipMessage &message, SipResponse &resp
                                         part.body.find("selected-user-profile-index") != std::string::npos;
                                });
     if (names_primary) {
+      // Clause 7A.3.2 step 3: only one or two of the three elements protected is a failed confidentiality protection.
+      for (const auto &part : inner.parts) {
+        if (part.content_type != svc_.info_mime) continue;
+        const auto sealed = xmlsec::migration_protected(part.body);
+        event("migration_register", {{"user", identity}, {"protected", sealed ? Json(*sealed) : Json("partly")}});
+        if (sealed) continue;
+        ++xml_refused_;
+        response.status_code = 403;
+        response.headers = {{"Warning", warning_value(warn(Warning::decrypt_failed))}};
+        return;
+      }
       if (!open_with_uploaded_csk(inner, opened, uploaded, uploader, response)) return;
       if (migration_register(identity, opened)) {
         response.headers = {{"Expires", expires.empty() ? "3600" : expires}};

@@ -234,7 +234,8 @@ bool McServer::migration_message(const SipMessage &message, const std::string &p
 //------------------------------------------------------------------------------
 // TS 24.379 clause 7A.6.1: whether a user of this system may migrate to the partner: the selected user profile (TS
 // 24.484 <MigratablePartnerMCPTTSystemInfo>) names it. The clause has no answer for a user who may not; the element
-// <migration-auth-result> takes "false", which is sent.
+// <migration-auth-result> takes "false", which is sent. The service here ends once the partner takes the permission: one
+// that no longer waits for it (404; a request that came late, the user being back meanwhile) leaves the user here.
 void McServer::migration_permission(const std::string &partner, const std::string &id, const std::string &partner_id,
                                     const std::string &index) {
   bool permitted = false;
@@ -253,14 +254,24 @@ void McServer::migration_permission(const std::string &partner, const std::strin
   answer.service = {{"resp-type", authorization_response}, {"migration-auth-result", permitted ? "true" : "false"}};
   if (permitted) {
     event("user_migrated", {{"user_id", id}, {"partner", partner}, {"partner_id", partner_id}});
-    // The user is in one system at a time.
-    if (auto *user = by_id(id)) remove_binding(users_.find(user->sip), "migrated");
     const auto before = migration_.mark_away(id, {partner, partner_id});
     // Clause 7A.6.2: the user moved on from another partner system.
     if (before && (before->partner != partner || before->partner_id != partner_id)) send_deauthorization(id, *before);
-  } else {
-    event("migration_not_permitted", {{"user_id", id}, {"partner", partner}, {"reason", reason}});
+    send_migration(partner, answer, [this, id, partner, partner_id](int status) {
+      const auto *mark = migration_.away(id);
+      if (!mark || mark->partner != partner || mark->partner_id != partner_id) return; // back, or moved on
+      if (status >= 300) {
+        if (mark->authorized) return; // the partner's notice says that the user is there
+        migration_.returned(id);
+        event("migration_withdrawn", {{"user_id", id}, {"partner", partner}, {"status", status}});
+        return;
+      }
+      // The user is in one system at a time.
+      if (auto *user = by_id(id)) remove_binding(users_.find(user->sip), "migrated");
+    });
+    return;
   }
+  event("migration_not_permitted", {{"user_id", id}, {"partner", partner}, {"reason", reason}});
   send_migration(partner, answer);
 }
 

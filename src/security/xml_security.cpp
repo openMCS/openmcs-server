@@ -542,6 +542,17 @@ bool partly_protected_pair(std::string_view info_xml, std::string_view prefix) {
   return partial(token, client) || partial(target, client);
 }
 
+//------------------------------------------------------------------------------
+// TS 24.379 clause 7A.3.2: the <mcptt-access-token>, <mcptt-request-uri> and <selected-user-profile-index> of a REGISTER
+// for migration: whether they are confidentiality protected; nullopt when only one or two of them are (step 3).
+std::optional<bool> migration_protected(std::string_view info_xml) {
+  const auto found =
+      element_protection(info_xml, {"mcptt-access-token", "mcptt-request-uri", "selected-user-profile-index"});
+  const auto count = std::count_if(found.begin(), found.end(), [](const auto &entry) { return entry.second; });
+  if (count != 0 && static_cast<std::size_t>(count) != found.size()) return std::nullopt;
+  return count != 0;
+}
+
 // ---- Integrity (TS 33.180 clause 9.3.5; TS 24.379 clause 6.6.3; TS 24.282 clause 6.5.3) ----
 namespace {
 constexpr const char *c14n_10 = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315";
@@ -944,6 +955,8 @@ const Profile &signalling_profile(std::string_view info_prefix) {
                               // TS 24.379 clause 4.8 lists the functional alias among the sensitive application data
                               // (clauses 6.6.2.3.2 step 2) and 6.6.2.5 step 2) b)).
                               "functional-alias-URI", "called-functional-alias-URI",
+                              // TS 24.379 clause 7A.2.1 step 2 c), and the MCPTT IDs of the messages of clause 7A.
+                              "selected-user-profile-index", "partner-mcptt-id", "primary-mcptt-id",
                               // TS 24.379 annex F.3: the location reported.
                               "CurrentServingEcgi", "NeighbouringEcgi", "MbmsSaId", "MbsfnArea", "CL_5GMbsfsaArea",
                               "CurrentServingNcgi", "CL_NeighbouringNcgi", "CL_BearingAndSpeed", "longitude",
@@ -957,6 +970,8 @@ const Profile &signalling_profile(std::string_view info_prefix) {
     Profile out{{}, mcptt.uri_attributes};
     for (const auto &element : mcptt.elements)
       out.elements.insert(element.starts_with("mcptt-") ? "mcvideo-" + element.substr(6) : element);
+    for (const auto *element : {"partner-mcptt-id", "primary-mcptt-id"}) out.elements.erase(element);
+    out.elements.insert({"partner-mcvideo-id", "primary-mcvideo-id"});
     // TS 24.281 clause 4.8 lists the functional alias too (<functional-alias-URI>, <called-functional-alias-URI>).
     return out;
   }();

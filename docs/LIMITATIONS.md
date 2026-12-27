@@ -614,8 +614,8 @@ What the present standalone edition of OpenMCS does not do, and the limits of wh
   10.1.3.4.4); a function's NOTIFY to the other function leaves out the participants that function gave (local
   policy: they would come back to it); a client's SUBSCRIBE may name in `<mcptt-request-uri>` the constituent group (clause 10.1.3.5.1 step 1 a)) or the
   temporary group its INVITE named (clause 10.1.3.2 step 8, "the group ID of the group session"). Not done: chat temporary group sessions through a
-  non-controlling function (TS 24.379 clause 10.1.2.4.1.1A; the members of a chat temporary group join at its
-  controlling function as before); an overriding participant of dual floor control behind the non-controlling function (TS 24.380 clauses 6.3.6 and 6.5.4.2 step 3: the controlling function overrides only its own participants; behind a non-controlling function the overridden client keeps its permission and every client listens to both talkers). Between the
+  non-controlling function (TS 24.379 clauses 10.1.2.4.1.1A, 10.1.2.5.1.2 and 10.1.2.5.1.3; the members of a chat
+  temporary group join at its controlling function, those of a partner system too); an overriding participant of dual floor control behind the non-controlling function (TS 24.380 clauses 6.3.6 and 6.5.4.2 step 3: the controlling function overrides only its own participants; behind a non-controlling function the overridden client keeps its permission and every client listens to both talkers). Between the
   functions floor control is under the SPK of the two servers and speech stays end-to-end protected; this is run
   between the servers of two systems, not of one. Not run in a lab: the controlling function's refusal of the
   non-controlling function's INVITE

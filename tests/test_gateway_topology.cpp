@@ -78,6 +78,8 @@ void headers() {
                                       {"Call-ID", "x"}, {"User-Agent", "y"}, {"resource-priority", "mcpttp.5"},
                                       {"Supported", "timer, 100rel"}});
   assert(passed.size() == 2 && passed[0].value == "mcpttp.5" && passed[1].value == "100rel");
+  // RFC 5318: the members of a constituent group, for trusted mutual aid (TS 24.379 clause 10.1.1.5.2.2 step 5).
+  assert(passed_headers({{"P-Refused-URI-List", "<cid:list@a.test>"}}).size() == 1);
   assert(uri_of("<sip:a@b;x=1>;isfocus") == "sip:a@b;x=1" && parameters_of("<sip:a@b;x=1>;isfocus") == ";isfocus");
   assert(uri_of("sip:a@b;tag=1") == "sip:a@b" && parameters_of("sip:a@b;tag=1").empty());
   assert(own_warning("399 mcptt-server.a.test \"110 user declined the call invitation\"", "gw.a.test") ==

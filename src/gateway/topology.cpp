@@ -154,7 +154,7 @@ std::vector<SipHeader> passed_headers(const std::vector<SipHeader> &headers) {
   static const std::set<std::string> names{
       "accept",       "accept-contact",     "alert-info",          "answer-mode",    "content-disposition",
       "event",        "expires",            "feature-caps",        "info-package",   "p-answer-state",
-      "p-asserted-service", "priority",     "priv-answer-mode",    "reason",         "recv-info",
+      "p-asserted-service", "p-refused-uri-list", "priority",      "priv-answer-mode",    "reason",         "recv-info",
       "refer-sub",    "refer-to",           "reject-contact",      "request-disposition", "resource-priority",
       "retry-after",  "sip-etag",           "sip-if-match",        "subscription-state",  "target-dialog",
       "warning"};

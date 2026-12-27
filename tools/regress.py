@@ -93,9 +93,43 @@ def lab(name, kind, flags, scenarios, tags, call_types=False, no_payload=False):
     )
 
 
-# The matrix. The labs come from prepare-prearranged-test.py. --mcdata-release is left out of
+# ------------------------------------------------------------------------------
+def interconnected(name, flags, scenarios, tags=()):
+    """A lab of two interconnected systems (tools/interconnect-lab.py). Two whole systems: they run alone."""
+    flags = ['--private-call'] + flags
+    return dict(lab(name, 'pair', flags, scenarios, ['mcptt', 'interconnect', *tags]), alone=True)
+
+
+# The matrix. The labs come from prepare-prearranged-test.py, those of kind "pair" from interconnect-lab.py. --mcdata-release is left out of
 # the IP connectivity labs (its tunnel limits), and --priority needs --floor-queue.
 LABS = [
+    # Two interconnected systems (TS 23.280 clause 10.14): directly, through gateway servers (TS 24.379 clause 6.8), and
+    # with a user who migrates (clause 7A).
+    interconnected('interconnect', [], ['interconnect_private_scenario', 'interconnect_group_scenario']),
+    interconnected(
+        'interconnect-protected',
+        KEYS + ['--priority'],
+        ['interconnect_private_scenario', 'interconnect_group_scenario'],
+        ['protected'],
+    ),
+    interconnected(
+        'interconnect-gateways',
+        ['--gateways'],
+        ['interconnect_gateway_scenario', 'interconnect_group_scenario'],
+    ),
+    interconnected(
+        'interconnect-gateways-protected',
+        ['--gateways'] + KEYS + ['--priority'],
+        ['interconnect_gateway_scenario', 'interconnect_private_scenario', 'interconnect_group_scenario'],
+        ['protected'],
+    ),
+    interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario']),
+    interconnected(
+        'interconnect-migration-protected',
+        ['--migration'] + KEYS + ['--priority'],
+        ['interconnect_migration_scenario'],
+        ['protected'],
+    ),
     lab('smoke', 'single', [], ['prearranged_scenario'], ['smoke', 'mcptt']),
     # TS 33.203 clause O.2.1: the SIP core asks the clients for no certificate ("sip_core": {"client_certificates":
     # "none"}): they register by SIP digest (annex N) under its access name and make a group call; the servers' side of
@@ -1290,8 +1324,73 @@ def resource_snapshot(project, path, label):
 
 
 # ------------------------------------------------------------------------------
+def fast_database(path):
+    """Put the prepared MySQL image into a Compose file's SIP database."""
+    fixture = json.loads(path.read_text())
+    for service_name, service in fixture.get('services', {}).items():
+        if service_name.endswith('sip-db') and str(service.get('image', '')).startswith('mysql'):
+            service['image'] = FAST_DB_IMAGE
+    path.write_text(json.dumps(fixture, indent=2) + '\n')
+
+
+# ------------------------------------------------------------------------------
+def run_pair(spec, args, output, stamp):
+    """As run_lab, for a lab of two interconnected systems; each scenario gets a freshly started pair."""
+    name, lab_name = spec['name'], spec.get('lab', spec['name'])
+    directory, log = output / name, output / f'{name}.lab.log'
+    project = re.sub(r'[^a-z0-9-]', '-', f'rg-{name}-{spec["transport"]}-{stamp}'.lower())[:60]
+    tool = ['python3', 'tools/interconnect-lab.py']
+    where = ['--directory', str(directory)]
+    flags = list(spec['flags']) + ([] if spec['transport'] == 'tls' else ['--debug-sip'])
+    results, started = [], time.monotonic()
+
+    def result(scenario, passed, error, path, checks=None):
+        results.append(
+            dict(lab=lab_name, scenario=scenario, passed=passed, checks=checks, error=error[:300], log=str(path))
+        )
+
+    say(f'[start] {name} ({" ".join(flags)})')
+    try:
+        for scenario in spec['scenarios']:
+            if directory.exists():
+                shutil.rmtree(directory)
+            images = ['--images', args.images] if args.images else ['--image', args.image]
+            prepare = [*tool, 'prepare', *where, '--project', project, *images, '--client-image', args.client_image]
+            run(prepare + flags, log, timeout=600, check=True)
+            if not args.standard_db:
+                for path in directory.glob('?/compose.json'):
+                    fast_database(path)
+            try:
+                run([*tool, 'up', *where], log, timeout=900, check=True)
+                scenario_log = output / f'{name}.{scenario}.log'
+                try:
+                    code = run([*tool, 'run', *where, scenario], scenario_log, timeout=args.timeout)
+                except subprocess.TimeoutExpired:
+                    code = 'timeout'
+                outcome = scenario_result(scenario_log)
+                passed = code == 0 and outcome.get('passed') is True
+                error = '' if passed else outcome.get('error') or first_error(scenario_log) or f'exit {code}'
+                result(scenario, passed, error, scenario_log, outcome.get('checks'))
+                for path in sorted(directory.glob('?/compose.json')):
+                    compose = [str(COMPOSE), '-p', f'{project}-{path.parent.name}', '-f', str(path)]
+                    lab_log = output / f'{name}.{scenario}.{path.parent.name}.lab.log'
+                    run(compose + ['logs', '--no-color'], lab_log, timeout=300)
+            finally:
+                run([*tool, 'down', *where], log, timeout=300)
+    except Exception as error:  # preparation or startup failure
+        result('(lab)', False, str(error), log)
+    minutes = (time.monotonic() - started) / 60
+    for entry in results:
+        entry['unit'], entry['minutes'] = name, round(minutes, 2)
+    say(f'[done]  {name}: {sum(entry["passed"] for entry in results)}/{len(results)} passed in {minutes:.1f} min')
+    return results
+
+
+# ------------------------------------------------------------------------------
 def run_lab(spec, args, output, stamp):
     """Prepare, run and tear down one lab. Returns one result per scenario."""
+    if spec['kind'] == 'pair':
+        return run_pair(spec, args, output, stamp)
     name, lab_name = spec['name'], spec.get('lab', spec['name'])
     directory = output / name
     project = re.sub(r'[^a-z0-9-]', '-', f'rg-{name}-{spec["transport"]}-{stamp}'.lower())[:60]
@@ -1327,12 +1426,7 @@ def run_lab(spec, args, output, stamp):
             check=True,
         )
         if not args.standard_db:
-            path = directory / 'compose.json'
-            fixture = json.loads(path.read_text())
-            for service_name, service in fixture.get('services', {}).items():
-                if service_name.endswith('sip-db') and str(service.get('image', '')).startswith('mysql'):
-                    service['image'] = FAST_DB_IMAGE
-            path.write_text(json.dumps(fixture, indent=2) + '\n')
+            fast_database(directory / 'compose.json')
         if spec['no_payload']:
             for path in (directory / 'generated').glob('client-*.json'):
                 cfg = json.loads(path.read_text())

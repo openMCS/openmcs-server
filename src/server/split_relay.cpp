@@ -219,6 +219,27 @@ bool McServer::forwarded_for_partner(const SipMessage &message, const std::strin
 }
 
 //------------------------------------------------------------------------------
+// TS 24.379 clause 17.3.2.1.2 step 3a: an ad hoc group call's INVITE for a user of this system who has migrated: 302
+// with warning 191 and the user's MCPTT ID in the partner system. False when the call goes on to the user.
+bool McServer::adhoc_invitee_migrated(const SipMessage &message, SipResponse &response) {
+  if (svc_.service != Service::mcptt || message.method != "INVITE" ||
+      get_header(message.headers, "Contact").find("isfocus") == std::string_view::npos)
+    return false;
+  const auto info = message_info(message, svc_);
+  if (info.session_type != "adhoc") return false;
+  const auto *mark = migration_.away(info.request_uri);
+  if (!mark) return false;
+  McpttInfo moved;
+  moved.request_uri = mark->partner_id;
+  response.status_code = 302;
+  response.headers = {{"Warning", warning_value(warn(Warning::call_forwarded_migration))}};
+  response.content_type = svc_.info_mime;
+  response.body = service_info_xml_(moved);
+  event("adhoc_invitee_migrated", {{"user_id", info.request_uri}, {"partner_id", mark->partner_id}});
+  return true;
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clause 11.1.1.3.1.1 steps 11c and 11d: the originating participating function checks a
 // follow-up transfer or forwarding call against the cached mapping; a controlling function on a
 // peer then trusts the indication.
@@ -530,6 +551,21 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
         cached_answer_mode(user, std::time(nullptr)).empty()) {
       response.status_code = 480;
       response.headers = {{"Warning", warning_value(warn(Warning::service_settings_unknown))}};
+      return response;
+    }
+  }
+  // TS 24.379 clause 17.3.2.1.2 step 6: the user's own profile, which a partner's controlling function cannot read (a
+  // controlling function of this system has checked it, invite_adhoc_member).
+  if (info.session_type == "adhoc" && is_partner(peer)) {
+    bool allowed = false;
+    try {
+      allowed = user_profile(user.id).value("adhoc_call", Json::object()).value("participation", false);
+    } catch (const std::exception &) {
+      // No profile: not allowed.
+    }
+    if (!allowed) {
+      response.status_code = 403;
+      response.headers = {{"Warning", warning_value(warn(Warning::adhoc_participation_not_allowed))}};
       return response;
     }
   }
@@ -904,7 +940,11 @@ SipResponse McServer::relay_request(const SipMessage &message, const std::shared
       };
     }
     try {
-      bye(other, std::move(answered), {}, onward);
+      // Why the user leaves (clauses 6.2.4.1 step 4 and 17.2.3.1.1) is for the controlling function to know.
+      std::vector<SipHeader> why;
+      if (const auto reason = std::string(get_header(message.headers, "Reason")); !from_peer && !reason.empty())
+        why = {{"Reason", reason}};
+      bye(other, std::move(answered), why, onward);
     } catch (const std::exception &error) {
       event("relay_release_failed", {{"reason", error.what()}});
       if (waits) pending_bye_answers_.erase(message.transaction_id);

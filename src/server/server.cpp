@@ -313,7 +313,9 @@ void McServer::leg_disconnected(const std::shared_ptr<Leg> &leg, const std::shar
       adhoc_redirection_notify(*session, leg->user, partner);
     }
   }
-  event("participant_left", {{"user_id", leg->user}, {"status", code}, {"session_uri", session->uri}});
+  Json left{{"user_id", leg->user}, {"status", code}, {"session_uri", session->uri}};
+  if (leg->leaving_migration) left["reason"] = "migration";
+  event("participant_left", left);
 }
 
 //------------------------------------------------------------------------------

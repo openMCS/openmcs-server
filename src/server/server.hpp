@@ -131,6 +131,8 @@ protected:
   // A call at the controlling function: a group call (TS 24.379 clause 10.1.1.4) or a private call
   // (TS 24.379 clause 11.1.1.4), and for MCVideo their counterparts of TS 24.281.
   struct Session {
+    // An ad hoc group call's invitees invited again by their MCPTT ID in a partner system (adhoc_invitee_moved).
+    std::set<std::string> moved_invitees;
     // For a private call, group is an internal key ("private:<id>") that can
     // never collide with a group URI; target is the called MCPTT ID.
     std::string group, uri, initiator;
@@ -1076,6 +1078,7 @@ protected:
   void request_forwarding(const std::string &peer, const std::string &called, const McpttInfo &info,
                           const CallForwarding &forwarding, const std::string &reason, const std::string &kms = {});
   bool forwarded_for_partner(const SipMessage &message, const std::string &peer, SipResponse &response);
+  bool adhoc_invitee_migrated(const SipMessage &message, SipResponse &response);
   // Where a private call to a migrated user is forwarded: the MCPTT ID in the partner system, and that system's KMS.
   [[nodiscard]] std::pair<CallForwarding, std::string> migrated_target(const MigratedUser &mark) const;
 
@@ -1992,6 +1995,8 @@ protected:
   void adhoc_alert_left(const std::string &group, const std::string &id);
   // TS 24.281 clause 22.4.3.2 step 2 with clause 6.3.3.1.25: the remaining participants told of a member's
   // migration (the MESSAGE for notification of ad hoc group call redirection).
+  void adhoc_invitee_moved(const std::shared_ptr<Session> &session, const std::string &id,
+                           const std::string &partner_id);
   void adhoc_redirection_notify(const Session &session, const std::string &leaving, const std::string &partner);
   // The operator's "adhoc-migrating <ID> [<partner ID>]": users whose next leave is due to migration, with their ID in
   // the partner system.

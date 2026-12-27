@@ -58,10 +58,12 @@ PeerMap configured_partners(const Json &interconnection, const std::string &own_
     // The partner has checked its user's profile (TS 24.379 clauses 6.3.2.1.8.1 and 6.3.2.1.8.2): in a group call the
     // group document decides, unless user_policy says less. Likewise the requests about another user, which name the
     // right in the requester's own profile: remotely initiated group calls, private call transfer and forwarding
-    // (clauses 10.1.5.3.1, 11.1.8.3.1 and 11.1.9.3.1) and another user's affiliations (clause 9.2.2.2).
+    // (clauses 10.1.5.3.1, 11.1.8.3.1 and 11.1.9.3.1) and another user's affiliations (clause 9.2.2.2). Whether a user
+    // may take part in an ad hoc group call is checked there (clause 17.3.2.1.2 step 6).
     partner.user_policy = {{"request_affiliated_groups", true},
                            {"recommend_affiliation", true},
                            {"affiliate_others", true},
+                           {"adhoc_call", {{"participation", true}}},
                            {"private_call", {{"transfer", true}, {"transfer_any", true}, {"forward_manual", true}}},
                            {"group_call",
                             {{"remote_init", true},

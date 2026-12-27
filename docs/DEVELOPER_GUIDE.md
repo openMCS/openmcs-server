@@ -787,7 +787,11 @@ then reads:
   - A private call to the ID of a user who has migrated is refused with 480 and warning 191, and the caller is asked to
     call the ID in the partner system (clause 11.1.1.3.2 step 4a; `migrated_target`). A partner's caller is asked
     through the partner's server, as with the called user's own call forwarding (`forwarded_for_partner`).
-  - Lab: `tools/interconnect-lab.py prepare --migration`, scenario `interconnect_migration_scenario`.
+  - An ad hoc group call's invitation of such a user is answered 302 with warning 191 and the ID in the partner system
+    (clause 17.3.2.1.2 step 3a; `adhoc_invitee_migrated`), and the controlling function invites that ID instead (clause
+    17.4.2.1.1; `adhoc_invitee_moved`).
+  - Lab: `tools/interconnect-lab.py prepare --migration`, with or without `--gateways`, scenario
+    `interconnect_migration_scenario`.
 - `media.latching` (default `false`): symmetric RTP (RFC 4961) for clients behind a NAT. Each client leg keeps a
   `MediaLatch` (`include/mcx/latching.hpp`, set from every negotiated SDP by `McServer::reset_latch`): a packet from
   elsewhere than the SDP address is a candidate (`latch_check`) that latches its stream once it passed the checks the

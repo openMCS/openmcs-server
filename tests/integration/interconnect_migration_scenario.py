@@ -14,6 +14,7 @@ ID in b (TS 24.379 clause 11.1.1.3.2 step 4a). Both servers keep who has migrate
 Specifications: TS 24.379 V19.7.0, TS 23.280 V19.10.1, TS 24.484 V19.7.0, TS 33.180 V19.4.0 (Rel-19).
 """
 
+import json
 import subprocess
 
 from interconnect_lab import USERS, InterconnectLab
@@ -133,6 +134,30 @@ def first_to_answer(lab, caller, other):
 
 
 # ------------------------------------------------------------------------------
+def adhoc_call(lab, caller, other):
+    """An ad hoc group call with alice's ID in system a, of a user of either system: alice is invited in system b (TS
+    24.379 clause 17.3.2.1.2 step 3a, a 302 with warning 191; clause 17.4.2.1.1)."""
+    label = f'ad hoc, {caller}:'
+    if lab.lab.get('protected'):
+        lab.adhoc_refused(label, caller, ('alice', other))
+        return
+    lab.command(caller, f'adhoc {ALICE} {lab.ids[other]}')
+    lab.wait(f'{label} alice and {other} in the call', lambda: active(lab, (caller, 'alice', other)))
+    lab.speech(label, caller, ['alice', other])
+    lab.speech(label, 'alice', [caller, other], 'bravo.wav')
+    lab.command(caller, 'hangup')
+    lab.wait(f'{label} released', lab.idle, 30)
+
+
+# ------------------------------------------------------------------------------
+def left_to_migrate(lab):
+    """How often the server of system a was told that alice left a call to migrate (TS 24.379 clause 6.2.4)."""
+    log = subprocess.run([*lab.compose('a'), 'logs', '--no-log-prefix', 'mcptt-server'], capture_output=True, text=True)
+    return sum(line.startswith('{') and {'event': 'participant_left', 'user_id': ALICE, 'reason': 'migration'}.items()
+               <= json.loads(line).items() for line in log.stdout.splitlines())  # fmt: skip
+
+
+# ------------------------------------------------------------------------------
 def select(lab, label, users, group):
     """The users select the group and are affiliated to it."""
     for user in users:
@@ -165,9 +190,14 @@ def during_call(lab):
     """alice migrates during a call of a group of system a, and joins it again from system b (TS 23.280 clause
     10.16.2)."""
     select(lab, 'during a call:', ('alice', 'carol', 'bob'), SHARED)
+    lab.command('alice', 'pre-establish')
+    lab.wait('during a call: alice has a pre-established session',
+             lambda: (lab.status('alice').get('pre_session') or {}).get('state') == 'established')  # fmt: skip
     lab.command('carol', 'call')
     lab.wait('during a call: active', lambda: active(lab, ('alice', 'carol', 'bob')))
+    told = left_to_migrate(lab)
     migrate(lab, 'during a call:')
+    lab.wait('during a call: the REFER of alice says why', lambda: left_to_migrate(lab) == told + 1)
     lab.check('during a call: it goes on', active(lab, ('carol', 'bob')))
     if not lab.all_groups:
         lab.check('during a call: without alice', lab.status('alice').get('call_state') == 'idle')
@@ -205,12 +235,19 @@ def body(lab):
     lab.wait('carol may not migrate', lambda: 'does not allow' in (lab.status('carol').get('last_error') or ''))
     lab.check('carol stays', in_service(lab, 'carol', ''))
 
+    lab.command('carol', 'call')
+    lab.wait('migrated: alice in a call of system a', lambda: active(lab, ('alice', 'carol')))
     migrate(lab, 'migrated:')
+    lab.wait('migrated: the BYE of alice says why', lambda: left_to_migrate(lab) == 1)
+    lab.command('carol', 'hangup')
+    lab.wait('migrated: the call released', lab.idle, 30)
     group_call(lab, 'migrated:', 'b')
     for caller in ('carol', 'bob'):
         redirected(lab, 'redirected:', caller)
     first_to_answer(lab, 'carol', 'dave')
     first_to_answer(lab, 'bob', 'dave')
+    adhoc_call(lab, 'carol', 'erin')
+    adhoc_call(lab, 'bob', 'dave')
     home_group(lab)
     for user, system in (('alice', 'b'), ('carol', 'a'), ('bob', 'b')):
         select(lab, 'migrated:', (user,), GROUPS[system][0])

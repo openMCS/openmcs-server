@@ -389,6 +389,9 @@ bool McServer::per_group_affiliation(const SipMessage &message, const std::strin
 // TS 24.379 clause 17.3.2.1.2 and the terminating participating function: an INVITE or MESSAGE from a peer server
 // for a user served here goes on to that user. Returns true when `response` is the answer.
 bool McServer::terminating_request(const SipMessage &message, const std::string &peer, SipResponse &response) {
+  if (!legs_.contains(message.dialog_id) && !relays_.contains(message.dialog_id) &&
+      adhoc_invitee_migrated(message, response))
+    return true;
   // An ad hoc group call's invitation to a user served here that the inviting
   // system addressed to this system's PSI (TS 24.379 clause 17.3.2.1.2).
   if (message.method == "INVITE" && !legs_.contains(message.dialog_id) && message.request_uri == own_service_uri())

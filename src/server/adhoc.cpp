@@ -473,7 +473,10 @@ SipResponse McServer::adhoc_invite(const SipMessage &message, const User &user, 
 // authorization cannot be reached and are skipped.
 void McServer::invite_adhoc_member(const std::shared_ptr<Session> &session, const std::string &id) {
   if (!current_session(session)) return;
-  const auto *user = by_id(id);
+  // TS 24.379 clause 17.3.2.1.2 step 3a, this server's terminating role too.
+  if (const auto *mark = migration_.away(id); mark && svc_.service == Service::mcptt)
+    return adhoc_invitee_moved(session, id, mark->partner_id);
+  const auto *user = target_user(id);
   if (user && user->expires <= std::time(nullptr)) user = nullptr;
   // TS 24.281 clause 22.3.2.1.2 p2 3) (the terminating participating function): an invitee whose client has not sent
   // its Answer-Mode Indication (no service authorisation, or one by REGISTER without settings) is not invited (480,
@@ -568,6 +571,15 @@ void McServer::invite_adhoc_member(const std::shared_ptr<Session> &session, cons
   if (session->initiator_location) parts.push_back(*session->initiator_location);
   leg->dialog = sip_.invite(user_request_uri(*user), offer_media(*leg), std::move(parts),
                             [this, id, weak = std::weak_ptr<Session>(session)](const SipResponse &response) {
+        if (response.status_code == 302 && svc_.service == Service::mcptt &&
+            get_header(response.headers, "Warning").find("191 ") != std::string_view::npos)
+          for (const auto &part : response.parts)
+            if (part.content_type == svc_.info_mime) try {
+                const auto moved = parse_service_info_(part.body).request_uri;
+                if (const auto call = weak.lock(); call && !moved.empty()) adhoc_invitee_moved(call, id, moved);
+              } catch (const std::exception &error) {
+                event("adhoc_invite_failed", {{"reason", error.what()}, {"user_id", id}});
+              }
         // TS 24.379 and TS 24.281 clause 6.3.3.2.3.2 step 7 (complete_setup).
         if (const auto held = weak.lock(); held && response.status_code < 300)
           held->received_warnings.add(id, response.headers);
@@ -585,6 +597,23 @@ void McServer::invite_adhoc_member(const std::shared_ptr<Session> &session, cons
                             user_route(*user, headers));
   add_leg(leg);
   event("adhoc_call_invite", {{"user_id", id}, {"group_id", session->group}, {"answer_mode", mode}});
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 17.4.2.1.1, on a 302 (Moved Temporarily) with warning 191: step 1: the invitee has migrated and is
+// invited again by the MCPTT ID in the partner system, once. The SIP MESSAGE that may tell the inviting user (step 2)
+// is not sent: the conference state names the participant.
+void McServer::adhoc_invitee_moved(const std::shared_ptr<Session> &session, const std::string &id,
+                                   const std::string &partner_id) {
+  if (!current_session(session) || session->moved_invitees.contains(id) ||
+      !session->moved_invitees.insert(partner_id).second)
+    return;
+  event("adhoc_invitee_moved", {{"user_id", id}, {"partner_id", partner_id}, {"group_id", session->group}});
+  std::erase(session->members, id);
+  notices(*session, session->arbitrator->remove(id, monotonic_ms()));
+  if (const auto alias = session->participant_aliases.extract(id); alias)
+    session->participant_aliases[partner_id] = alias.mapped();
+  add_adhoc_participant(session, partner_id);
 }
 
 //------------------------------------------------------------------------------

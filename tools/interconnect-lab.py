@@ -160,6 +160,16 @@ def service_rights(directory):
                 user.setdefault('group_call', {})['remote_init'] = True
                 user.update(request_affiliated_groups=True, affiliate_others=True, recommend_affiliation=True,
                             trigger_remote_floor_request=True, remote_group_selection=ids)  # fmt: skip
+                user['private_call']['forward_manual'] = True
+        # The third user of each system forwards private calls to the partner's or their own system's second user:
+        # frank at once, erin after three seconds without an answer (<call-forwarding-on> and the like).
+        third = load(directory / key / f'generated/{ROLES[2]}.json')['mcptt']['user_id']
+        policy = next(user for user in site['users'] if user['mcptt_id'] == third)['private_call']
+        policy.update(allow_forwarding=True, forwarding_on=True, incoming_from=ids)
+        if key == 'b':
+            policy.update(forwarding_condition='immediate', forwarding_target=ids[3])
+        else:
+            policy.update(forwarding_condition='no-answer', forwarding_target=ids[1], forward_no_answer_timeout_ms=3000)
         save(path, site)
         # A transferred user has two private calls for a moment (clause 11.1.8.2.2).
         path = directory / key / 'generated/mcptt-server.json'
@@ -358,6 +368,8 @@ def migration(directory, network):
             server['peers'] = {user: f'client-a.{there}' if host == 'client-a' else host
                                for user, host in server['peers'].items()}  # fmt: skip
             server['peers'][partner_id] = f'client-a.{home}'
+            # Also with gateways: alice's client is in both systems' networks, each with an "mcptt-server".
+            server['sip']['advertise'] = server['media']['advertise'] = f'mcptt-server.{there}'
         server['mcptt']['interconnection']['state_file'] = '/artifacts/mcptt-server/migration.json'
         save(lab / 'generated/mcptt-server.json', server)
 
@@ -415,6 +427,8 @@ def migration(directory, network):
 # ------------------------------------------------------------------------------
 def prepare(directory, project, options, gateways=False, migrating=False):
     """Make both labs and connect them."""
+    if migrating and '--pre-established' not in options:
+        options = [*options, '--pre-established']  # the user also leaves a call over such a session to migrate
     if directory.exists():
         raise SystemExit(f'refusing to overwrite existing fixture {directory}')
     directory.mkdir(parents=True, mode=0o700)
@@ -440,7 +454,7 @@ def prepare(directory, project, options, gateways=False, migrating=False):
     for key in SYSTEMS:
         (gateways_of if gateways else interconnect)(directory, key, network, spk)
     lab = dict(project=project, network=network, gateways=gateways, xml_protection='--xml-protection' in options,
-               priority='--priority' in options, tls='--debug-sip' not in options)  # fmt: skip
+               protected='--protected' in options, priority='--priority' in options, tls='--debug-sip' not in options)  # fmt: skip
     if migrating:
         lab.update(migration=True, access=f'{project}-b-own')
         migration(directory, lab['access'])
@@ -562,8 +576,6 @@ def main():
     parser.add_argument('--gateways', action='store_true', help='prepare only: interconnect through gateway servers')
     parser.add_argument('--migration', action='store_true', help='prepare only: alice may migrate to system b')
     args, options = parser.parse_known_args()
-    if args.gateways and args.migration:
-        parser.error('--migration is not for a lab with --gateways')
     directory = args.directory.resolve()
     if args.command == 'prepare':
         prepare(directory, args.project, options, args.gateways, args.migration)

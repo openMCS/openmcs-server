@@ -197,6 +197,51 @@ def emergency_private_call(lab):
 
 
 # ------------------------------------------------------------------------------
+def forwarding(lab):
+    """TS 24.379 clauses 11.1.1.3.2 steps 4 and 6, 6.3.2.5, 6.3.2.6 and 11.1.9: the calls of one system's user to a
+    user of the other who forwards them: at once (frank), on no answer (erin) and by hand (dave)."""
+    ids = lab.ids
+
+    def forwarded(caller, by, target, reason):
+        lab.wait(f'ICS-15 {caller} is asked to call {target}: {by}, {reason}',
+                 lambda: {'reason': reason, 'by': ids[by]}.items()
+                 <= (lab.status(caller).get('last_forwarding') or {}).items(), 20)  # fmt: skip
+        lab.wait(f'ICS-15 {target} rings', lambda: lab.status(target).get('call_state') == 'ringing')
+        lab.check(f'ICS-15 {by} out of it', lab.status(by).get('call_state') == 'idle')
+        lab.command(target, 'answer')
+        lab.wait(f'ICS-15 {caller} talks to {target}', lambda: talking_to(lab, caller, target))
+        release(lab, 'ICS-15', caller)
+
+    lab.command('alice', f'private {ids["frank"]} manual')
+    forwarded('alice', 'frank', 'dave', 'immediate')
+    lab.command('erin', 'answer-mode manual')
+    lab.command('bob', f'private {ids["erin"]} manual')
+    lab.wait('ICS-15 erin rings', lambda: lab.status('erin').get('call_state') == 'ringing')
+    forwarded('bob', 'erin', 'carol', 'no-answer')
+    lab.command('alice', f'private {ids["dave"]} manual')
+    lab.wait('ICS-15 dave rings', lambda: lab.status('dave').get('call_state') == 'ringing')
+    lab.command('dave', f'forward {ids["carol"]}')
+    forwarded('alice', 'dave', 'carol', 'manual-input')
+    lab.wait('ICS-15 dave told of the success', outcome(lab, 'dave', 'forward-private-call-response'))
+
+
+# ------------------------------------------------------------------------------
+def adhoc_call(lab):
+    """TS 24.379 clauses 17.4.2.1.1 and 17.3.2.1.2: an ad hoc group call of listed users of both systems."""
+    for caller, others in (('alice', ('carol', 'bob')), ('bob', ('dave', 'alice'))):
+        if lab.lab.get('protected'):
+            lab.adhoc_refused(f'ICS-16 ad hoc call of {caller}', caller, others)
+            continue
+        users = (caller, *others)
+        lab.command(caller, 'adhoc ' + ' '.join(lab.ids[user] for user in others))
+        lab.wait(f'ICS-16 ad hoc call of {caller} with {" and ".join(others)}',
+                 lambda: all(lab.status(user).get('call_state') == 'active' for user in users))  # noqa: B023 # fmt: skip
+        lab.speech('ICS-16', caller, others)
+        lab.speech('ICS-16', others[1], (caller, others[0]), 'bravo.wav')
+        release(lab, 'ICS-16', caller)
+
+
+# ------------------------------------------------------------------------------
 def body(lab):
     """The checks in order."""
     lab.ready()
@@ -205,6 +250,8 @@ def body(lab):
     call_back(lab, 'ICS-01', 'alice', 'bob')
     call_back(lab, 'ICS-01', 'dave', 'carol')
     private_calls(lab)
+    forwarding(lab)
+    adhoc_call(lab)
     affiliations(lab)
     group_requests(lab)
     if lab.lab.get('priority'):

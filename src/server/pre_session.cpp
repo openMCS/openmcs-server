@@ -812,8 +812,11 @@ void McServer::pre_session_refer(const SipMessage &message, const User &user, Si
     const auto reason = std::string(get_header(message.headers, "Reason"));
     if (const auto leg = legs_.find(session->call_leg); leg != legs_.end() && adhoc_release_requested(reason))
       leg->second->release_requested = true;
+    else if (leg != legs_.end() && leave_due_to_migration(reason))
+      leg->second->leaving_migration = true; // clause 6.2.4.2 step 9, as for a BYE (sip_dispatch)
     // A call controlled elsewhere: the Reason goes with the BYE to the controlling function (pre_session_split.cpp).
-    if (const auto relay = pre_session_relay(*session); relay && adhoc_release_requested(reason))
+    if (const auto relay = pre_session_relay(*session);
+        relay && (adhoc_release_requested(reason) || leave_due_to_migration(reason)))
       relay->bye_headers = {{"Reason", reason}};
     // TS 24.379 clause 6.3.2.1.7 step 6) c): the REFER's MCPTT-Info goes into the BYE to the controlling function (and,
     // on a combined server, as the leaving participant's BYE body, clause 6.3.3.2.4 step 4) a)).

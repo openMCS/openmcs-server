@@ -125,6 +125,7 @@ LABS = [
         ['protected'],
     ),
     interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario']),
+    interconnected('interconnect-migration-gateways', ['--migration', '--gateways'], ['interconnect_migration_scenario']),
     interconnected(
         'interconnect-migration-protected',
         ['--migration'] + KEYS + XML + ['--priority'],

@@ -112,6 +112,27 @@ def redirected(lab, label, caller):
 
 
 # ------------------------------------------------------------------------------
+def first_to_answer(lab, caller, other):
+    """A first-to-answer call to alice's ID in system a and another user: the other one is called, and the caller is
+    asked to call alice in system b only when that user declines."""
+    label = f'first to answer, {caller}:'
+    for answers in (True, False):
+        lab.command(caller, f'first-to-answer {ALICE} {lab.ids[other]}')
+        lab.wait(f'{label} {other} rings', lambda: lab.status(other).get('call_state') == 'ringing')
+        lab.command(other, 'answer' if answers else 'reject')
+        if answers:
+            lab.wait(f'{label} {other} answers', lambda: active(lab, (caller, other)))
+            lab.check(f'{label} alice is not called', lab.status('alice').get('call_state') == 'idle')
+        else:
+            lab.wait(f'{label} {other} declines: alice is called', lambda: lab.status('alice').get('call_state') == 'ringing')
+            lab.command('alice', 'answer')
+            lab.wait(f'{label} connected to {HEIDI}', lambda: active(lab, (caller, 'alice'))
+                     and lab.status(caller).get('private_peer') == HEIDI)  # fmt: skip
+        lab.command(caller, 'hangup')
+        lab.wait(f'{label} released', lab.idle, 30)
+
+
+# ------------------------------------------------------------------------------
 def select(lab, label, users, group):
     """The users select the group and are affiliated to it."""
     for user in users:
@@ -178,7 +199,8 @@ def refused(lab):
 def body(lab):
     """The scenario."""
     lab.ready()
-    lab.check('the user profile of alice names b.test', lab.status('alice').get('migratable_systems') == ['b.test'])
+    lab.wait('the user profile of alice names b.test',
+             lambda: lab.status('alice').get('migratable_systems') == ['b.test'])  # fmt: skip
     lab.command('carol', 'migrate b.test')
     lab.wait('carol may not migrate', lambda: 'does not allow' in (lab.status('carol').get('last_error') or ''))
     lab.check('carol stays', in_service(lab, 'carol', ''))
@@ -187,6 +209,8 @@ def body(lab):
     group_call(lab, 'migrated:', 'b')
     for caller in ('carol', 'bob'):
         redirected(lab, 'redirected:', caller)
+    first_to_answer(lab, 'carol', 'dave')
+    first_to_answer(lab, 'bob', 'dave')
     home_group(lab)
     for user, system in (('alice', 'b'), ('carol', 'a'), ('bob', 'b')):
         select(lab, 'migrated:', (user,), GROUPS[system][0])

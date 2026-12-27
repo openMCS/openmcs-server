@@ -171,23 +171,28 @@ void McServer::request_forwarding(const std::string &peer, const std::string &ca
 // TS 24.379 clause 11.1.1.3.2 steps 4, 4a and 6 for a private call of a partner system's user: a called user of this
 // system with immediate forwarding, who has migrated, or without a binding and with forwarding on no answer: 480 with
 // warning 175 or 191 (403 with warning 174 when the call was forwarded too often) and the SIP MESSAGE of clause 6.3.2.6
-// to the partner's controlling function. False when the call goes on to the user.
+// to the partner's controlling function. A first-to-answer call likewise when the user has migrated. False when the call goes on to the user.
 bool McServer::forwarded_for_partner(const SipMessage &message, const std::string &peer, SipResponse &response) {
   if (svc_.service != Service::mcptt || !is_partner(peer) ||
       get_header(message.headers, "Contact").find("isfocus") == std::string_view::npos)
     return false;
   const auto info = message_info(message, svc_);
   const auto &called = info.request_uri;
-  if (info.session_type != "private" || uri_domain(called) != uri_domain(session_service_)) return false;
+  // A first-to-answer call: step 4a only (the forwarding settings of steps 4 and 6 are those of a private call,
+  // private_invitee_check).
+  const auto *mark = migration_.away(called);
+  const bool first_to_answer = info.session_type == "first-to-answer";
+  if ((info.session_type != "private" && !(first_to_answer && mark)) ||
+      uri_domain(called) != uri_domain(session_service_))
+    return false;
   std::optional<CallForwarding> forwarding;
   try {
-    forwarding = call_forwarding_of(callee_private_policy(called));
+    if (!first_to_answer) forwarding = call_forwarding_of(callee_private_policy(called));
   } catch (const std::exception &) {
     // No profile: no forwarding.
   }
   const auto *user = by_id(called);
   const bool registered = user && user->expires > std::time(nullptr);
-  const auto *mark = migration_.away(called);
   std::string reason, kms;
   auto warning = Warning::call_forwarded;
   if (forwarding && forwarding->condition == "immediate") {

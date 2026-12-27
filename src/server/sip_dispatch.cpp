@@ -1639,7 +1639,17 @@ bool McServer::message_to_controller(const SipMessage &message, User &user, cons
       response.headers = {{"Warning", warning_value(warning)}};
       return true;
     }
-  if (type == "transfer-private-call-request" || type == "forward-private-call-request")
+  // Clauses 10.1.4.3.1 and 10.1.5.3.1 step 4 (TS 24.281 clause 9.2.4.3.1): the controlling function of the group in
+  // <mcptt-request-uri>, for the response as well.
+  const auto service_type = !type.empty()                            ? type
+                            : info.service.contains("response-type") ? info.service.at("response-type")
+                                                                     : std::string{};
+  if (service_type.starts_with("remotely-initiated-group-call-") || service_type.starts_with("group-selection-change-"))
+    controller = group_controller(info.request_uri);
+  // The trigger of clause 18.1.2.1 without a group concerns the user's emergency private call.
+  const bool private_floor =
+      svc_.service == Service::mcptt && is_remote_floor_trigger(info) && info.request_uri.empty();
+  if (type == "transfer-private-call-request" || type == "forward-private-call-request" || private_floor)
     for (const auto &[dialog, relay] : relays_)
       if (relay->user == user.id && !relay->ended) {
         controller = relay->peer;
@@ -1651,6 +1661,21 @@ bool McServer::message_to_controller(const SipMessage &message, User &user, cons
       response.headers = {{"Warning", warning_value(warning)}};
       return true;
     }
+  // Clause 10.1.4.3.1 step 3 a): a partner's controlling function cannot read this user's <RemoteGroupSelectionURIList>.
+  if (type == "group-selection-change-request" && is_partner(controller)) {
+    std::string target;
+    for (const auto &part : message.parts)
+      if (part.content_type == resource_lists_mime) try {
+          target = parse_private_call_target(part.body);
+        } catch (const std::exception &) {
+          // No single targeted user: none that is allowed.
+        }
+    const auto allowed = user_profile(user.id).value("remote_group_selection", std::vector<std::string>{});
+    if (std::find(allowed.begin(), allowed.end(), target) == allowed.end()) {
+      response = private_service_rejected(response, user, 403, warn(Warning::group_selection_not_authorised));
+      return true;
+    }
+  }
   // TS 24.379 12.1A.2.1 p1 4), 5), 6), 7), 8), 10), 11), 12) and TS 24.379 12.1A.2.7 p1 4), 6), 8), 10), 11), 12),
   // 13), 14), p3: an ad hoc group emergency alert or its criteria modification goes on to the controlling function
   // (call_controller), the user in <mcptt-calling-user-id> (relayed_for), its final response back to the client.

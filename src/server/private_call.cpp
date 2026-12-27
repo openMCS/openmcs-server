@@ -102,6 +102,20 @@ std::string McServer::user_kms_uri(const std::string &id) const {
 }
 
 //------------------------------------------------------------------------------
+// TS 33.180 clause 5.2.8.2.3 and annex D.4: the answer 488 with a KMS Redirect Response to a private or ambient
+// listening call whose PCK is not keyed to the KMS of the callee; false when it is.
+bool McServer::kms_redirected(const SipMessage &message, const User &user, const std::string &callee,
+                              SipResponse &response) {
+  const auto redirect = kms_redirect(message.remote_media->key_mgmt, callee);
+  if (!redirect) return false;
+  response.status_code = 488;
+  response.content_type = keying::krr_mime;
+  response.body = *redirect;
+  event("kms_redirect_sent", {{"user_id", user.id}, {"target", callee}});
+  return true;
+}
+
+//------------------------------------------------------------------------------
 // TS 33.180 clause 5.2.8.2.3 Case D and annex D.4: the KRR for an I_MESSAGE whose receiver KMS (IDRkmsr) is not the
 // KMS keying the callee (user_kms_uri), or nothing. The initiator's KMS is left open (ANY).
 std::optional<std::string> McServer::kms_redirect(const std::string &mikey, const std::string &callee) const {
@@ -475,11 +489,15 @@ std::optional<SipResponse> McServer::private_call_media_refusal(const SipMessage
   // TS 33.180 clause 5.2.8.2.3 and annex D.4: a PCK keyed to a KMS that does not key the callee
   // is answered 488 with a KMS Redirect Response naming the one that does.
   if (message.remote_media->protected_media && !first_to_answer && keys_)
-    if (auto redirect = kms_redirect(message.remote_media->key_mgmt, request.target)) {
-      response.status_code = 488;
-      response.content_type = keying::krr_mime;
-      response.body = *redirect;
-      event("kms_redirect_sent", {{"user_id", user.id}, {"target", request.target}});
+    if (kms_redirected(message, user, request.target, response)) {
+      // The caller places the same call again with another key: what this request used up holds for that one too, the
+      // mapping of a transfer or forwarding (private_call_mapping_refusal) and the priority of a remotely initiated call.
+      const auto deadline = monotonic_ms() + 60000;
+      if (info.service.contains("call-transfer-ind")) transfer_mappings_[user.id] = {request.target, deadline};
+      if (info.service.contains("call-forwarding-ind")) forwarding_mappings_[user.id] = {request.target, deadline};
+      if (const auto requested = std::string(get_header(message.headers, "Resource-Priority"));
+          !requested.empty() && info.emergency != true)
+        ric_priorities_[user.id] = {request.target, requested, deadline};
       return response;
     }
   try {
@@ -506,8 +524,7 @@ std::optional<SipResponse> McServer::private_invitee_check(const SipMessage &mes
   };
   // TS 24.379 clause 11.1.1.4.1: a called user of a partner system is invited through the partner's server, which has
   // its binding, its profile and its call forwarding (clause 11.1.1.3.2).
-  if (const auto partner = partner_of(target); !partner.empty()) (void)peer_served(target, partner);
-  const auto *callee = by_id(target);
+  const auto *callee = target_user(target);
   const bool registered = callee && callee->expires > std::time(nullptr);
   Json callee_policy;
   bool policy_read = true;
@@ -536,9 +553,19 @@ std::optional<SipResponse> McServer::private_invitee_check(const SipMessage &mes
   // TS 24.379 clause 11.1.1.3.2 step 4: immediate forwarding, before the binding of the called user is looked up.
   if (forwarding && forwarding->condition == "immediate") return forward("immediate");
   // TS 24.379 clause 11.1.1.3.2 step 4a: a user who has migrated is called in the partner system.
-  if (const auto *mark = migration_.away(target); mark && !first_to_answer && svc_.service == Service::mcptt) {
+  // One invitee of several (a first-to-answer call) is left to the others: the caller is asked to call the user there
+  // only when none of them answers (TS 24.379 does not say how the two go together).
+  if (const auto *mark = migration_.away(target); mark && svc_.service == Service::mcptt) {
     const auto [elsewhere, kms] = migrated_target(*mark);
-    forward_private_call(user.id, target, elsewhere, "migrated", info.called_functional_alias, kms);
+    const auto ask = [this, caller = user.id, target, elsewhere, kms, alias = info.called_functional_alias] {
+      forward_private_call(caller, target, elsewhere, "migrated", alias, kms);
+    };
+    if (first_to_answer) {
+      callees.last_rejection = {480, warn(Warning::call_forwarded_migration)};
+      callees.forward_unanswered = ask;
+      return std::nullopt;
+    }
+    ask();
     return reject(480, warn(Warning::call_forwarded_migration));
   }
   // TS 24.281 clause 10.2.2.3.2 p2 3): a private call to a user whose client has not sent its Answer-Mode Indication
@@ -596,6 +623,7 @@ McServer::make_private_session(const SipMessage &message, const User &user, cons
                                const std::string &replaces, const PrivateCallees &callees, const Json &policy) {
   const auto &reachable = callees.reachable;
   auto session = std::make_shared<Session>();
+  session->forward_unanswered = callees.forward_unanswered;
   session->private_call = true;
   session->protected_private = message.remote_media->protected_media;
   // TS 24.379 5.3.1 p13: the caller's private call keying material (a=key-mgmt) copied into the offer to the callee.
@@ -808,6 +836,10 @@ SipResponse McServer::private_invite(const SipMessage &message, const User &user
     if (auto refused = private_invitee_check(message, user, info, first_to_answer, target, limit, replaced.get(),
                                              response, callees))
       return *refused;
+  if (callees.reachable.empty() && callees.forward_unanswered) {
+    callees.forward_unanswered();
+    return reject(480, warn(Warning::call_forwarded_migration));
+  }
   if (callees.reachable.empty())
     return first_to_answer ? reject(480) : reject(callees.last_rejection.status, callees.last_rejection.warning);
 

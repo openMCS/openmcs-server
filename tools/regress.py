@@ -106,17 +106,17 @@ def interconnected(name, flags, scenarios, tags=()):
 LABS = [
     # Two interconnected systems (TS 23.280 clause 10.14): directly, through gateway servers (TS 24.379 clause 6.8), and
     # with a user who migrates (clause 7A).
-    interconnected('interconnect', [], ['interconnect_private_scenario', 'interconnect_group_scenario']),
+    interconnected('interconnect', [], ['interconnect_services_scenario', 'interconnect_private_scenario', 'interconnect_group_scenario']),
     interconnected(
         'interconnect-protected',
         KEYS + XML + ['--priority'],
-        ['interconnect_private_scenario', 'interconnect_group_scenario'],
+        ['interconnect_services_scenario', 'interconnect_private_scenario', 'interconnect_group_scenario'],
         ['protected'],
     ),
     interconnected(
         'interconnect-gateways',
         ['--gateways'],
-        ['interconnect_gateway_scenario', 'interconnect_group_scenario'],
+        ['interconnect_services_scenario', 'interconnect_gateway_scenario', 'interconnect_group_scenario'],
     ),
     interconnected(
         'interconnect-gateways-protected',

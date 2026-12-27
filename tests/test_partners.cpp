@@ -57,6 +57,9 @@ void Clause_10_14_Partners() {
   assert(policy.at("private_call").at("emergency_any") == true);
   // In a group call the group document decides, unless the partner's policy says less.
   assert(policy.at("group_call").at("emergency") == true && policy.at("group_call").at("alert") == false);
+  // Requests about another user: the right was checked in the user's own system.
+  assert(policy.at("group_call").at("remote_init") == true && policy.at("private_call").at("transfer") == true);
+  assert(policy.at("affiliate_others") == true && policy.at("request_affiliated_groups") == true);
   assert(configured_partners(Json::object(), "a.test", false).empty());
   assert(refused({{"partners", {{"a.test", {{"host", "x"}, {"service_uri", "sip:x@a.test"}}}}}}));
   assert(refused({{"partners", Json::array({1})}}));

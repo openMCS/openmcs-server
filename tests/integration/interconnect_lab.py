@@ -79,6 +79,15 @@ class InterconnectLab:
         return ''
 
     # ------------------------------------------------------------------------------
+    def logged(self, user, name, **fields):
+        """Whether a user's client has logged the event with these fields."""
+        system, role = USERS[user]
+        run = subprocess.run(self.compose(system) + ['logs', '--no-color', '--no-log-prefix', role],
+                             capture_output=True, text=True, check=True)  # fmt: skip
+        events = (json.loads(line) for line in run.stdout.splitlines() if f'"event":"{name}"' in line)
+        return any(event['event'] == name and fields.items() <= event.items() for event in events)
+
+    # ------------------------------------------------------------------------------
     def sessions(self, system):
         """The calls a system's MCPTT server controls."""
         value = self.role_status(system, 'mcptt-server').get('sessions', [])

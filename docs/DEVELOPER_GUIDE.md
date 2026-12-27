@@ -718,10 +718,16 @@ then reads:
   (this server's media address towards the partner; by default the local address of the route to it), `kms_uri` (the
   KMS of its users) and `user_policy` (what its users may do here, in the form of a user profile; their own profile is
   checked by their own system, `McServer::partner_priority_refused` for group calls, where by default the group
-  document alone decides here). A partner is a peer that controls its own system's calls. Its requests must assert its
+  document alone decides here). By default it also allows the partner's users what their own system has checked:
+  transfer and forwarding, remotely initiated group calls, and seeing, recommending and changing the affiliations of
+  users here (`request_affiliated_groups`, `recommend_affiliation`, `affiliate_others`); set these to `false` to refuse
+  them. A partner is a peer that controls its own system's calls. Its requests must assert its
   PSI and name a calling user of its domain, or be of a group homed there (`partner_request_refusal`, otherwise 403).
   A private call is controlled by the caller's system; the called user's system applies that user's profile
-  (`McServer::relay_incoming`). Only a server with the role `both` takes partners. `sip.advertise` must be a name the
+  (`McServer::relay_incoming`). The target of any other request is found by its domain in the same way
+  (`McServer::target_user`, `McServer::affiliation_route_of`); a request about a group goes to the system of the group
+  (`McServer::message_to_controller`). A MESSAGE from a partner with a resource list is a user's request to control
+  here; one without is for the user it names (`psi_request_user`). Only a server with the role `both` takes partners. `sip.advertise` must be a name the
   partner resolves too. The common services name the same partners in `partner_systems` of `site.json`, whose users
   private call lists and groups may then hold: `domain`, and for shared groups `gms` (the partner GMS's address),
   `gms_service_uri`, `secret` (HTTP Basic between the two GMSs, the user name being the sender's domain), `ca_file` and,
@@ -1002,7 +1008,8 @@ the run. `tools/regress.py --list --android CLIENT_TREE --android-select ...` li
 
 **Two interconnected systems.** `tools/interconnect-lab.py` makes and runs two complete labs, `a.test` and `b.test`,
 each with its own SIP core, services, KMS and CA in its own Compose project, with only the MCPTT server, GMS, IdMS and
-CRL point also on a common network. Its scenarios are `tests/integration/interconnect_*_scenario.py`:
+CRL point also on a common network. Its scenarios are `tests/integration/interconnect_*_scenario.py`
+(`interconnect_services_scenario` once per lab, from a fresh start):
 
     tools/interconnect-lab.py prepare --directory DIR --project NAME --images TAG --client-image IMAGE --private-call
     tools/interconnect-lab.py up --directory DIR

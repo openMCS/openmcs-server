@@ -115,7 +115,7 @@ SipResponse McServer::relay_group_selection_change(const User &user, McpttInfo &
   const bool request = service_type == "group-selection-change-request";
   const auto group = info.request_uri;
   if (group.empty()) return reject(403, warn(Warning::called_party_unknown));
-  if (request) {
+  if (request && !is_partner(user.peer)) { // a partner's user: checked there (message_to_controller)
     // TS 24.281 clause 9.2.4.3.1 step 3a (TS 24.379 clause 10.1.4.3.1 step 3a): the targeted user must be in
     // <RemoteGroupSelectionURIList>. The step names <mcvideo-request-uri>, which holds the group; the client
     // procedure (TS 24.281 clause 9.2.4.2.1 step 1) checks the targeted user, as done here.
@@ -263,7 +263,7 @@ SipResponse McServer::private_service_message(const SipMessage &message, const U
       }
     }
   if (target.empty() || target == user.id) return reject(403, warn(Warning::called_party_unknown));
-  const auto *recipient = by_id(target);
+  const auto *recipient = target_user(target);
   // Remote change of the selected group (TS 24.379 clause 10.1.4, TS 24.281 clause 9.2.4): the group
   // is in <request-uri>, the targeted user (request) or the requester (response) in
   // the resource list. Combined participating and controlling function; the requester is authorised before the
@@ -301,9 +301,19 @@ SipResponse McServer::private_service_message(const SipMessage &message, const U
     forwarding.to_functional_alias = info.call_to_functional_alias == true;
     const auto alias =
         info.service.contains("forwarded-by-functional-alias") ? info.service.at("forwarded-by-functional-alias") : "";
-    forward_private_call(target, user.id, forwarding, info.service.at("forwarding-reason"), alias,
-                         info.private_call_kms_uri);
+    const auto forward = [this, target, by = user.id, forwarding, reason = info.service.at("forwarding-reason"), alias,
+                          kms = info.private_call_kms_uri] {
+      forward_private_call(target, by, forwarding, reason, alias, kms);
+    };
     response.status_code = 200;
+    // A first-to-answer call that the caller still has: the other invitees come first (Session::forward_unanswered).
+    for (const auto &[key, session] : sessions_)
+      if (session->first_to_answer && session->initiator == target &&
+          std::find(session->invitees.begin(), session->invitees.end(), user.id) != session->invitees.end()) {
+        if (!session->established) session->forward_unanswered = forward;
+        return response;
+      }
+    forward();
     return response;
   }
   const auto policy = requester_rules(user, "private_call");
@@ -382,7 +392,7 @@ SipResponse McServer::remote_floor_trigger(const SipMessage &message, const User
     }
   if (target.empty()) return reject(403, warn(Warning::called_party_unknown));
   // TS 24.379 clause 18.1.2.2 steps 2 and 3: the binding of the targeted MCPTT ID.
-  const auto *recipient = by_id(target);
+  const auto *recipient = target_user(target);
   if (!recipient || recipient->expires <= std::time(nullptr)) return reject(404, "");
   // TS 24.379 clause 18.1.2.2 steps 4 to 7.
   const auto &group = info.request_uri;

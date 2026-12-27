@@ -144,6 +144,49 @@ def partner_targets(directory):
 
 
 # ------------------------------------------------------------------------------
+def service_rights(directory):
+    """The first two users of each system may use the services aimed at another user, in both systems (TS 24.484 clause
+    8.3.2.7): call-back, remotely initiated calls, transfer, ambient listening, first-to-answer calls, another user's
+    affiliations and selected group, the remote floor request."""
+    ids = [load(directory / key / f'generated/{role}.json')['mcptt']['user_id'] for key in SYSTEMS for role in ROLES[:2]]
+    allowed = ('first_to_answer', 'callback', 'callback_cancel', 'remote_init', 'transfer', 'transfer_any',
+               'ambient_remote')  # fmt: skip
+    for key in SYSTEMS:
+        path = directory / key / 'generated/site.json'
+        site = load(path)
+        for user in site['users']:
+            if user['mcptt_id'] in ids:
+                user['private_call'].update(dict.fromkeys(allowed, True))
+                user.setdefault('group_call', {})['remote_init'] = True
+                user.update(request_affiliated_groups=True, affiliate_others=True, recommend_affiliation=True,
+                            trigger_remote_floor_request=True, remote_group_selection=ids)  # fmt: skip
+        save(path, site)
+        # A transferred user has two private calls for a moment (clause 11.1.8.2.2).
+        path = directory / key / 'generated/mcptt-server.json'
+        server = load(path)
+        server['mcptt']['private_call']['max_calls'] = 2
+        save(path, server)
+
+
+# ------------------------------------------------------------------------------
+def answering_kms(directory):
+    """The second user of each system finds the KMS of the other system's second user in the user profile
+    (<PrivateCallKMSURI>, TS 24.379 clause 6.2.8.3.9). The user who answers a first-to-answer call makes its key, and no
+    KMS Redirect Response corrects that one, as it does for a caller."""
+    second = {key: load(directory / key / f'generated/{ROLES[1]}.json')['mcptt']['user_id'] for key in SYSTEMS}
+    for key, other in (('a', 'b'), ('b', 'a')):
+        path = directory / key / 'generated/site.json'
+        site = load(path)
+        kms = site['partner_systems'][0].get('kms')
+        for user in site['users']:
+            if kms and user['mcptt_id'] == second[key]:
+                private = user['private_call']
+                private['targets'] = sorted({*private.get('targets', []), second[other]})
+                private['target_kms'] = {second[other]: kms}
+        save(path, site)
+
+
+# ------------------------------------------------------------------------------
 def partner_bundle(directory, key):
     """The CAs of both systems in one file (TS 33.180 clause 6.1.1, TS 33.310), as a volume."""
     bundle = directory / key / 'generated/tls/ca-partners.crt'
@@ -389,12 +432,15 @@ def prepare(directory, project, options, gateways=False, migrating=False):
     full_names(directory)
     shared_group(directory)
     partner_targets(directory)
+    service_rights(directory)
+    if migrating:
+        answering_kms(directory)
     spk = new_spk() if '--protected' in options else None
     network = f'{project}-interconnect'
     for key in SYSTEMS:
         (gateways_of if gateways else interconnect)(directory, key, network, spk)
     lab = dict(project=project, network=network, gateways=gateways, xml_protection='--xml-protection' in options,
-               tls='--debug-sip' not in options)  # fmt: skip
+               priority='--priority' in options, tls='--debug-sip' not in options)  # fmt: skip
     if migrating:
         lab.update(migration=True, access=f'{project}-b-own')
         migration(directory, lab['access'])

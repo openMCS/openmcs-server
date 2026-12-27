@@ -58,6 +58,11 @@ void McServer::affiliation_subscribe(const SipMessage &message, User &user, cons
   if (served.empty()) served = user.id;
   if (served != user.id) {
     const auto route = affiliation_route_of(served, {});
+    if (route.kind == AffiliationRoute::Kind::to_peer && affiliation_right_missing(user.id, route.peer, may_determine_affiliation)) {
+      response.status_code = 403;
+      event("affiliation_subscription_rejected", {{"user_id", user.id}, {"target", served}, {"status", 403}});
+      return;
+    }
     if (route.kind == AffiliationRoute::Kind::to_peer) {
       response =
           relay_presence_subscribe(message, user.id, served, route.peer, *expires, "affiliation_subscription_relayed");
@@ -262,10 +267,27 @@ AffiliationRoute McServer::affiliation_route_of(const std::string &target, const
   std::string registered_by;
   for (const auto &[sip, user] : users_)
     if (user.id == target && !user.peer.empty() && user.expires > now) registered_by = user.peer;
+  // A user of a partner system is served there.
+  if (registered_by.empty()) registered_by = partner_of(target);
   auto route = affiliation_route(here, registered_by, call_controller(), from_peer);
   if (route.kind == AffiliationRoute::Kind::to_peer && !peers_.contains(route.peer))
     route = {AffiliationRoute::Kind::unknown, {}};
   return route;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clauses 9.2.2.2.3 step 4, 9.2.2.2.4 step 4 and 9.2.2.2.8 step 3 leave the originating user's right to the
+// target's server, which in a partner system cannot read that user's profile: it is checked here, before the request
+// leaves for the partner, whose policy for this system's users then applies (parts/partners.cpp). Within this system the
+// target's server reads the profile itself.
+bool McServer::affiliation_right_missing(const std::string &originator, const std::string &peer,
+                                         bool (*right)(const Json &profile)) {
+  if (!is_partner(peer)) return false;
+  try {
+    return !right(user_profile(originator));
+  } catch (const std::exception &) {
+    return true; // no user profile: no right
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -301,6 +323,13 @@ SipResponse McServer::negotiated_affiliation(const SipMessage &message, const st
   if (route.kind == AffiliationRoute::Kind::unknown) {
     response.status_code = 404;
     event("negotiated_affiliation_rejected", {{"user_id", originator}, {"target", target}, {"status", 404}});
+    return response;
+  }
+
+  if (route.kind == AffiliationRoute::Kind::to_peer && from_peer.empty() &&
+      affiliation_right_missing(originator, route.peer, may_recommend_affiliation)) {
+    response.status_code = 403;
+    event("negotiated_affiliation_rejected", {{"user_id", originator}, {"target", target}, {"status", 403}});
     return response;
   }
 
@@ -374,6 +403,12 @@ SipResponse McServer::other_affiliation_publish(const SipMessage &message, const
     return response;
   }
 
+  if (route.kind == AffiliationRoute::Kind::to_peer && from_peer.empty() &&
+      affiliation_right_missing(originator, route.peer, may_request_affiliation)) {
+    response.status_code = 403;
+    event("affiliation_change_rejected", {{"user_id", originator}, {"target", target}, {"status", 403}});
+    return response;
+  }
   if (route.kind == AffiliationRoute::Kind::to_peer) {
     // Clause 9.2.2.2.9 step 3c: the service information names the target and the originating user.
     info.request_uri = target;

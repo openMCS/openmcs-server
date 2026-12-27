@@ -87,7 +87,8 @@ std::map<std::string, std::string> configured_peer_users(const Json &servers, co
 // focus Contact (clause 6.3.3.1.2 step 1); one without it is still taken (to be refused 403 with warning 104) at a
 // server that does not control calls, or for a group call. A request a peer's participating function passes on to a
 // controlling function names its own user in <mcptt-calling-user-id> (clause 6.3.2.1.3): when this server controls
-// calls (controls), a MESSAGE whose calling user the peer serves (served_by_peer) is not one.
+// calls (controls), a MESSAGE whose calling user the peer serves (served_by_peer) and that has a resource list, in which
+// a user's request names the other user, is not one.
 std::string psi_request_user(const SipMessage &message, const McpttInfo &info, const std::string &own_psi,
                              const ServicePeer &peer, bool controls, bool served_by_peer);
 

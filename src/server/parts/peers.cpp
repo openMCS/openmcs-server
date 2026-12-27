@@ -154,8 +154,15 @@ std::string psi_request_user(const SipMessage &message, const McpttInfo &info, c
     // control calls, or for a group call (a participating function names the group in <mcptt-request-uri>, not a user).
     const bool focus = get_header(message.headers, "Contact").find("isfocus") != std::string_view::npos;
     if (!focus && controls && info.session_type != "prearranged" && info.session_type != "chat") return {};
-  } else if (message.method != "MESSAGE" || (controls && served_by_peer)) {
+  } else if (message.method != "MESSAGE") {
     return {};
+  } else if (controls && served_by_peer) {
+    // A user's request for the controlling function names the other user in its resource list (clauses 10.1.5.3.1 step
+    // 8 and 11.1.5.3.1 likewise); the controlling function's MESSAGE to the terminating participating function has none
+    // and names that user in <mcptt-request-uri> (clauses 10.1.5.4 step 7 b) and 11.1.5.4 likewise).
+    if (std::any_of(message.parts.begin(), message.parts.end(),
+                    [](const BodyPart &part) { return part.content_type == resource_lists_mime; }))
+      return {};
   }
   return info.request_uri;
 }

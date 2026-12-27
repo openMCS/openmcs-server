@@ -724,6 +724,19 @@ void McServer::complete_setup(const std::shared_ptr<Session> &session) {
       if (!session->failure_warning.empty()) failure.headers = {{"Warning", session->failure_warning}};
       failure.parts = session->failure_parts;
     }
+    // TS 24.379 clause 11.1.1.3.2 step 4a c): no invitee of a first-to-answer call has answered, and one has migrated:
+    // 480 with warning 191, and the caller is asked to call that user in the partner system.
+    // MCPTT only: TS 24.281 has no such warning.
+    const auto migrated = svc_.service == Service::mcptt && session->first_to_answer
+                              ? warn(Warning::call_forwarded_migration)
+                              : std::string{};
+    if (!migrated.empty() &&
+        (session->forward_unanswered || session->failure_warning.find(migrated) != std::string::npos)) {
+      failure.status_code = 480;
+      failure.reason.clear();
+      failure.headers = {{"Warning", warning_value(migrated)}};
+      if (session->forward_unanswered) schedule(std::exchange(session->forward_unanswered, nullptr));
+    }
     // TS 24.281 clause 22.3.2.1.2 p2 3): an ad hoc group call whose invitees were all refused for want of their service
     // settings fails with the warning 146 of that refusal (invite_adhoc_member).
     if (session->adhoc && !pending && failure.headers.empty() && !session->failure_warning.empty())

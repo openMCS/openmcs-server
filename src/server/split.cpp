@@ -223,6 +223,16 @@ McServer::User &McServer::peer_served(const std::string &id, const std::string &
 }
 
 //------------------------------------------------------------------------------
+// TS 24.379 clauses 10.1.4.4, 10.1.5.4, 11.1.1.4.1, 11.1.5.4, 11.1.6.4.1, 11.1.7.4, 11.1.8.4, 11.1.9.4 and 18.1.3: the
+// terminating participating function of the user a request is for can be in a partner MCPTT system, which has the user's
+// binding and answers 404 without one. The partner is known by the domain of the MCPTT ID; nullptr for a user nobody
+// here knows.
+McServer::User *McServer::target_user(const std::string &id) {
+  if (const auto partner = partner_of(id); !partner.empty()) return &peer_served(id, partner);
+  return by_id(id);
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clause 10.1.1.4.1.1 NOTE 4 (how the controlling function finds the terminating participating function of a
 // user is out of its scope): <service>.participating_servers, {MC service ID: peer}, names the peer serving each user
 // before that peer passed on any affiliation or request of the user, so that the user can be called from here at once.

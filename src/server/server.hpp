@@ -213,6 +213,9 @@ protected:
     // the call forwarding settings of the called user.
     std::uint64_t no_answer_deadline = 0;
     std::optional<CallForwarding> no_answer_forwarding;
+    // First-to-answer call with an invitee who has migrated (TS 24.379 clause 11.1.1.3.2 step 4a): asks the caller to
+    // call that user in the partner system, once no other invitee has answered.
+    std::function<void()> forward_unanswered;
     Json policy;
     std::vector<std::string> members;
     // The acknowledged group call (TS 24.379 clause 6.3.3.3, TS 24.281 clause 6.3.3.3; acknowledged_call.hpp).
@@ -961,6 +964,8 @@ protected:
 
   // The entry of a user served by a peer, learned from its affiliations and requests (split.cpp).
   User &peer_served(const std::string &id, const std::string &peer);
+  // The user a request of this controlling function is for: a user of a partner system is served there (split.cpp).
+  User *target_user(const std::string &id);
   // The users served by peers from the configuration (<service>.participating_servers, split.cpp).
   void configured_peer_users(const Json &servers);
 
@@ -1436,6 +1441,9 @@ protected:
   void end_affiliation_subscriptions(const User &user);
   // Clauses 9.2.2.2.8 to 9.2.2.2.10 NOTE 4: where a request about the target's affiliation goes.
   AffiliationRoute affiliation_route_of(const std::string &target, const std::string &from_peer);
+  // Whether the user lacks the right to a request about another user's affiliation that goes on to a partner system.
+  bool affiliation_right_missing(const std::string &originator, const std::string &peer,
+                                 bool (*right)(const Json &profile));
   // Clause 9.2.2.2.4 step 5: the subscription of `subscriber` to the affiliation status of `served`, granted for
   // `expires_s` (0: a fetch); its first NOTIFY follows the 200 (OK).
   void accept_affiliation_subscription(const SipMessage &message, const std::string &served,
@@ -1878,6 +1886,7 @@ protected:
   std::string user_kms_uri(const std::string &id) const;
 
   std::optional<std::string> kms_redirect(const std::string &mikey, const std::string &callee) const;
+  bool kms_redirected(const SipMessage &message, const User &user, const std::string &callee, SipResponse &response);
 
   std::optional<std::string> protected_callee_refusal(const User &callee) const;
 
@@ -2546,6 +2555,7 @@ protected:
     std::vector<std::string> reachable;
     PrivateCallDecision last_rejection{480, ""};
     std::optional<CallForwarding> no_answer_forwarding;
+    std::function<void()> forward_unanswered; // Session::forward_unanswered
   };
 
   // private_call.cpp: rejects a private call INVITE with the status and Warning.

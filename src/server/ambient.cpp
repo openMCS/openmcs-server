@@ -90,7 +90,7 @@ std::optional<SipResponse> McServer::ambient_callee_refusal(const SipMessage &me
   // Terminating participating function (TS 24.379 clause 11.1.6.3.2.1 steps 4 and 5). Step 4 (TS 24.281 clause
   // 15.3.2.1 p1 4)): no binding between the ID and a public user identity (not registered, or its service
   // authorisation expired): 404.
-  const auto *callee = by_id(request.target);
+  const auto *callee = target_user(request.target);
   if (!callee || callee->expires <= std::time(nullptr)) return reject(404);
   Json callee_policy;
   try {
@@ -166,6 +166,9 @@ SipResponse McServer::ambient_invite(const SipMessage &message, const User &user
   if (auto refused = ambient_caller_checks(message, user, type, response, request)) return *refused;
   if (auto refused = ambient_media_refusal(message, user, type, response)) return *refused;
   if (auto refused = ambient_callee_refusal(message, user, request, response)) return *refused;
+  // TS 33.180 clause 5.2.8.2.3: the PCK keyed to a KMS that does not key the invited user, as for a private call.
+  if (message.remote_media->protected_media && keys_ && kms_redirected(message, user, request.target, response))
+    return response;
   auto policy = private_call_policy();
   policy["protect_floor"] = message.remote_media->protected_media;
   if (private_calls(user.id) >= policy.value("max_calls", 1u)) return reject(486, warn(Warning::max_private_calls));

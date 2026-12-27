@@ -124,7 +124,7 @@ void Clause_10_1_1_4_1_1_ConfiguredPeerUsers() {
 // clause 6.3.3.1.2 step 1) or MESSAGE of a peer's controlling function to this function's PSI is for the user in
 // <mcptt-request-uri>; a participating-only peer's request, another Request-URI, an INVITE without the focus Contact at
 // a server that controls calls (but for a group call), another method, and, at a server that controls calls too, a
-// MESSAGE of a user the peer serves (clause 6.3.2.1.3) are not.
+// MESSAGE of a user the peer serves with the resource list of a user's request (clauses 6.3.2.1.3, 10.1.5.3.1) are not.
 void Clause_10_1_1_4_1_1_PsiRequestUser() {
   ServicePeer controlling, participating;
   controlling.controlling = true;
@@ -159,7 +159,10 @@ void Clause_10_1_1_4_1_1_PsiRequestUser() {
   message.headers.clear();
   assert(psi_request_user(message, info, psi, controlling, false, true) == "sip:b@one.example");
   assert(psi_request_user(message, info, psi, controlling, true, false) == "sip:b@one.example");
+  assert(psi_request_user(message, info, psi, controlling, true, true) == "sip:b@one.example");
+  message.parts = {{"application/resource-lists+xml", "<resource-lists/>"}};
   assert(psi_request_user(message, info, psi, controlling, true, true).empty());
+  message.parts.clear();
   message.method = "SUBSCRIBE";
   assert(psi_request_user(message, info, psi, controlling, false, false).empty());
 }

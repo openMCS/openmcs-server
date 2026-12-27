@@ -1309,6 +1309,7 @@ protected:
 
   // ---- Affiliation (affiliation.cpp): TS 24.379 clause 9.2.2 ----
   bool affiliated(const std::string &id, const std::string &group);
+  bool affiliated_through(const std::string &id, const std::string &group);
 
   bool sufficient_affiliation(const std::string &group, const std::vector<std::string> &members, const Json &policy,
                               bool include_required);
@@ -1735,6 +1736,7 @@ protected:
   void replace_released_session(const std::shared_ptr<Session> &session, const std::string &caller);
 
   std::vector<std::shared_ptr<Leg>> session_legs(const Session &session) const;
+  bool participants_reached(const Session &session) const;
 
   bool has_leg(const Session &session, const std::string &id) const;
 
@@ -1817,6 +1819,8 @@ protected:
     // reaches them after their affiliation to it has gone (the call on a removed
     // temporary group can release them before this function sees the removal).
     std::set<std::string> told;
+    // The members a partner with trusted mutual aid named, by its constituent group (TS 24.379 clause 10.1.1.4.1.2).
+    std::map<std::string, std::set<std::string>> named;
     RegroupCarry carry; // of the request that created the regroup
   };
 
@@ -1840,6 +1844,17 @@ protected:
   bool is_regrouped(const std::string &group) const { return regrouped_.contains(group); }
 
   bool regroup_vouched(const std::string &regroup, const std::string &peer) const;
+  bool regroup_participant(const std::string &regroup, const std::string &id) const;
+
+  // ---- Regroups with a partner system (regroup_partners.cpp) ----
+  bool session_of_functions(const RegroupState &regroup) const;
+  std::optional<SipResponse> partner_regroup_refused(const std::string &peer, const Regroup &regroup);
+  std::optional<SipResponse> mutual_aid_answer(const std::string &peer, const McpttInfo &info);
+  bool invite_trusted_members(const std::shared_ptr<Session> &session, const std::string &group,
+                              const SipResponse &answer);
+  void regroup_forgotten(const std::string &regroup, const std::string &owner, const SipResponse &answer);
+  void regroup_end_here(const std::string &regroup, const RegroupState state);
+  bool regroup_involves(const RegroupState &regroup, const std::string &peer) const;
 
   bool regroup_identity_taken(const std::string &id);
 
@@ -2053,6 +2068,7 @@ protected:
   void partner_users_changed(const std::string &group);
   std::set<std::string> watched_users(const std::string &peer, const std::string &criteria);
   bool criteria_allowed(const std::string &peer, const std::string &criteria);
+  bool shared_with(const std::string &group, const std::string &peer);
   bool criteria_message(const SipMessage &message, const std::string &peer, SipResponse &response);
   void criteria_requested(const std::string &peer, const std::string &group, const std::string &criteria,
                           SipResponse &response);

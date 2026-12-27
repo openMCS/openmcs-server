@@ -183,8 +183,11 @@ func (svc *service) localRegroupStep(kind, id string, mark *TemporaryRegroup) in
 
 // ------------------------------------------------------------------------------
 // TS 24.481 clause 6.3.14.3.1 step d and clause 6.3.15.3.1 step a: regroupStep sends one step to the GMS owning a
-// constituent group of this GMS.
+// constituent group: this GMS, or a partner's over HTTPS (partner_regroup.go).
 func (svc *service) regroupStep(kind, group string, mark *TemporaryRegroup) int {
+	if partner := svc.groupPartner(group); partner != nil {
+		return svc.partnerRegroupStep(partner, kind, group, mark)
+	}
 	return svc.localRegroupStep(kind, group, mark)
 }
 
@@ -306,9 +309,10 @@ func (svc *service) createTemporaryGroup(writer http.ResponseWriter, request *ht
 			return
 		}
 	}
-	// Then each marks it; a refusal undoes the marks already placed.
+	// Then each marks it; a refusal undoes the marks already placed, also the one of a partner that did not answer.
 	var placed []string
 	for _, id := range group.TemporaryConstituents {
+		placed = append(placed, id)
 		status := svc.regroupStep("notification", id, mark)
 		steps = append(steps, map[string]any{"group": id, "step": "notification", "status": status})
 		if status/100 != 2 {
@@ -319,7 +323,6 @@ func (svc *service) createTemporaryGroup(writer http.ResponseWriter, request *ht
 			fail(http.StatusForbidden, "constituent_group_refused")
 			return
 		}
-		placed = append(placed, id)
 	}
 	result["steps"] = steps
 	document, err := svc.cfg.groupDocument(group, true)
@@ -505,4 +508,7 @@ func (svc *service) getInternalTemporaryGroups(writer http.ResponseWriter, reque
 		}
 	}
 	writeJSON(writer, http.StatusOK, out)
+	for _, mark := range out.Regrouped {
+		svc.supervisePartnerMark(mark.Group, mark.TGI)
+	}
 }

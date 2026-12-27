@@ -143,6 +143,10 @@ public:
   // TS 24.380 clause 6.5.4.2 step 2: the clients whose request waits in the passive request queue.
   [[nodiscard]] std::vector<std::string> passive_queue() const;
 
+  // TS 24.380 clause 8.2.3.10: the last Message Sequence Number the client was sent, which the group's own floor control
+  // continues when the function changes back to the controlling mode; 0 for an unknown client.
+  std::uint16_t last_sequence(const std::string &client) const;
+
 protected:
   struct Participant {
     std::uint32_t reference{};

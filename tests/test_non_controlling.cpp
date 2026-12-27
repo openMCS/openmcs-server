@@ -140,6 +140,7 @@ void test_relay() {
   check(out.downstream[1].first == dave && taken.type == FloorType::Taken && !taken.ack_required, "Floor Taken");
   check(read_granted_party_identity(*field(taken, FloorFieldId::GrantedPartyIdentity)) == carol, "granted party");
   check(read_message_sequence(*field(taken, FloorFieldId::MessageSequence)) == 42, "dave's sequence continued");
+  check(floor.last_sequence(dave) == 42 && floor.last_sequence("sip:nobody@mcx.test") == 0, "dave's last sequence");
   check(read_audio_ssrc(*field(taken, FloorFieldId::AudioSsrc)) == 0xabc, "granted SSRC passed on");
   check(read_floor_indicator(*field(taken, FloorFieldId::FloorIndicator)) == 0x8100, "Floor Indicator passed on");
   check(floor.talker() == std::optional<std::string>{carol} && floor.permitted(carol) && !floor.permitted(dave),

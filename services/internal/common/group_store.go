@@ -589,6 +589,14 @@ func (svc *service) routesGroupDocuments(mux *http.ServeMux) {
 			continue // the global tree's GET is the group document procedure (TS 24.481 clause 6.3.3.3, clause 7.2.12.1)
 		}
 		mux.HandleFunc(method+" "+groupsAUID+"/global/byGroupID/{rest...}", func(writer http.ResponseWriter, request *http.Request) {
+			if partner := svc.partnerGMS(request); partner != nil {
+				if group, selector, found := strings.Cut(request.PathValue("rest"), "/~~/"); found && method == http.MethodDelete {
+					svc.partnerRegroupDelete(writer, partner, group, selector)
+				} else {
+					writeJSON(writer, http.StatusForbidden, map[string]string{"error": "forbidden"})
+				}
+				return
+			}
 			target, err := svc.globalTarget(request)
 			if err != nil {
 				writeXCAPError(writer, err)

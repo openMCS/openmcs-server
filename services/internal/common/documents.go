@@ -91,6 +91,7 @@ func (svc *service) routesGMS(mux *http.ServeMux) {
 		}
 		svc.xcapGet(writer, request, target)
 	})
+	mux.HandleFunc("POST /xcap-root/org.openmobilealliance.groups/global/byGroupID/{group}/~~/{selector...}", svc.partnerRegroupRequest)
 	mux.HandleFunc("GET /internal/temporary-groups", svc.getInternalTemporaryGroups)
 }
 

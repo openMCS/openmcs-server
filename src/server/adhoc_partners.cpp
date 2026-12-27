@@ -152,14 +152,19 @@ std::set<std::string> McServer::watched_users(const std::string &peer, const std
 }
 
 //------------------------------------------------------------------------------
+// Helper: whether a group of this system has members of the partner's.
+bool McServer::shared_with(const std::string &group, const std::string &peer) {
+  const auto members = group_profile(group).value("members", std::vector<std::string>{});
+  return std::any_of(members.begin(), members.end(), [&](const auto &id) { return partner_of(id) == peer; });
+}
+
+//------------------------------------------------------------------------------
 // Local policy of TS 24.379 clause 17.3.6.1 step 2: a partner learns who is in, or affiliated to, a group of this
 // system that has members of the partner's; with its "adhoc_criteria", also in any other group.
 bool McServer::criteria_allowed(const std::string &peer, const std::string &criteria) {
   if (peers_.at(peer).adhoc_criteria) return true;
   for (const auto &criterion : parse_participant_criteria(criteria)) {
-    if (uri_domain(criterion.group) != uri_domain(own_service_uri())) return false;
-    const auto members = group_profile(criterion.group).value("members", std::vector<std::string>{});
-    if (std::none_of(members.begin(), members.end(), [&](const auto &id) { return partner_of(id) == peer; }))
+    if (uri_domain(criterion.group) != uri_domain(own_service_uri()) || !shared_with(criterion.group, peer))
       return false;
   }
   return true;

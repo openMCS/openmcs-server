@@ -268,6 +268,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         src/server/private_call.cpp
         src/server/private_services.cpp
         src/server/regroup.cpp
+        src/server/regroup_partners.cpp
         src/server/seal_location.cpp
         src/server/server.cpp
         src/server/service_parts.cpp

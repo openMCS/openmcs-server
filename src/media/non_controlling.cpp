@@ -564,4 +564,11 @@ TrackInfo NonControllingRelay::track(const std::string &client) const {
 
 std::vector<std::string> NonControllingRelay::passive_queue() const { return passive_queue_; }
 
+//------------------------------------------------------------------------------
+// TS 24.380 clause 8.2.3.10: the last Message Sequence Number the client was sent.
+std::uint16_t NonControllingRelay::last_sequence(const std::string &client) const {
+  const auto found = participants_.find(client);
+  return found == participants_.end() ? std::uint16_t{0} : found->second.sequence;
+}
+
 } // namespace mcx

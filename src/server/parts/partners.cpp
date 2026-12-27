@@ -56,6 +56,13 @@ PeerMap configured_partners(const Json &interconnection, const std::string &own_
     partner.advertise = entry.value("advertise", std::string{});
     partner.kms_uri = entry.value("kms_uri", std::string{});
     partner.adhoc_criteria = entry.value("adhoc_criteria", false);
+    const auto aid = entry.value("mutual_aid", std::string("none"));
+    if (aid == "groups")
+      partner.mutual_aid = ServicePeer::MutualAid::groups;
+    else if (aid == "trusted")
+      partner.mutual_aid = ServicePeer::MutualAid::trusted;
+    else if (aid != "none")
+      throw std::runtime_error("the mutual_aid of partner " + name + " is none, groups or trusted");
     // The partner has checked its user's profile (TS 24.379 clauses 6.3.2.1.8.1 and 6.3.2.1.8.2): in a group call the
     // group document decides, unless user_policy says less. Likewise the requests about another user, which name the
     // right in the requester's own profile: remotely initiated group calls, private call transfer and forwarding
@@ -110,12 +117,21 @@ std::string partner_of(const PeerMap &peers, const std::string &id) {
 //------------------------------------------------------------------------------
 // TS 23.280 clause 10.14 (a partner system vouches for its own users).
 std::optional<std::string> partner_request_refusal(const ServicePeer &partner, const std::string &asserted,
-                                                   const McpttInfo &info) {
+                                                   const McpttInfo &info, bool of_regroup) {
   if (asserted != partner.service_uri) return "a partner's request asserts the PSI of its server";
   const bool own_group = !info.calling_group.empty() && uri_domain(info.calling_group) == partner.domain;
-  if (!info.calling_user.empty() && !own_group && uri_domain(info.calling_user) != partner.domain)
+  if (!info.calling_user.empty() && !of_regroup && !own_group && uri_domain(info.calling_user) != partner.domain)
     return "a partner speaks for the users of its own domain";
   return std::nullopt;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 16: the application/vnd.3gpp.mcptt-regroup+xml body (or that of the service) in a SIP MESSAGE.
+bool regroup_request(const SipMessage &message, const ServiceProfile &service) {
+  const auto type = regroup_mime_of(service);
+  return message.method == "MESSAGE" &&
+         (message.content_type == type || std::any_of(message.parts.begin(), message.parts.end(),
+                                                     [&](const auto &part) { return part.content_type == type; }));
 }
 
 //------------------------------------------------------------------------------

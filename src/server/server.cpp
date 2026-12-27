@@ -685,7 +685,11 @@ void McServer::revalidate_group_call(const std::string &group, const std::shared
     session->policy = group_call_policy(policy);
     session->policy["protect_floor"] = policy.value("protect_floor", false);
     if (session->hierarchy.empty()) {
-      const auto members = policy.at("members").get<std::vector<std::string>>();
+      auto members = policy.at("members").get<std::vector<std::string>>();
+      for (const auto &leg : session_legs(*session))
+        if (!leg->function_link && regroup_participant(group, leg->user) &&
+            std::find(members.begin(), members.end(), leg->user) == members.end())
+          members.push_back(leg->user);
       for (const auto &id : session->members)
         if (std::find(members.begin(), members.end(), id) == members.end())
           notices(*session, session->arbitrator->remove(id, now));
@@ -694,7 +698,8 @@ void McServer::revalidate_group_call(const std::string &group, const std::shared
       // The leg between the functions of a temporary group session stands for a constituent group or the temporary
       // group, not a member (non_controlling.cpp).
       for (const auto &leg : session_legs(*session))
-        if (!leg->function_link && !member(policy, leg->user)) revoked.push_back(leg->user);
+        if (!leg->function_link && std::find(members.begin(), members.end(), leg->user) == members.end())
+          revoked.push_back(leg->user);
     } else if (!member(policy, session->initiator)) {
       // A hierarchy call keeps its resolved receivers; losing the initiator ends it.
       for (const auto &leg : session_legs(*session)) revoked.push_back(leg->user);

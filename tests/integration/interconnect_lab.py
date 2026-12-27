@@ -143,14 +143,16 @@ class InterconnectLab:
 
     # ------------------------------------------------------------------------------
     def speech(self, label, talker, listeners, recording='alpha.wav'):
-        """The talker sends a recording, which every listener receives; the floor is then released."""
+        """The talker sends a recording, which every listener receives; the floor is then released and idle."""
         before = {user: self.status(user).get('received_packets', 0) for user in listeners}
         self.command(talker, f'ptt /artifacts/speech/{recording}')
         self.wait(f'{label} floor granted to {talker}', lambda: self.status(talker).get('talking'))
         self.wait(f'{label} speech of {talker} received by {", ".join(listeners)}',
                   lambda: all(self.status(user).get('received_packets', 0) >= before[user] + 100
                               for user in listeners))  # fmt: skip
-        self.wait(f'{label} floor released by {talker}', lambda: not self.status(talker).get('talking'))
+        self.wait(f'{label} floor released by {talker}',
+                  lambda: not self.status(talker).get('talking')
+                  and not any(self.status(user).get('talkers') for user in listeners))  # fmt: skip
 
     # ------------------------------------------------------------------------------
     def rejected(self, user, code, warning=''):

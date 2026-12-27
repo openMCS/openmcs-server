@@ -108,14 +108,16 @@ LABS = [
     # with a user who migrates (clause 7A).
     interconnected('interconnect', [], [
             'interconnect_services_scenario', 'interconnect_private_scenario', 'interconnect_group_scenario',
-            'interconnect_adhoc_scenario', 'interconnect_alias_scenario',
+            'interconnect_adhoc_scenario', 'interconnect_alias_scenario', 'interconnect_regroup_scenario',
+            'interconnect_regroup_aid_scenario', 'interconnect_temporary_scenario',
         ]),
     interconnected(
         'interconnect-protected',
         KEYS + XML + ['--priority'],
         [
             'interconnect_services_scenario', 'interconnect_private_scenario', 'interconnect_group_scenario',
-            'interconnect_adhoc_scenario', 'interconnect_alias_scenario',
+            'interconnect_adhoc_scenario', 'interconnect_alias_scenario', 'interconnect_regroup_scenario',
+            'interconnect_regroup_aid_scenario', 'interconnect_temporary_scenario',
         ],
         ['protected'],
     ),
@@ -124,13 +126,17 @@ LABS = [
         ['--gateways'],
         [
             'interconnect_services_scenario', 'interconnect_gateway_scenario', 'interconnect_group_scenario',
-            'interconnect_adhoc_scenario', 'interconnect_alias_scenario',
+            'interconnect_adhoc_scenario', 'interconnect_alias_scenario', 'interconnect_regroup_scenario',
+            'interconnect_regroup_aid_scenario', 'interconnect_temporary_scenario',
         ],
     ),
     interconnected(
         'interconnect-gateways-protected',
         ['--gateways'] + KEYS + XML + ['--priority'],
-        ['interconnect_gateway_scenario', 'interconnect_private_scenario', 'interconnect_group_scenario'],
+        [
+            'interconnect_gateway_scenario', 'interconnect_private_scenario', 'interconnect_group_scenario',
+            'interconnect_regroup_scenario', 'interconnect_regroup_aid_scenario', 'interconnect_temporary_scenario',
+        ],
         ['protected'],
     ),
     interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario']),

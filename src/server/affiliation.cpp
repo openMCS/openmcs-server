@@ -196,17 +196,26 @@ bool McServer::affiliated(const std::string &id, const std::string &group) {
 }
 
 //------------------------------------------------------------------------------
+// Whether a member counts as affiliated to a group: also through the regroup the group is part of, which a client told
+// of it affiliates to in place of the group (TS 24.379 clause 16.2.2.4 step 3 h)).
+bool McServer::affiliated_through(const std::string &id, const std::string &group) {
+  if (affiliated(id, group)) return true;
+  const auto mapped = regrouped_.find(group);
+  return mapped != regrouped_.end() && affiliated(id, mapped->second);
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clause 6.3.8.1 step 4 and warning 162 (table 4.4.2-2): whether the group has its minimum number of
 // affiliated members and, with include_required, all its required members affiliated.
 bool McServer::sufficient_affiliation(const std::string &group, const std::vector<std::string> &members,
                                       const Json &policy, bool include_required) {
   std::set<std::string> affiliated_members;
   for (const auto &id : members)
-    if (affiliated(id, group)) affiliated_members.insert(id);
+    if (affiliated_through(id, group)) affiliated_members.insert(id);
   if (affiliated_members.size() < policy.value("minimum_affiliated_members", 0u)) return false;
   if (include_required)
     for (const auto &id : policy.value("required_affiliated_members", std::vector<std::string>{}))
-      if (!affiliated(id, group)) return false;
+      if (!affiliated_through(id, group)) return false;
   return true;
 }
 
@@ -341,7 +350,8 @@ void McServer::apply_affiliation(User &user, std::set<std::string> groups) {
       // Private calls do not depend on group affiliation; a regroup's on the regroup affiliation.
       for (const auto &[group, session] : sessions_)
         if (!session->private_call && !session->adhoc && !target->groups.contains(group) &&
-            !regroup_affiliated(*target, group) && !reachable_via_hierarchy(*session, *target))
+            !affiliated_through(target->id, group) && !regroup_affiliated(*target, group) &&
+            !reachable_via_hierarchy(*session, *target))
           disconnect_user(id, session);
     }
   });

@@ -73,6 +73,15 @@ void Clause_10_14_Partners() {
   assert(configured_partners(Json::object(), "a.test", false).empty());
   assert(refused({{"partners", {{"a.test", {{"host", "x"}, {"service_uri", "sip:x@a.test"}}}}}}));
   assert(refused({{"partners", Json::array({1})}}));
+  // TS 24.379 clause 10.1.1.5.2.2 steps 4 and 5: no mutual aid unless configured.
+  const auto aid = [](const char *value) {
+    return Json{{"partners",
+                 {{"b.test", {{"host", "127.0.0.1"}, {"service_uri", "sip:mcptt@b.test"}, {"mutual_aid", value}}}}}};
+  };
+  assert(partners.at("b.test").mutual_aid == ServicePeer::MutualAid::none);
+  assert(configured_partners(aid("trusted"), "a.test", false).at("b.test").mutual_aid == ServicePeer::MutualAid::trusted);
+  assert(configured_partners(aid("groups"), "a.test", false).at("b.test").mutual_aid == ServicePeer::MutualAid::groups);
+  assert(refused(aid("full")));
   assert(partner_of(partners, "sip:bob@b.test") == "b.test");
   assert(partner_of(partners, "sip:bob@sub.b.test").empty() && partner_of(partners, "sip:alice@a.test").empty());
   PeerMap own;
@@ -97,6 +106,18 @@ void Clause_10_14_RequestRefusal() {
   assert(partner_request_refusal(partner, "sip:mcptt@b.test", info));
   info.calling_group = "sip:shared@b.test";
   assert(!partner_request_refusal(partner, "sip:mcptt@b.test", info));
+  // TS 24.379 clause 16: a regroup request names the user who asked, of either system.
+  info.calling_group.clear();
+  SipMessage message;
+  message.method = "MESSAGE";
+  message.parts = {{mcptt_service.info_mime, ""}};
+  assert(!regroup_request(message, mcptt_service));
+  message.parts.push_back({regroup_mime_of(mcptt_service), ""});
+  assert(regroup_request(message, mcptt_service) && !regroup_request(message, mcvideo_service));
+  assert(!partner_request_refusal(partner, "sip:mcptt@b.test", info, true));
+  assert(partner_request_refusal(partner, "sip:mcptt@a.test", info, true));
+  message.method = "INVITE";
+  assert(!regroup_request(message, mcptt_service));
 }
 
 //------------------------------------------------------------------------------

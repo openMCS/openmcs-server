@@ -23,6 +23,14 @@ bool McServer::regroup_vouched(const std::string &regroup, const std::string &pe
 }
 
 //------------------------------------------------------------------------------
+// Whether a partner system's user may take part in a regroup controlled here without being in the member list known
+// here: the partner looks after the members of its constituent groups.
+bool McServer::regroup_participant(const std::string &regroup, const std::string &id) const {
+  const auto partner = partner_of(id);
+  return !partner.empty() && regroup_vouched(regroup, partner);
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clauses 16.2.3.1 step 3 and 16.3.3.1 step 3: the identity is in use as a regroup, as a
 // regrouped group or as a group in the GMS.
 bool McServer::regroup_identity_taken(const std::string &id) {
@@ -138,11 +146,21 @@ SipResponse McServer::regroup_message(const SipMessage &message, User &user, con
     auto owner =
         !create && held != regroups_.end() ? held->second.controller : group_controller(regroup.preconfigured_group);
     // A removal goes to the controlling function that accepted the creation (selected after a 480, below).
+    // A regroup its user asks for is controlled in this system, also with a partner's preconfigured group.
+    if (create && is_partner(owner)) owner = role_ == "participating" ? controller_ : std::string{};
     if (const auto routed = regroup_routes_.find(regroup.regroup_uri); !create && routed != regroup_routes_.end())
       owner = routed->second;
     if (!owner.empty())
       return regroup_relay(relayed_for(message, user.id), regroup.regroup_uri, create,
                            create ? regroup_controllers(owner) : std::vector<std::string>{owner});
+  }
+  if (const auto held = regroups_.find(regroup.regroup_uri);
+      is_partner(user.peer) && held != regroups_.end() && !regroup_involves(held->second, user.peer)) {
+    // A partner's user removes only a regroup with groups or users of that partner.
+    response.status_code = 403;
+    response.headers = {{"Warning", warning_value(warn(Warning::regroup_remove_not_authorised))}};
+    event("regroup_refused", {{"user_id", user.id}, {"regroup", regroup.regroup_uri}, {"warning", 161}});
+    return response;
   }
   if (!create) return regroup_remove(user, regroup, regroup_carry(message), body);
   return regroup.users.empty() ? regroup_create(message, user, regroup) : regroup_user_create(message, user, regroup);
@@ -186,7 +204,8 @@ SipResponse McServer::regroup_relay(const SipMessage &message, const std::string
                        regroup_routes_.erase(regroup);
                      else if (next > 0)
                        regroup_routes_[regroup] = owners[next];
-                   }
+                   } else if (!create)
+                     regroup_forgotten(regroup, owners[next], answer);
                    SipResponse reply;
                    reply.status_code = answer.status_code;
                    reply.reason = answer.reason;
@@ -361,7 +380,7 @@ SipResponse McServer::regroup_user_create(const SipMessage &message, const User 
   pending->carry = regroup_carry(message);
   std::map<std::string, std::vector<std::string>> remote;
   for (const auto &id : regroup.users) {
-    const auto *target = by_id(id);
+    const auto *target = target_user(id);
     if (target && !target->peer.empty())
       remote[target->peer].push_back(id);
     else if (target || role_ != "controlling")
@@ -455,6 +474,8 @@ SipResponse McServer::regroup_from_function(const std::string &peer, const std::
     if (regroup.action == "create") response.headers = {{"Warning", warning_value(warn(Warning::regroup_id_in_use))}};
     return response;
   }
+  if (is_partner(peer) && regroup.action == "create")
+    if (auto refused = partner_regroup_refused(peer, regroup)) return *refused;
   if (regroup.action == "remove") {
     if (found == regroups_.end()) return response;
     const auto state = found->second;
@@ -615,7 +636,7 @@ void McServer::regroup_teardown(const std::string &id, const RegroupState state,
     std::map<std::string, std::vector<std::string>> remote;
     if (state.groups.empty())
       for (const auto &member_id : state.affiliated) {
-        const auto *target = by_id(member_id);
+        const auto *target = target_user(member_id);
         if (target && !target->peer.empty())
           remote[target->peer].push_back(member_id);
         else
@@ -654,7 +675,13 @@ void McServer::regroup_teardown(const std::string &id, const RegroupState state,
 // (here on an administrator's command; the emergency state does not hold it).
 bool McServer::regroup_decide_remove(const std::string &id) {
   const auto found = regroups_.find(id);
-  if (found == regroups_.end() || !found->second.controlling) return false;
+  if (found == regroups_.end()) return false;
+  if (!found->second.controlling) {
+    // A partner's regroup: the groups of this system leave it.
+    if (!is_partner(found->second.controller)) return false;
+    regroup_end_here(id, found->second);
+    return true;
+  }
   regroup_teardown(id, found->second, "controlling function");
   return true;
 }

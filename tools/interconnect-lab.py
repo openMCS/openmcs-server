@@ -133,7 +133,7 @@ def partner_targets(directory):
         domain = SYSTEMS[other]['domain']
         site['gms_service_uri'] = f'sip:gms@{SYSTEMS[key]["domain"]}'
         partner = dict(domain=domain, gms=f'https://gms.{domain}:8443', gms_service_uri=f'sip:gms@{domain}',
-                       secret=secret, ca_file='/config/tls/ca-partners.crt')  # fmt: skip
+                       secret=secret, ca_file='/config/tls/ca-partners.crt', mutual_aid='groups')  # fmt: skip
         if site['groups'][0]['protect_media']:
             partner['kms'] = f'https://kms.{domain}:8443'
         site['partner_systems'] = [partner]
@@ -206,6 +206,31 @@ def adhoc_rights(directory):
                 client = load(client_path)
                 client['mcptt']['adhoc_security_groups'] = list(groups.values())
                 save(client_path, client)
+        save(path, site)
+
+
+# ------------------------------------------------------------------------------
+def regroup_rights(directory):
+    """Regroups (TS 24.379 clause 16): in each system the preconfigured groups regroup-preconf@<domain> and
+    regroup-chat@<domain> of all users of both systems. The first user of each system may regroup, and form temporary
+    groups (TS 24.481 clause 6.3.14)."""
+    ids = [load(directory / key / f'generated/{role}.json')['mcptt']['user_id'] for key in SYSTEMS for role in ROLES]
+    names = {'regroup-preconf': {}, 'regroup-chat': dict(type='chat')}
+    for key, system in SYSTEMS.items():
+        path = directory / key / 'generated/site.json'
+        site = load(path)
+        own = site['groups'][0]
+        for name, kind in names.items():
+            site['groups'].append(dict(
+                id=f'sip:{name}@{system["domain"]}', members=ids, preconfigured_use_only=True,
+                call_policy=dict(max_participants=len(ids) + 1), **kind,
+                **{field: own[field] for field in ('protect_media', 'protect_floor')}))  # fmt: skip
+        first = load(directory / key / f'generated/{ROLES[0]}.json')['mcptt']['user_id']
+        for user in site['users']:
+            user['regroup'] = user['mcptt_id'] == first
+            if user['regroup']:
+                user.setdefault('group_management', {})['temporary'] = True
+            user['groups'] += [f'sip:{name}@{one["domain"]}' for one in SYSTEMS.values() for name in names]
         save(path, site)
 
 
@@ -337,7 +362,7 @@ def gateways_of(directory, key, network, spk):
         gateway=dict(service_uri=own_uri, server=known, partners={partner: entry})))  # fmt: skip
 
     # The server knows the partner by its gateway.
-    peer = dict(host='mcptt-gateway', service_uri=partner_uri)
+    peer = dict(host='mcptt-gateway', service_uri=partner_uri, mutual_aid='groups')
     if spk:
         peer.update(spk=inside, kms_uri=f'https://kms.{partner}:8443')
     server['mcptt']['interconnection'] = dict(alias_refresh_s=5, partners={partner: peer})
@@ -383,7 +408,7 @@ def interconnect(directory, key, network, spk):
     config['sip']['advertise'] = config['media']['advertise'] = f'mcptt-server.{domain}'
     # docs/DEVELOPER_GUIDE.md, "Interconnection": the partner's MCPTT server, by the partner's domain.
     partner = SYSTEMS['b' if key == 'a' else 'a']['domain']
-    entry = dict(host=f'mcptt-server.{partner}', service_uri=f'sip:mcptt@{partner}')
+    entry = dict(host=f'mcptt-server.{partner}', service_uri=f'sip:mcptt@{partner}', mutual_aid='groups')
     if spk:
         entry.update(spk=spk, kms_uri=f'https://kms.{partner}:8443')
     config['mcptt']['interconnection'] = dict(alias_refresh_s=5, partners={partner: entry})
@@ -506,6 +531,7 @@ def prepare(directory, project, options, gateways=False, migrating=False):
     partner_targets(directory)
     service_rights(directory)
     adhoc_rights(directory)
+    regroup_rights(directory)
     alias_rights(directory)
     answering_kms(directory)
     spk = new_spk() if '--protected' in options else None

@@ -45,14 +45,21 @@ type partnerProxies struct {
 	routes   map[string]http.Handler
 }
 
-// What a partner's requests may be: per role, the methods and the paths (a prefix when it ends with "/").
-var partnerResources = map[string]struct {
+// Requests a partner may send: the methods and the paths (a prefix when it ends with "/").
+type partnerResource struct {
 	methods, paths []string
-}{
+}
+
+// What a partner's requests may be, per role.
+var partnerResources = map[string][]partnerResource{
 	// TS 24.481 clauses 6.2.5.1 and 6.2.5.3: group documents; TS 33.180 clause 11.1.2.2: the GMK for the partner's GMS.
-	"gms": {[]string{http.MethodGet}, []string{"/xcap-root/org.openmobilealliance.groups/global/", "/internal/gktp"}},
+	"gms": {
+		{[]string{http.MethodGet}, []string{"/xcap-root/org.openmobilealliance.groups/global/", "/internal/gktp"}},
+		// TS 24.481 clauses 6.3.14.3 and 6.3.15.3: the marks of the partner's temporary groups on groups of this system.
+		{[]string{http.MethodPost, http.MethodDelete}, []string{"/xcap-root/org.openmobilealliance.groups/global/byGroupID/"}},
+	},
 	// TS 33.180 annex B.7: what a partner's IdMS needs to verify this IdMS's security tokens.
-	"idms": {[]string{http.MethodGet}, []string{"/.well-known/openid-configuration", "/jwks"}},
+	"idms": {{[]string{http.MethodGet}, []string{"/.well-known/openid-configuration", "/jwks"}}},
 }
 
 // ------------------------------------------------------------------------------
@@ -172,11 +179,12 @@ func (proxies *partnerProxies) entry(endpoints map[string]string, transport http
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		partner := proxies.of(request.TLS)
 		target := servers[normalAuthority("https", request.Host)]
-		allowed := partnerResources[target.role]
 		permitted := partner != nil && target.handler != nil && !request.URL.IsAbs() &&
-			slices.Contains(allowed.methods, request.Method) && path.Clean(request.URL.Path) == request.URL.Path &&
-			slices.ContainsFunc(allowed.paths, func(one string) bool {
-				return request.URL.Path == one || strings.HasSuffix(one, "/") && strings.HasPrefix(request.URL.Path, one)
+			path.Clean(request.URL.Path) == request.URL.Path &&
+			slices.ContainsFunc(partnerResources[target.role], func(allowed partnerResource) bool {
+				return slices.Contains(allowed.methods, request.Method) && slices.ContainsFunc(allowed.paths, func(one string) bool {
+					return request.URL.Path == one || strings.HasSuffix(one, "/") && strings.HasPrefix(request.URL.Path, one)
+				})
 			})
 		if user, _, ok := request.BasicAuth(); permitted && ok && !strings.EqualFold(user, partner.Domain) {
 			permitted = false

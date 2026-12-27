@@ -11,6 +11,7 @@
 package common
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -127,7 +128,7 @@ func (svc *service) partnerGMS(request *http.Request) *PartnerSystem {
 func (svc *service) servePartnerGMS(writer http.ResponseWriter, request *http.Request, partner *PartnerSystem, id string, withList bool) {
 	if svc.cfg.partnerOf(id) == nil {
 		if group, ok := svc.group(id); ok {
-			if shared := partner.members(group); len(shared.Members) > 0 {
+			if shared := partner.members(group); svc.sharedWith(partner, group) {
 				raw, err := svc.cfg.groupDocument(shared, withList)
 				if err != nil {
 					writeJSON(writer, http.StatusInternalServerError, map[string]string{"error": "server_error"})
@@ -144,13 +145,19 @@ func (svc *service) servePartnerGMS(writer http.ResponseWriter, request *http.Re
 // ------------------------------------------------------------------------------
 // Helper: a request to a partner's GMS, which names this GMS (TS 24.482 annex A.2.1.3) and its credentials.
 func (svc *service) askPartner(ctx context.Context, partner *PartnerSystem, target string, headers map[string]string) (*http.Response, []byte, error) {
+	return svc.sendPartner(ctx, partner, http.MethodGet, target, headers, nil)
+}
+
+// ------------------------------------------------------------------------------
+// Helper: a request to a partner's GMS with any method and body.
+func (svc *service) sendPartner(ctx context.Context, partner *PartnerSystem, method, target string, headers map[string]string, body []byte) (*http.Response, []byte, error) {
 	client, err := svc.partnerClient(partner)
 	if err != nil {
 		return nil, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, partnerTimeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	request, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err
 	}

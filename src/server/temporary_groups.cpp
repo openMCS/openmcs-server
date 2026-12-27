@@ -66,6 +66,12 @@ void McServer::temporary_tick(std::uint64_t now) {
     formation.requestor = entry.value("requestor", "");
     const auto groups = cfg_.at(svc_.name).value("group_controllers", Json::object());
     if (groups.contains(tgi)) formation.controller = groups.at(tgi).get<std::string>();
+    // A partner system's temporary group (TS 24.481 clause 6.3.14.3.2) is controlled there; without the partner it
+    // has no calls here.
+    if (formation.controller.empty() && uri_domain(tgi) != uri_domain(own_service_uri())) {
+      formation.controller = partner_of(tgi);
+      if (formation.controller.empty()) continue;
+    }
     formed[tgi] = formation;
   }
   for (const auto &[tgi, formation] : formed) {

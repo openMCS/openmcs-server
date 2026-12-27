@@ -296,9 +296,9 @@ void McpttServer::floor_request(Leg &leg, const std::shared_ptr<Session> &sessio
   // was resolved at setup.
   const bool member_now =
       unprovisioned || leg.function_link ||
-      (session->hierarchy.empty() ? member(policy, leg.user)
-                                                   : std::find(session->members.begin(), session->members.end(),
-                                                               leg.user) != session->members.end());
+      (session->hierarchy.empty() ? member(policy, leg.user) || regroup_participant(session->group, leg.user)
+                                  : std::find(session->members.begin(), session->members.end(), leg.user) !=
+                                        session->members.end());
   if (!member_now) {
     if (auto *requester = by_id(leg.user)) requester->groups.erase(session->group);
     disconnect_user(leg.user, session);

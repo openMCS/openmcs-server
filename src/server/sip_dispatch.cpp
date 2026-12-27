@@ -313,7 +313,21 @@ bool McServer::peer_request(const SipMessage &message, const std::string &peer, 
         calling = message_info(message, svc_).calling_user;
       } catch (const std::exception &) {}
       const auto *user = calling.empty() ? nullptr : by_id(calling);
-      if (peers_.at(peer).controlling && (!user || user->peer != peer)) {
+      bool functions = peers_.at(peer).controlling && (!user || user->peer != peer);
+      if (is_partner(peer)) {
+        // A partner controls the regroups its users ask for. Only a removal of one controlled here, or lost here in a
+        // restart, is a user's: the copied <mcptt-calling-user-id> alone does not tell.
+        Regroup request;
+        try {
+          request = parse_regroup(*regroup, svc_);
+        } catch (const std::exception &) {}
+        const auto held = regroups_.find(request.regroup_uri);
+        functions = request.action != "remove" ||
+                    (held == regroups_.end() ? uri_domain(request.regroup_uri) != uri_domain(own_service_uri())
+                                             : !held->second.controlling);
+        if (!functions && partner_of(calling) == peer) peer_served(calling, peer);
+      }
+      if (functions) {
         response = regroup_from_function(peer, *regroup, regroup_carry(message));
         return true;
       }
@@ -2311,8 +2325,8 @@ bool McServer::group_call_type_allowed(const User &user, const McpttInfo &info, 
     response.headers = {{"Warning", warning_value(warn(Warning::group_disabled))}};
     return false;
   }
-  // Step 5b: the caller is not in the group's <list>.
-  if (!member(profile, user.id)) {
+  // Step 5b: the caller is not in the group's <list> (a partner looks after the members of its constituent groups).
+  if (!member(profile, user.id) && !regroup_participant(info.request_uri, user.id)) {
     response.status_code = 403;
     response.headers = {{"Warning", warning_value(warn(Warning::not_group_member))}};
     return false;
@@ -2524,7 +2538,7 @@ bool McServer::group_join_allowed(const User &user, const McpttInfo &info, const
     return false;
   }
   // TS 24.379 10.1.1.4.5.1 p1 10)b): no room left for a re-join either: 486 with warning 122.
-  if (session && session->dialogs.size() >= session->policy.value("max_participants", session->members.size()) &&
+  if (session && participants_reached(*session) &&
       !preempt_lower_priority_participant(session, profile, user.id, info)) {
     response.status_code = 486;
     response.headers = {{"Warning", warning_value(warn(Warning::too_many_participants))}};
@@ -2581,7 +2595,7 @@ std::shared_ptr<McServer::Session> McServer::create_group_session(const User &us
   // one that is: the MCVideo server applies the 'G: Initialising' of TS 24.380 to it, so that the transmission
   // request of a constituent group (TS 24.281 clause 6.3.4.1.3) is arbitrated with the initiator's implicit one.
   if (const auto held = regroups_.find(session->group);
-      held != regroups_.end() && held->second.temporary && held->second.controlling) {
+      held != regroups_.end() && session_of_functions(held->second) && held->second.controlling) {
     session->floor_initialising = session->temporary_group = true;
     session->arbitrator->initialise();
     event("floor_initialising", {{"session_uri", session->uri}, {"group_id", session->group}});

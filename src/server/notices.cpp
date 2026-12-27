@@ -97,7 +97,7 @@ bool McServer::eligible(const Leg &leg, bool receiving) {
   auto *user = by_id(leg.user);
   return (leg.active || (receiving && leg.answer_sent)) && !leg.held && leg.remote && user && user->expires > std::time(nullptr) &&
          current_session(leg.session) &&
-         (leg.session->private_call || leg.session->adhoc || user->groups.contains(leg.session->group) ||
+         (leg.session->private_call || leg.session->adhoc || affiliated_through(user->id, leg.session->group) ||
           regroup_affiliated(*user, leg.session->group) || reachable_via_hierarchy(*leg.session, *user)) &&
          floor_key_ready(leg);
 }

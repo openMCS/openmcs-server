@@ -190,8 +190,8 @@ bool McServer::partner_request_refused(const SipMessage &message, const std::str
       (peer_alias_subscriptions_.contains(message.dialog_id) || affiliation_subscriptions_.find(message.dialog_id) ||
        gdd_subscriptions_.contains(message.dialog_id)))
     return false;
-  const auto refusal =
-      partner_request_refusal(peers_.at(peer), header_uri(asserted_identity(message)), message_info(message, svc_));
+  const auto refusal = partner_request_refusal(peers_.at(peer), header_uri(asserted_identity(message)),
+                                               message_info(message, svc_), regroup_request(message, svc_));
   if (!refusal) return false;
   response.status_code = 403;
   event("partner_request_refused", {{"partner", peer}, {"method", message.method}, {"reason", *refusal}});

@@ -250,7 +250,8 @@ Partner *Gateway::admit(Side side, const SipMessage &message, SipResponse &refus
   } catch (const std::exception &) {
     // no single identity: refused below
   }
-  if (const auto reason = partner_request_refusal(partner->peer, asserted, info_of(message))) {
+  if (const auto reason = partner_request_refusal(partner->peer, asserted, info_of(message),
+                                                  regroup_request(message, mcptt_service))) {
     refusal = refuse(side, message, 403, *reason);
     return nullptr;
   }

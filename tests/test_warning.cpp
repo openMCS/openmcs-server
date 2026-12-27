@@ -51,6 +51,7 @@ int main() {
       "125 user not authorised to make private call with automatic commencement",
       "126 user not authorised to make private call with manual commencement",
       "127 user not authorised to be called in private call",
+      "128 isfocus already assigned",
       "136 authentication of the MIKEY-SAKKE I_MESSAGE failed",
       "137 the indicated group call does not exist",
       "138 subscription of conference events not allowed",
@@ -96,6 +97,7 @@ int main() {
     if (static_cast<Warning>(code) != Warning::function_not_allowed)
       now.insert(warning_text(mcptt_service, static_cast<Warning>(code)));
   assert(now == before);
+  assert(warning_text(mcptt_service, Warning::isfocus_already_assigned) == "128 isfocus already assigned");
   // TS 24.379 and TS 24.281 clauses 17.3.2.2.1 / 22.3.2.2.1 step 4 (and 17.3.2.1.1 / 22.3.2.1.1 step 4), table
   // 4.4.2-2: 184.
   assert(warning_text(mcptt_service, Warning::adhoc_calls_not_authorised) ==

@@ -43,6 +43,10 @@ struct ServicePeer {
   // Ad hoc group calls by criteria (TS 24.379 clauses 17.4.6.1 and 17.3.6.1): the partner is asked for its users, and
   // answered, also when the criteria name no group of the asked system that both share.
   bool adhoc_criteria = false;
+  // The mutual aid relationship of TS 24.379 clauses 10.1.1.5.2.2 steps 4 and 5 and 10.1.1.5.2.3 step 3: whether the
+  // partner may regroup groups of this system. groups: this server joins its call as their non-controlling function;
+  // trusted: it names the affiliated members of a group both systems share, whom the partner invites itself.
+  enum class MutualAid { none, groups, trusted } mutual_aid = MutualAid::none;
 };
 
 using PeerMap = std::map<std::string, ServicePeer>;

@@ -293,7 +293,7 @@ func newGroupKeyHandler(svc *service, client *http.Client, lifetime time.Duratio
 		// MCVideo members (TS 24.281 clause 4.7.1; TS 33.180 clause 5.7).
 		known, member := svc.groupKeyMember(group, user)
 		if partner != nil {
-			known, member = partner.KMS != "" && user == partner.gmsIdentity(), len(partner.members(group).Members) > 0
+			known, member = partner.KMS != "" && user == partner.gmsIdentity(), svc.sharedWith(partner, group)
 		}
 		if !known || !member {
 			writeJSON(writer, 403, map[string]string{"error": "group_membership_required"})
@@ -306,6 +306,21 @@ func newGroupKeyHandler(svc *service, client *http.Client, lifetime time.Duratio
 		if lifetime < time.Second || lifetime > 30*24*time.Hour {
 			writeJSON(writer, 503, map[string]string{"error": "invalid_group_key_lifetime"})
 			return
+		}
+		// The key of a partner's temporary group is asked for before this GMS's keys are locked: the partner's GMS may
+		// ask for one of them meanwhile.
+		var partnerTemporary groupKeyRecord
+		if group.RegroupedBy != nil && partner == nil && svc.groupPartner(group.RegroupedBy.TGI) != nil {
+			if temporary, ok := svc.group(group.RegroupedBy.TGI); ok && temporary.ProtectMedia {
+				svc.partnerKeyMu.Lock()
+				record, err := svc.currentGroupKey(request.Context(), temporary, uint64(svc.now().Unix()), lifetime, kmsClientOnce)
+				svc.partnerKeyMu.Unlock()
+				if err != nil {
+					writeJSON(writer, 503, map[string]string{"error": "group_key_state_unavailable"})
+					return
+				}
+				partnerTemporary = record
+			}
 		}
 		mu := &svc.groupKeyMu
 		if svc.groupPartner(group.ID) != nil {
@@ -332,8 +347,11 @@ func newGroupKeyHandler(svc *service, client *http.Client, lifetime time.Duratio
 			if temporary, ok := svc.group(group.RegroupedBy.TGI); ok && temporary.ProtectMedia && slices.Contains(temporary.TemporaryConstituents, group.ID) {
 				temporary = svc.keyGroup(temporary)
 				if _, in := svc.groupKeyMember(temporary, user); in {
-					tepoch, err := groupKeyEpoch(svc.dataDir, temporary, now, lifetime)
-					if err != nil {
+					tepoch, err := partnerTemporary, error(nil)
+					if svc.groupPartner(temporary.ID) == nil {
+						tepoch, err = groupKeyEpoch(svc.dataDir, temporary, now, lifetime)
+					}
+					if err != nil || tepoch.ID == 0 {
 						writeJSON(writer, 503, map[string]string{"error": "group_key_state_unavailable"})
 						return
 					}

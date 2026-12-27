@@ -31,6 +31,9 @@ bool McServer::via_non_controlling(const Session &session, const std::string &id
   if (held == regroups_.end()) return false;
   bool remote = false;
   for (const auto &group : held->second.groups) try {
+      if (const auto named = held->second.named.find(group);
+          named != held->second.named.end() && named->second.contains(id))
+        return false; // named for this function to invite
       if (!member(group_profile(group), id)) continue;
       if (non_controlling(group).empty()) return false;
       remote = true;
@@ -59,6 +62,7 @@ void McServer::invite_non_controlling(const std::shared_ptr<Session> &session) {
       auto leg = make_leg(group, session);
       leg->function_link = true;
       leg->link_peer = peer;
+      leg->local = peer_local_media(leg->local, peer);
       if (session->floor_initialising) leg->constituent = group;
       negotiate_priority(*leg, group_profile(session->group), std::uint8_t{99});
       McpttInfo info;
@@ -91,7 +95,12 @@ void McServer::invite_non_controlling(const std::shared_ptr<Session> &session) {
             const auto link = weak.lock();
             if (!link) return;
             if (answer.status_code < 200) return link_progress(link, answer);
-            if (answer.status_code / 100 != 2) return;
+            if (answer.status_code / 100 != 2) {
+              schedule([this, session = link->session, group = link->user, answer] {
+                invite_trusted_members(session, group, answer);
+              });
+              return;
+            }
             // Its call proceeded without all the required members of its group (complete_setup).
             for (const auto &header : answer.headers)
               if (header.name == "Warning" &&
@@ -291,6 +300,8 @@ SipResponse McServer::non_controlling_invite(const SipMessage &message, const st
     response.status_code = 404;
     return response;
   }
+  if (is_partner(peer))
+    if (auto answer = mutual_aid_answer(peer, info)) return *answer;
   std::shared_ptr<Session> session;
   if (const auto found = sessions_.find(group);
       found != sessions_.end() && !group_session_releasing(found->second->dialogs, ended_here_))
@@ -337,6 +348,7 @@ SipResponse McServer::non_controlling_invite(const SipMessage &message, const st
   auto link = make_leg(info.calling_group, session, message.remote_media->floor_ssrc);
   link->function_link = true;
   link->link_peer = peer;
+  link->local = peer_local_media(link->local, peer);
   link->dialog = message.dialog_id;
   link->incoming_offer = true;
   set_leg_remote(*link, *message.remote_media);
@@ -499,7 +511,9 @@ std::string McServer::constituent_function(const McpttInfo &info) const {
   if (info.session_type != "prearranged" || info.associated_group.empty()) return {};
   if (info.emergency || info.imminent_peril || info.alert) return {};
   const auto held = regroups_.find(info.request_uri);
-  if (held == regroups_.end() || !(held->second.temporary || held->second.preconfigured == info.request_uri)) return {};
+  if (held == regroups_.end() ||
+      !(session_of_functions(held->second) || held->second.preconfigured == info.request_uri))
+    return {};
   const auto &groups = held->second.groups;
   if (std::find(groups.begin(), groups.end(), info.associated_group) == groups.end()) return {};
   const auto function = group_controller(info.associated_group);
@@ -519,7 +533,9 @@ bool McServer::associated_function_unknown(const McpttInfo &info) {
   if (info.session_type != "prearranged" || info.associated_group.empty()) return false;
   if (info.emergency || info.imminent_peril || info.alert) return false;
   const auto held = regroups_.find(info.request_uri);
-  if (held == regroups_.end() || !(held->second.temporary || held->second.preconfigured == info.request_uri)) return false;
+  if (held == regroups_.end() ||
+      !(session_of_functions(held->second) || held->second.preconfigured == info.request_uri))
+    return false;
   if (regroups_.contains(info.associated_group) || !group_controller(info.associated_group).empty()) return false;
   if (group_document_status(info.associated_group) != 404) return false;
   event("associated_group_unknown", {{"group_id", info.request_uri}, {"associated_group_id", info.associated_group}});
@@ -547,6 +563,8 @@ bool McServer::temporary_origin_request(const SipMessage &message, User &user, c
   if (mapped == regrouped_.end() || mapped->second != info.request_uri || !group_controller(group).empty()) return false;
   const auto peer = group_controller(info.request_uri);
   if (peer.empty() || !peers_.contains(peer)) return false;
+  // With trusted mutual aid the partner invites the members itself: the client joins the partner's call directly.
+  if (is_partner(peer) && peers_.at(peer).mutual_aid != ServicePeer::MutualAid::groups) return false;
   const auto refuse = [&](int status, std::optional<Warning> warning, const char *reason) {
     response.status_code = status;
     if (warning)
@@ -582,7 +600,7 @@ bool McServer::temporary_origin_request(const SipMessage &message, User &user, c
   auto own = info; // the request as one on the group itself
   own.request_uri = group;
   if (!group_call_admitted(message, user, own, nullptr, profile, policy, response)) return true; // 488, 119, 112
-  if (!user.groups.contains(group)) return refuse(403, Warning::not_affiliated, "not affiliated");
+  if (!affiliated_through(user.id, group)) return refuse(403, Warning::not_affiliated, "not affiliated");
   if (offered_floor_ssrc_refused(user, policy.value("protect_floor", false), message.remote_media->floor_ssrc))
     return refuse(488, std::nullopt, "floor SSRC");
 
@@ -613,6 +631,7 @@ bool McServer::temporary_origin_request(const SipMessage &message, User &user, c
   }
   link->function_link = true;
   link->link_peer = peer;
+  link->local = peer_local_media(link->local, peer);
   negotiate_priority(*link, profile, std::uint8_t{99});
   McpttInfo out;
   out.session_type = "prearranged";
@@ -699,7 +718,7 @@ bool McServer::constituent_request(const SipMessage &message, const std::string 
   }
   if (info.calling_group.empty() || info.request_uri.empty() || info.session_type != "prearranged") return false;
   const auto held = regroups_.find(info.request_uri);
-  if (held == regroups_.end() || !held->second.temporary || !held->second.controlling) return false;
+  if (held == regroups_.end() || !session_of_functions(held->second) || !held->second.controlling) return false;
   response = constituent_invite(message, peer, info);
   return true;
 }
@@ -779,6 +798,7 @@ SipResponse McServer::constituent_invite(const SipMessage &message, const std::s
   auto link = make_leg(constituent, session, message.remote_media->floor_ssrc);
   link->function_link = true;
   link->link_peer = peer;
+  link->local = peer_local_media(link->local, peer);
   link->dialog = message.dialog_id;
   link->incoming_offer = true;
   link->origin = creating;
@@ -921,6 +941,10 @@ void McServer::link_gone(const std::shared_ptr<Leg> &leg, const std::shared_ptr<
   const auto temporary = std::exchange(session->nc_temporary, {});
   // TS 24.380 clause 6.5.5.4.8 (TS 24.581 clause 6.5.5.4.8): the client permitted to send media at the split.
   const auto talker = session->non_controlling ? session->non_controlling->talker() : std::nullopt;
+  // The clients take a Floor Taken or Idle only with a newer Message Sequence Number (clause 8.2.3.10).
+  if (session->non_controlling)
+    for (const auto &other : session_legs(*session))
+      other->floor_sequence = std::max(other->floor_sequence, session->non_controlling->last_sequence(other->user));
   session->non_controlling.reset();
   session->nc_queue.clear();
   session->nc_acked = session->nc_floor_heard = session->nc_progress_sent = false;

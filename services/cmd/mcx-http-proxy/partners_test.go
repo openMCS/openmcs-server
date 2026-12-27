@@ -77,7 +77,14 @@ func TestPartnerProxies(test *testing.T) {
 	if got := ask("GET", "/internal/gktp?group_id=x", "a.test"); got.Code != 200 {
 		test.Errorf("group key: %d", got.Code)
 	}
+	mark := document + "/~~/group/list-service/x:on-network-regrouped%5B@temporary-MCPTT-group-ID=%22sip:t@a.test%22%5D?xmlns(x=y)"
+	for _, method := range []string{"POST", "DELETE"} {
+		if got := ask(method, mark, "a.test"); got.Code != 200 || !strings.HasPrefix(got.Header().Get("X-Seen"), mark) {
+			test.Errorf("%s of a regroup mark: %d %q", method, got.Code, got.Header().Get("X-Seen"))
+		}
+	}
 	for _, tc := range []struct{ method, target, user string }{
+		{"POST", "/internal/gktp", "a.test"},
 		{"PUT", document, "a.test"},
 		{"GET", document, "c.test"},
 		{"GET", "/internal/group?id=x", "a.test"},

@@ -36,9 +36,15 @@ std::string partner_of(const PeerMap &peers, const std::string &id);
 // Whether a partner may send this request, which starts a dialog or a transaction of its own (not one within a dialog
 // known here): it asserts the partner's PSI (P-Asserted-Identity, asserted) and speaks for a user of the partner's own
 // domain (<mcptt-calling-user-id>), unless it is of a group homed there (<mcptt-calling-group-id>), whose members may
-// be of any system. Returns the reason of a refusal, or nothing.
+// be of any system. A regroup request between functions (regroup_request) copies the MC service information of the user
+// who asked, of either system (TS 24.379 clause 16.2.3.2 step 5): what it may do follows from who controls the regroup.
+// Returns the reason of a refusal, or nothing.
 std::optional<std::string> partner_request_refusal(const ServicePeer &partner, const std::string &asserted,
-                                                   const McpttInfo &info);
+                                                   const McpttInfo &info, bool of_regroup = false);
+
+//------------------------------------------------------------------------------
+// Whether the request is a SIP MESSAGE with the regroup body of the service (TS 24.379 clause 16).
+bool regroup_request(const SipMessage &message, const ServiceProfile &service);
 
 //------------------------------------------------------------------------------
 // This server's media address towards a partner: the configured one, else the local address the host uses to reach the

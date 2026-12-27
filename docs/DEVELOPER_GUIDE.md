@@ -747,6 +747,21 @@ then reads:
     last word. A partner is told who has an alias if its users may activate it. `alias_refresh_s` beside `partners`
     (default 60, the same in both systems) is the time between two refreshes of a subscription: an owner that has
     restarted gets the activations again, and an owner ends those whose system has missed three refreshes.
+  - `mutual_aid` of a partner's entry, the same in its entry of `partner_systems`, says what this system's groups may do
+    in a regroup or temporary group of that partner (TS 24.379 clauses 10.1.1.5.2 and 16.2.3.1): `none` (default):
+    refused, a call with 403 and warning 128; `groups`: the group joins the call through the non-controlling function
+    here; `trusted`: this system answers the call with the affiliated members of the group, as a
+    `P-Refused-URI-List`, and the partner invites them itself, only for a group shared with that partner
+    (`McServer::shared_with`, `sharedWith` in Go: it has members of the partner).
+  - A regroup is controlled in the system of the user who asks for it (`src/server/regroup_partners.cpp`), and its
+    identity has that domain. The partner's server is told as the controlling function of a constituent group and
+    tells its own users. A call on it is a session of functions (`McServer::session_of_functions`), as on a temporary
+    group. A partner that answers with warning 163 does not know the regroup any more, for example after a restart, and
+    it then ends here too.
+  - A temporary group is formed by the GMS of the user who asks. That GMS checks and marks the partner's group with the
+    GMOP requests of TS 24.481 clauses 6.3.14.3 and 6.3.15.3 (`services/internal/common/partner_regroup.go`), sent over
+    the same HTTPS access as the group documents, and undoes all marks when one is refused. The partner's GMS then reads
+    the temporary group's document and its GMK, and asks from time to time whether it still exists.
   - A group belongs to the system of its domain, whose server controls its calls (`McServer::group_controller`). The
     partner's GMS takes the group document over HTTPS with its own users as the only members
     (`services/internal/common/partner_groups.go`, TS 23.280 clause 10.2.7.3), stores it and confirms it with its
@@ -780,7 +795,7 @@ then reads:
   requests for a partner to this system's `mcx-http-proxy` (the listener for trusted entities), which takes them to the
   partner's proxy: `partners` in its configuration (`domain`, `proxy`, `certificate_name`, `authorities`) and the
   options `--partner-listen`, `--partner-tls-cert`, `--partner-tls-key`, `--partner-ca-file`. The entry lets in only
-  the group documents, the group key and the IdMS's keys, with the partner's certificate
+  the group documents, the marks of a temporary group, the group key and the IdMS's keys, with the partner's certificate
   (`services/cmd/mcx-http-proxy/partners.go`).
 - Labs: `tools/interconnect-lab.py prepare --gateways`, scenario `interconnect_gateway_scenario`.
 - Migration (TS 24.379 clause 7A, TS 23.280 clause 10.6.3; `src/server/migration.cpp`): a user of a partner system who

@@ -87,6 +87,8 @@ type service struct {
 	partnerDocs partnerDocuments
 	// Serialises the group key epochs of the GMS.
 	groupKeyMu sync.Mutex
+	// The temporary groups of partner systems that combine groups of this system (partner_regroup.go).
+	partnerMarks partnerMarks
 	// Serialises the group keys taken from partner systems. It is apart from groupKeyMu: two GMSs that ask each other
 	// at the same time must each still answer.
 	partnerKeyMu sync.Mutex

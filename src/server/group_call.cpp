@@ -310,6 +310,20 @@ std::vector<std::shared_ptr<McServer::Leg>> McServer::session_legs(const Session
 }
 
 //------------------------------------------------------------------------------
+// Helper: whether the session has as many participants as its group's policy allows, by default its members. The other
+// function of a temporary group session takes no member's place; with a configured limit the constituent group behind
+// it counts as one participant of the controlling function (TS 24.379 clause 6.3.3.4 NOTE).
+bool McServer::participants_reached(const Session &session) const {
+  const auto legs = session_legs(session);
+  const auto links = static_cast<std::size_t>(
+      std::count_if(legs.begin(), legs.end(), [](const auto &leg) { return leg->function_link; }));
+  if (session.policy.contains("max_participants"))
+    return session.dialogs.size() - (session.non_controlling ? links : 0) >=
+           session.policy.at("max_participants").get<std::size_t>();
+  return session.dialogs.size() - links >= session.members.size();
+}
+
+//------------------------------------------------------------------------------
 // Helper: whether the user has a leg in the session.
 bool McServer::has_leg(const Session &session, const std::string &id) const {
   for (const auto &leg : session_legs(session))
@@ -318,10 +332,18 @@ bool McServer::has_leg(const Session &session, const std::string &id) const {
 }
 
 //------------------------------------------------------------------------------
-// Helper: register the leg under its dialog and add the dialog to its session.
+// Helper: register the leg under its dialog and add the dialog to its session. A partner's user who takes part in a
+// regroup directly becomes one of the members, who may have the floor.
 void McServer::add_leg(const std::shared_ptr<Leg> &leg) {
   legs_[leg->dialog] = leg;
-  leg->session->dialogs.insert(leg->dialog);
+  auto &session = *leg->session;
+  session.dialogs.insert(leg->dialog);
+  if (session.private_call || session.adhoc || leg->function_link || !session.arbitrator ||
+      !regroup_participant(session.group, leg->user))
+    return;
+  if (std::find(session.members.begin(), session.members.end(), leg->user) == session.members.end())
+    session.members.push_back(leg->user);
+  notices(session, session.arbitrator->add(leg->user));
 }
 
 //------------------------------------------------------------------------------
@@ -336,7 +358,7 @@ void McServer::invite_member(const std::shared_ptr<Session> &session, const std:
   if (!user || has_leg(*session, id) || !policy_allows(session->policy, "join_members", id)) return;
   if (via_non_controlling(*session, id)) return; // invited by its constituent group's non-controlling function
   std::string associated;
-  if (!affiliated(id, session->group)) {
+  if (!affiliated_through(id, session->group)) {
     if (session->hierarchy == "group-broadcast") {
       for (const auto &sub : session->subordinate_groups)
         if (affiliated(id, sub)) {
@@ -353,7 +375,8 @@ void McServer::invite_member(const std::shared_ptr<Session> &session, const std:
     // regroup names the member's constituent group in <associated-group-id>: one it is affiliated to, else one it
     // belongs to.
     for (const auto &constituent : held->second.groups)
-      if (affiliated(id, constituent)) {
+      if (const auto named = held->second.named.find(constituent);
+          affiliated(id, constituent) || (named != held->second.named.end() && named->second.contains(id))) {
         associated = constituent;
         break;
       }
@@ -366,9 +389,7 @@ void McServer::invite_member(const std::shared_ptr<Session> &session, const std:
       }
     }
   }
-  // The leg of the controlling function of a temporary group session at its non-controlling function is no member.
-  if (session->dialogs.size() - (session->non_controlling ? 1 : 0) >=
-      session->policy.value("max_participants", session->members.size())) {
+  if (participants_reached(*session)) {
     session->members_left_out = true;
     return;
   }
@@ -564,7 +585,7 @@ void McServer::start_acknowledged_setup(const std::shared_ptr<Session> &session,
   if (std::none_of(legs.begin(), legs.end(), [](const auto &leg) { return leg->awaiting_answer; })) return;
   for (const auto &id : session->policy.value("required_members", std::vector<std::string>{}))
     if (id != origin && std::find(session->members.begin(), session->members.end(), id) != session->members.end() &&
-        affiliated(id, session->group))
+        affiliated_through(id, session->group))
       session->required.insert(id);
   if (session->required.empty()) return;
   const auto timeout = session->policy.value("acknowledgement_timeout_ms",
@@ -846,7 +867,11 @@ void McServer::notify_conference(const std::shared_ptr<Session> &session, bool e
     const bool terminated = ending || expired || departing;
     ConferenceInfo conference;
     conference.session_uri = session->uri;
-    conference.group_id = session->group;
+    // TS 24.379 clause 6.3.3.4: the group of the group session the subscriber is in: that of the regroup, for a client
+    // of the constituent group in a call started for it.
+    const auto &shown =
+        !sub.function && !session->nc_merged && !session->nc_temporary.empty() ? session->nc_temporary : session->group;
+    conference.group_id = shown;
     conference.deleted = ending;
     conference.mcvideo = svc_.service == Service::mcvideo;
     if (!ending) conference.users = conference_users_for(*session, sub);
@@ -865,7 +890,7 @@ void McServer::notify_conference(const std::shared_ptr<Session> &session, bool e
     conference.version = ++sub.version;
     McpttInfo info;
     info.request_uri = sub.user;
-    info.calling_group = session->group;
+    info.calling_group = shown;
     auto parts = service_parts(info);
     parts.push_back({"application/conference-info+xml", conference_info_xml(conference)});
     const auto boundary = "mcx-" + random_id();

@@ -36,6 +36,10 @@ type PartnerSystem struct {
 	// TS 33.180 clause 11.1.2.2: the KMS of the partner's GMS, whose certificate this system's KMS serves
 	// (security.external_kms_certificates). Empty: no group keys are exchanged.
 	KMS string `json:"kms,omitempty"`
+	// The mutual aid relationship of TS 24.379 clauses 10.1.1.5.2.2 and 10.1.1.5.2.3, as mutual_aid of the MCPTT
+	// server: whether the partner's GMS may combine a group of this system into a temporary group (TS 24.481 clause
+	// 6.3.14.3.2). "none" (or empty): no; "groups": yes; "trusted": a group with members of the partner only.
+	MutualAid string `json:"mutual_aid,omitempty"`
 
 	// Migration (TS 33.180 clause 5.1.4.2): the issuer of the partner's IdMS, its token endpoint being "/token" under
 	// it, and the PEM file of the public key it signs with, provisioned out of band. Without the key no user of the
@@ -161,6 +165,9 @@ func (cfg Config) validatePartnerSystems() error {
 			return fmt.Errorf("partner_systems: invalid, repeated or own domain %q", partner.Domain)
 		}
 		seen[domain] = true
+		if !slices.Contains([]string{"", "none", "groups", "trusted"}, partner.MutualAid) {
+			return fmt.Errorf("partner system %q: mutual_aid is none, groups or trusted", domain)
+		}
 		if (partner.Issuer != "" && (!strings.HasPrefix(partner.Issuer, "https://") || partner.Issuer == cfg.Issuer)) ||
 			(partner.IDMSKeyFile != "" && partner.Issuer == "") {
 			return fmt.Errorf("partner system %q: the IdMS needs an https issuer other than this system's", domain)

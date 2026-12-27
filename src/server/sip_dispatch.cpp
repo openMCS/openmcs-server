@@ -252,6 +252,7 @@ void McServer::refuse_unprotectable(const SipMessage &message, SipResponse &resp
 // the answer; false when the request goes on to the procedures for local requests.
 bool McServer::peer_request(const SipMessage &message, const std::string &peer, const std::string &event_name,
                             SipResponse &response) {
+  if (migration_message(message, peer, response)) return true;
   // TS 24.379 clauses 13.2.3.3 and 13.2.4.2: location signalling from another MCPTT server.
   if (message.method == "MESSAGE")
     if (auto handled = location_.from_peer(message, peer)) {
@@ -416,6 +417,7 @@ bool McServer::terminating_request(const SipMessage &message, const std::string 
   // addresses this function's PSI and names the user in <mcptt-request-uri> (psi_target); the user's own identity as
   // Request-URI is still taken.
   if ((message.method == "INVITE" || message.method == "MESSAGE") && !legs_.contains(message.dialog_id)) {
+    if (message.method == "INVITE" && forwarded_for_partner(message, peer, response)) return true;
     auto *local = psi_target(message, peer);
     // TS 24.281 clauses 9.2.1.3.2 p2 2), 9.2.2.3.1.3 p2 2) and 10.2.2.3.2 step 2 (TS 24.379 clauses 10.1.1.3.2,
     // 10.1.2.3.1.3 and 11.1.1.3.2 likewise; TS 24.379 10.1.2.3.1.3 p2 2)): a controlling function's INVITE without the
@@ -482,7 +484,13 @@ void McServer::service_authorization(const SipMessage &message, SipResponse &res
   std::string uploader;
   SipMessage opened = message;
   if (!open_with_uploaded_csk(message, opened, uploaded, uploader, response)) return;
-  const auto &request = opened;
+  authorize_service(opened, uploaded, uploader, response);
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 7.3.3 (TS 24.281 clause 7.3.3) for the opened request.
+void McServer::authorize_service(const SipMessage &request, const std::optional<keying::KeyMessage> &uploaded,
+                                 const std::string &uploader, SipResponse &response) {
   auto info = message_info(request, svc_);
   auto asserted = asserted_identity(request);
   if (asserted.empty() || asserted != request.from_uri || info.access_token.empty() || info.client_id.empty()) {
@@ -497,6 +505,11 @@ void McServer::service_authorization(const SipMessage &message, SipResponse &res
     return;
   }
   const auto &claims = *checked;
+  // Clause 7A.3.5: a partner's user waits for the user's own system.
+  if (!migration_admits(claims, request, response, [this, request, uploaded, uploader](SipResponse &answer) {
+        authorize_service(request, uploaded, uploader, answer);
+      }))
+    return;
 
   // An OpenMCS token's subject is the MCPTT ID; an MCVideo server binds the token's MCVideo ID instead
   // (token_subject_valid). TS 33.180 table B.2.2.2-1 has no subject: another IdMS's token is not checked for it.
@@ -547,6 +560,7 @@ void McServer::service_authorization(const SipMessage &message, SipResponse &res
       // Step 13: implicit affiliation to the user profile's <ImplicitAffiliations> (clause 9.2.2.2.15), once the
       // binding is made (after the 200).
       schedule([this, asserted] { configured_affiliation(asserted); });
+      schedule([this, id] { migration_authorized(id); }); // clauses 7A.3.6 and 7A.6.2
     }
 }
 
@@ -724,12 +738,31 @@ void McServer::third_party_register(const SipMessage &message, SipResponse &resp
                    [](const auto &part) { return part.content_type == "application/mikey"; }))
     if (!open_register_parts(identity, parts, response)) return;
   SipMessage inner = message;
+  inner.transaction_id.clear(); // the third-party REGISTER is answered at once
   inner.method = "PUBLISH";
   inner.from_uri = identity;
   inner.content_type = "multipart/mixed";
   inner.body.clear();
   inner.parts = std::move(parts);
   inner.headers = {{"P-Asserted-Identity", "<" + identity + ">"}};
+  // Clause 7A.3.3: a REGISTER for migration service authorisation.
+  {
+    std::optional<keying::KeyMessage> uploaded;
+    std::string uploader;
+    SipMessage opened = inner;
+    const bool names_primary = svc_.service == Service::mcptt && !peers_.empty() &&
+                               std::any_of(inner.parts.begin(), inner.parts.end(), [this](const auto &part) {
+                                 return part.content_type == svc_.info_mime &&
+                                        part.body.find("selected-user-profile-index") != std::string::npos;
+                               });
+    if (names_primary) {
+      if (!open_with_uploaded_csk(inner, opened, uploaded, uploader, response)) return;
+      if (migration_register(identity, opened)) {
+        response.headers = {{"Expires", expires.empty() ? "3600" : expires}};
+        return;
+      }
+    }
+  }
   // A re-registration of the same client refreshes the binding without ending its calls (step 4a), as a
   // publication refresh does.
   std::string publication;

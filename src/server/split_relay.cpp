@@ -36,9 +36,10 @@ std::optional<std::uint32_t> floor_ssrc_of(const std::optional<MediaDescription>
 // than the caller and the called user (the local selection of 8) b) iii)), <call-to-functional-alias-ind> becomes
 // "false" (v)) and <forwarding-target-is-functional-alias> "true" (vi)); otherwise that element is "false" (8) c)).
 // An alias nobody else has activated ends the forwarding there (8) b) i): the MESSAGE is refused with 403 and warning
-// 145, to which the terminating participating function does nothing): the caller has had its 480.
+// 145, to which the terminating participating function does nothing): the caller has had its 480. kms: the KMS URI of a
+// migrated user's MCPTT ID in the partner system (clause 11.1.1.3.2 step 4a) b) iii)).
 void McServer::forward_private_call(const std::string &caller, const std::string &by, const CallForwarding &forwarding,
-                                    const std::string &reason, const std::string &by_alias) {
+                                    const std::string &reason, const std::string &by_alias, const std::string &kms) {
   std::string target = forwarding.target;
   if (forwarding.to_functional_alias) {
     auto users = functional_alias_users(forwarding.target);
@@ -64,6 +65,7 @@ void McServer::forward_private_call(const std::string &caller, const std::string
                      {"forwarding-target-orig-id", forwarding.target},
                      {"forwarding-target-is-functional-alias", forwarding.to_functional_alias ? "true" : "false"}};
   if (!by_alias.empty()) forward.service["forwarded-by-functional-alias"] = by_alias;
+  forward.private_call_kms_uri = kms;
   schedule([this, forward, caller] {
     if (const auto *user = by_id(caller)) relay_service_message(*user, forward);
   });
@@ -131,17 +133,24 @@ void McServer::expire_relay_no_answer(const std::shared_ptr<Relay> &relay) {
   const auto peer = relay->peer;
   end_relay(relay); // the CANCEL of the client's INVITE (step 2))
   if (exceeded || !peers_.contains(peer)) return;
-  const auto *called = by_id(relay->user);
-  if (!called) return;
-  const auto &forwarding = *relay->no_answer_forwarding;
+  request_forwarding(peer, relay->user, info, *relay->no_answer_forwarding, "no-answer");
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 6.3.2.6: the SIP MESSAGE by which this terminating participating function asks the controlling
+// function at peer to forward the caller's (info's) private call to the called user, with the <forwarding-reason> of
+// the calling step.
+void McServer::request_forwarding(const std::string &peer, const std::string &called, const McpttInfo &info,
+                                  const CallForwarding &forwarding, const std::string &reason, const std::string &kms) {
   McpttInfo forward;
-  forward.calling_user = called->id;
-  forward.client_id = called->client;
+  forward.calling_user = called;
+  if (const auto *user = by_id(called)) forward.client_id = user->client;
   forward.call_to_functional_alias = forwarding.to_functional_alias;
+  forward.private_call_kms_uri = kms;
   forward.service = {{"request-type", "forward-private-call-request"},
-                     {"forwarding-reason", "no-answer"},
+                     {"forwarding-reason", reason},
                      {"forwarding-target-orig-id", forwarding.target},
-                     {"forwarded-by-mcptt-id", called->id}};
+                     {"forwarded-by-mcptt-id", called}};
   if (!info.called_functional_alias.empty()) forward.service["forwarded-by-functional-alias"] = info.called_functional_alias;
   auto headers = relayed_to(peer);
   headers.push_back({"P-Asserted-Service", svc_.icsi});
@@ -152,10 +161,56 @@ void McServer::expire_relay_no_answer(const std::shared_ptr<Relay> &relay) {
       "mcx-" + random_id());
   try {
     sip_.request("MESSAGE", peers_.at(peer).service_uri, type, body, headers);
-    event("private_call_forward_requested", {{"user_id", called->id}, {"caller", info.calling_user}, {"server", peer}});
+    event("private_call_forward_requested", {{"user_id", called}, {"caller", info.calling_user}, {"server", peer}});
   } catch (const std::exception &error) {
-    event("private_call_forward_request_failed", {{"user_id", called->id}, {"reason", error.what()}});
+    event("private_call_forward_request_failed", {{"user_id", called}, {"reason", error.what()}});
   }
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 11.1.1.3.2 steps 4, 4a and 6 for a private call of a partner system's user: a called user of this
+// system with immediate forwarding, who has migrated, or without a binding and with forwarding on no answer: 480 with
+// warning 175 or 191 (403 with warning 174 when the call was forwarded too often) and the SIP MESSAGE of clause 6.3.2.6
+// to the partner's controlling function. False when the call goes on to the user.
+bool McServer::forwarded_for_partner(const SipMessage &message, const std::string &peer, SipResponse &response) {
+  if (svc_.service != Service::mcptt || !is_partner(peer) ||
+      get_header(message.headers, "Contact").find("isfocus") == std::string_view::npos)
+    return false;
+  const auto info = message_info(message, svc_);
+  const auto &called = info.request_uri;
+  if (info.session_type != "private" || uri_domain(called) != uri_domain(session_service_)) return false;
+  std::optional<CallForwarding> forwarding;
+  try {
+    forwarding = call_forwarding_of(callee_private_policy(called));
+  } catch (const std::exception &) {
+    // No profile: no forwarding.
+  }
+  const auto *user = by_id(called);
+  const bool registered = user && user->expires > std::time(nullptr);
+  const auto *mark = migration_.away(called);
+  std::string reason, kms;
+  auto warning = Warning::call_forwarded;
+  if (forwarding && forwarding->condition == "immediate") {
+    reason = "immediate";
+  } else if (mark) {
+    std::tie(forwarding, kms) = migrated_target(*mark);
+    reason = "migrated";
+    warning = Warning::call_forwarded_migration;
+  } else if (forwarding && forwarding->condition == "no-answer" && !registered) {
+    reason = "no-answer";
+  } else {
+    return false;
+  }
+  const bool exceeded = !mark && forwardings_exceeded(forwarding->condition, info,
+                                                      service_config_.value("max_immediate_forwardings", 1u));
+  response.status_code = exceeded ? 403 : 480;
+  response.headers = {{"Warning", warning_value(warn(exceeded ? Warning::forwardings_exceeded : warning))}};
+  event("call_refused", {{"user_id", called}, {"server", peer}, {"reason", exceeded ? "forwarded too often" : reason}});
+  if (!exceeded)
+    schedule([this, peer, info, forwarding = *forwarding, reason, kms] {
+      request_forwarding(peer, info.request_uri, info, forwarding, reason, kms);
+    });
+  return true;
 }
 
 //------------------------------------------------------------------------------

@@ -433,6 +433,7 @@ void McServer::tick() {
   location_.tick(now);
   docsub_tick(now);
   temporary_tick(now);
+  migration_tick(now);
   seal_tick();
   mbms_tick(now);
   group_dynamic_data_tick(now);
@@ -752,6 +753,11 @@ void McServer::expire_users(std::uint64_t now) {
 void McServer::save_status(std::uint64_t now) {
   status_["ready"] = true;
   status_["authorized_users"] = 0;
+  if (std::any_of(peers_.begin(), peers_.end(), [](const auto &peer) { return !peer.second.domain.empty(); })) {
+    status_["migration"] = {{"away", Json::object()}, {"visitors", migration_.visitors()}};
+    for (const auto &[id, user] : migration_.away())
+      status_["migration"]["away"][id] = {{"partner", user.partner}, {"partner_id", user.partner_id}, {"authorized", user.authorized}};
+  }
   status_["affiliated_users"] = 0;
 
   // The groups each authorised user is affiliated with here, local or served
@@ -1156,6 +1162,8 @@ void McServer::run() {
           adhoc_migrating_[id] = partner.empty() ? id : partner;
           event("adhoc_migrating", {{"user_id", id}, {"partner_id", adhoc_migrating_[id]}});
         }
+      } else if (command.starts_with("migration-clear ")) {
+        migration_clear(command.substr(16));
       } else if (command.starts_with("csk-download ")) {
         send_csk_download(command.substr(13));
       } else if (command.starts_with("regroup-remove ")) {

@@ -1164,4 +1164,53 @@ json oidc_refresh(const HttpClient &http, const json &cfg, const std::string &re
   tokens["nonce"] = nonce;
   return tokens;
 }
+
+namespace {
+//------------------------------------------------------------------------------
+// Helper: a token request (RFC 6749 section 3.2); a refusal throws with the error code of section 5.2.
+json token_request(const HttpClient &http, const std::string &endpoint, const std::map<std::string, std::string> &fields) {
+  const auto response =
+      http.request("POST", endpoint, form(fields), {{"Content-Type", "application/x-www-form-urlencoded"}});
+  if (response.status == 200) return bearer_token_response(response.json());
+  const auto error = json::parse(response.body, nullptr, false);
+  const auto code = error.is_object() && named(error, "error") ? error.at("error").get<std::string>() : std::string{};
+  throw std::runtime_error("the IdMS refused the token request: HTTP " + std::to_string(response.status) +
+                           (code.empty() ? "" : " " + code));
+}
+} // namespace
+
+//------------------------------------------------------------------------------
+// TS 33.180 annexes B.7.2 and B.7.3: the token exchange request of table B.7.2-1.
+std::string oidc_security_token(const HttpClient &http, const json &cfg, const std::string &access_token,
+                                const std::string &resource) {
+  const std::string issuer = cfg.at("issuer");
+  const auto discovery = lazy_discovery(
+      issuer, [&] { return http.request("GET", issuer + "/.well-known/openid-configuration").json(); });
+  return token_request(http, oidc_endpoint(cfg, "token_endpoint", discovery),
+                       {{"grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"},
+                        {"client_id", cfg.at("client_id")},
+                        {"resource", resource},
+                        {"subject_token", access_token},
+                        {"subject_token_type", "urn:ietf:params:oauth:token-type:jwt"}})
+      .at("access_token");
+}
+
+//------------------------------------------------------------------------------
+// TS 33.180 annexes B.7.4 and B.7.5: the token request with the security token as "assertion". The ID token has no
+// nonce, as there was no authorization request.
+json oidc_partner_tokens(const HttpClient &http, const json &cfg, const std::string &security_token) {
+  const std::string issuer = cfg.at("issuer"), client = cfg.at("client_id");
+  const auto discovery = lazy_discovery(
+      issuer, [&] { return http.request("GET", issuer + "/.well-known/openid-configuration").json(); });
+  auto tokens = token_request(http, oidc_endpoint(cfg, "token_endpoint", discovery),
+                              {{"grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"},
+                               {"client_id", client},
+                               {"scope", cfg.value("scope", std::string(oidc_default_scope))},
+                               {"assertion", security_token}});
+  if (!tokens.contains("id_token")) throw std::runtime_error("the partner IdMS gave no ID token");
+  const auto keys = http.request("GET", oidc_endpoint(cfg, "jwks_uri", discovery)).json();
+  tokens["claims"] = verify_id_token(tokens.at("id_token").get<std::string>(), keys, issuer, client, "", true);
+  tokens["nonce"] = "";
+  return tokens;
+}
 } // namespace mcx

@@ -761,6 +761,26 @@ then reads:
   the group documents, the group key and the IdMS's keys, with the partner's certificate
   (`services/cmd/mcx-http-proxy/partners.go`).
 - Labs: `tools/interconnect-lab.py prepare --gateways`, scenario `interconnect_gateway_scenario`.
+- Migration (TS 24.379 clause 7A, TS 23.280 clause 10.6.3; `src/server/migration.cpp`): a user of a partner system who
+  goes over to this one has an account here, with an MCPTT ID of this domain.
+  - The user's own system, in `site.json`: `migrate_to` of the user (the domains), and in the `partner_systems` entry of
+    such a domain what the user profile tells the client about it: `issuer`, `oauth_client_id`, `service_uri`,
+    `endpoints` and `ue_init_config` (`<MigratablePartnerMCPTTSystemInfo>`).
+  - The partner system: `primary_mcptt_id` of the account (the user's MCPTT ID in the own system; the account needs no
+    password), and in the entry of the user's system `issuer` and `idms_key_file` (the public key of its IdMS).
+  - The client exchanges its access token at its own IdMS for a security token for the partner's, and that for the
+    tokens of its account there (TS 33.180 clause 5.1.4.2, annexes B.7 and B.8;
+    `services/internal/common/idms_partners.go`).
+  - The partner's server takes the REGISTER of clause 7A.2.1 (`migration_register`), asks the user's own system, and
+    holds the client's service authorisation until the answer comes, for 10 seconds at most (`migration_admits`);
+    without that REGISTER, or refused, the authorisation is answered 403.
+  - Who has migrated is kept in the file `<service>.interconnection.state_file` (`MigrationRegistry`), and only in
+    memory without one. The user's own server keeps the mark until the user is authorised there again; the control
+    command `migration-clear <MCPTT ID>` ends it for a user who does not come back.
+  - A private call to the ID of a user who has migrated is refused with 480 and warning 191, and the caller is asked to
+    call the ID in the partner system (clause 11.1.1.3.2 step 4a; `migrated_target`). A partner's caller is asked
+    through the partner's server, as with the called user's own call forwarding (`forwarded_for_partner`).
+  - Lab: `tools/interconnect-lab.py prepare --migration`, scenario `interconnect_migration_scenario`.
 - `media.latching` (default `false`): symmetric RTP (RFC 4961) for clients behind a NAT. Each client leg keeps a
   `MediaLatch` (`include/mcx/latching.hpp`, set from every negotiated SDP by `McServer::reset_latch`): a packet from
   elsewhere than the SDP address is a candidate (`latch_check`) that latches its stream once it passed the checks the

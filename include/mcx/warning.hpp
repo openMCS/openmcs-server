@@ -77,6 +77,7 @@ enum class Warning {
   transfer_not_authorised,               // code 170 in TS 24.379 table 4.4.2-2 (MCPTT only)
   forwarding_not_authorised,             // code 173 in TS 24.379 table 4.4.2-2 (MCPTT only)
   call_forwarded,                        // code 175 in TS 24.379 table 4.4.2-2 (MCPTT only)
+  call_forwarded_migration,              // code 191 in TS 24.379 table 4.4.2-2 (MCPTT only)
   adhoc_initiation_not_authorised,       // code 185 in TS 24.379 and TS 24.281 table 4.4.2-2
   adhoc_not_supported,                   // code 186 in TS 24.379 and TS 24.281 table 4.4.2-2
   adhoc_participants_unknown,            // code 187 in TS 24.379 and TS 24.281 table 4.4.2-2
@@ -209,6 +210,7 @@ constexpr WarningEntry mcptt_warning(Warning warning) {
   case Warning::forwarding_not_authorised:
     return {173, "user not authorised to make a private call forwarding request"};
   case Warning::call_forwarded: return {175, "call is forwarded"};
+  case Warning::call_forwarded_migration: return {191, "call forwarding due to migration"};
   case Warning::alias_binding_not_authorised:
     return {176, "user not authorized to request for binding/unbinding of a functional alias with the MCPTT group(s) "
                  "for the MCPTT user"};
@@ -354,6 +356,7 @@ constexpr WarningEntry mcvideo_warning(Warning warning) {
   case Warning::transfer_not_authorised:
   case Warning::forwarding_not_authorised:
   case Warning::call_forwarded:
+  case Warning::call_forwarded_migration:
   case Warning::alias_status_not_authorised:
   // TS 24.281 has no emergency remote floor request trigger (TS 24.379 clause 18).
   case Warning::emergency_group_call_not_ongoing:

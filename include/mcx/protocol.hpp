@@ -601,6 +601,17 @@ struct InitialConfiguration {
 InitialConfiguration parse_initial_configuration(std::string_view xml);
 
 //------------------------------------------------------------------------------
+// TS 24.484 clause 8.3.2.1 item 10) g) xii): a partner MCPTT system that the user may migrate to
+// (<MigratablePartnerMCPTTSystemInfo> of an MCPTT user profile): its domain (<PartnerMCPTTSystemId>, a SIP URI), its UE
+// initial configuration, and the issuer and client ID of its IdMS (<MCIdM-Service-Details>).
+struct MigratablePartner {
+  std::string domain, issuer, client_id;
+  InitialConfiguration configuration;
+};
+
+std::vector<MigratablePartner> parse_migratable_partners(std::string_view xml);
+
+//------------------------------------------------------------------------------
 // TS 24.481 clause 7.2.4.2: <preconfigured-group-use-only> of a group document (<list-service>): calls on
 // the group are not allowed (TS 24.379 clause 10.1.5.2.1 step 1A, warning 167 of TS 24.379 table 4.4.2-2).
 bool group_preconfigured_use_only(std::string_view xml);

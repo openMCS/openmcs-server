@@ -224,6 +224,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         src/server/parts/location_service.cpp
         src/server/parts/peer_protection.cpp
         src/server/parts/partners.cpp
+        src/server/parts/migration.cpp
         src/server/parts/peer_registration.cpp
         src/server/parts/peers.cpp
         src/server/parts/program.cpp
@@ -257,6 +258,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         src/server/media.cpp
         src/server/multicast.cpp
         src/server/mbms.cpp
+        src/server/migration.cpp
         src/server/non_controlling.cpp
         src/server/notices.cpp
         src/server/policy.cpp
@@ -372,7 +374,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         target_include_directories(test_gateway_topology PRIVATE src/gateway)
         target_link_libraries(test_gateway_topology PRIVATE mcx_sip)
         add_test(NAME gateway_topology COMMAND test_gateway_topology)
-        foreach(component service location_service peers partners peer_protection alias_registry served_users settings_subscriptions affiliation_subscriptions runtime_parts service_config_client group_document_subscriber subscription_protection transmission_server)
+        foreach(component service location_service peers partners migration peer_protection alias_registry served_users settings_subscriptions affiliation_subscriptions runtime_parts service_config_client group_document_subscriber subscription_protection transmission_server)
             add_executable(test_${component} tests/test_${component}.cpp)
             target_link_libraries(test_${component} PRIVATE mcx_service_parts)
             add_test(NAME ${component} COMMAND test_${component})

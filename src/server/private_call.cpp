@@ -535,6 +535,12 @@ std::optional<SipResponse> McServer::private_invitee_check(const SipMessage &mes
   };
   // TS 24.379 clause 11.1.1.3.2 step 4: immediate forwarding, before the binding of the called user is looked up.
   if (forwarding && forwarding->condition == "immediate") return forward("immediate");
+  // TS 24.379 clause 11.1.1.3.2 step 4a: a user who has migrated is called in the partner system.
+  if (const auto *mark = migration_.away(target); mark && !first_to_answer && svc_.service == Service::mcptt) {
+    const auto [elsewhere, kms] = migrated_target(*mark);
+    forward_private_call(user.id, target, elsewhere, "migrated", info.called_functional_alias, kms);
+    return reject(480, warn(Warning::call_forwarded_migration));
+  }
   // TS 24.281 clause 10.2.2.3.2 p2 3): a private call to a user whose client has not sent its Answer-Mode Indication
   // (clauses 7.3.3, 7.3.4; no service authorisation, or an authorisation by REGISTER without settings) is refused 480
   // with warning 146, before the binding of step 5 is looked up. MCVideo only: for MCPTT (TS 24.379 clause 11.1.1.3.2

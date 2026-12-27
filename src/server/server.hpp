@@ -46,6 +46,7 @@
 #include "mcx/video.hpp"
 #include "mcx/warning.hpp"
 #include "mcx/xml_security.hpp"
+#include "parts/migration.hpp"
 #include "parts/affiliation_subscriptions.hpp"
 #include "parts/alias_registry.hpp"
 #include "parts/common_services.hpp"
@@ -889,6 +890,29 @@ protected:
   }
 
   void partners_setup(const Json &service, bool disable_tls);
+
+  // Migration (TS 24.379 clause 7A, src/server/migration.cpp). A service authorisation of a partner's user that waits
+  // for the permission of the user's own system, by the MCPTT ID here.
+  struct HeldAuthorization {
+    std::uint64_t deadline = 0;
+    std::function<void()> resume;
+  };
+
+  MigrationRegistry migration_;
+  std::map<std::string, HeldAuthorization> held_authorizations_;
+  void send_migration(const std::string &partner, const McpttInfo &info, std::function<void(int)> done = {});
+  bool migration_register(const std::string &identity, const SipMessage &opened);
+  void migration_decided(const std::string &id, bool permitted, const std::string &reason);
+  bool migration_admits(const Json &claims, const SipMessage &message, SipResponse &response,
+                        std::function<void(SipResponse &)> resume);
+  void migration_authorized(const std::string &id);
+  void send_deauthorization(const std::string &id, const MigratedUser &mark);
+  bool migration_message(const SipMessage &message, const std::string &peer, SipResponse &response);
+  void migration_permission(const std::string &partner, const std::string &id, const std::string &partner_id,
+                            const std::string &index);
+  void migration_ended(const std::string &id, const std::string &primary);
+  void migration_tick(std::uint64_t now);
+  void migration_clear(const std::string &id);
   bool partner_request_refused(const SipMessage &message, const std::string &peer, SipResponse &response) const;
   // This server's media description for the peer: a partner system reaches it at another address (peer_local_media).
   MediaDescription peer_local_media(MediaDescription local, const std::string &peer) const;
@@ -1043,7 +1067,12 @@ protected:
 
   // ---- Relays between participating and controlling functions (split_relay.cpp): TS 24.379 clause 6.3.2 ----
   void forward_private_call(const std::string &caller, const std::string &by, const CallForwarding &forwarding,
-                            const std::string &reason, const std::string &by_alias);
+                            const std::string &reason, const std::string &by_alias, const std::string &kms = {});
+  void request_forwarding(const std::string &peer, const std::string &called, const McpttInfo &info,
+                          const CallForwarding &forwarding, const std::string &reason, const std::string &kms = {});
+  bool forwarded_for_partner(const SipMessage &message, const std::string &peer, SipResponse &response);
+  // Where a private call to a migrated user is forwarded: the MCPTT ID in the partner system, and that system's KMS.
+  [[nodiscard]] std::pair<CallForwarding, std::string> migrated_target(const MigratedUser &mark) const;
 
   void expire_no_answer(const std::shared_ptr<Session> &session);
   void expire_relay_no_answer(const std::shared_ptr<Relay> &relay);
@@ -2674,6 +2703,8 @@ protected:
   bool terminating_request(const SipMessage &message, const std::string &peer, SipResponse &response);
   // TS 24.379 clause 7.3.3: service authorisation (PUBLISH of poc-settings).
   void service_authorization(const SipMessage &message, SipResponse &response);
+  void authorize_service(const SipMessage &request, const std::optional<keying::KeyMessage> &uploaded,
+                         const std::string &uploader, SipResponse &response);
   // TS 24.379 clause 7.3.4: PUBLISH of poc-settings for the service settings only.
   void service_settings_publish(const SipMessage &message, SipResponse &response);
   // TS 24.379 clauses 7.3.3 and 7.3.4 steps 8 to 11: cache the client's service settings of the request.

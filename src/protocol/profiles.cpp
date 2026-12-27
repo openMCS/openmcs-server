@@ -949,10 +949,10 @@ std::string parse_initial_kms(std::string_view xml) {
 
 //------------------------------------------------------------------------------
 // TS 24.484 clause 7.2.2.1: the <on-network> part of the document, which an off-network document does not have.
-InitialConfiguration parse_initial_configuration(std::string_view xml) {
-  static constexpr const char *ns = "urn:3gpp:mcptt:mcpttUEinitConfig:1.0";
-  auto doc = document(xml);
-  auto root = xmlDocGetRootElement(doc.get());
+static constexpr const char *initial_ns = "urn:3gpp:mcptt:mcpttUEinitConfig:1.0";
+
+static InitialConfiguration initial_configuration(xmlNode *root) {
+  static constexpr const char *ns = initial_ns;
   if (!is(root, "mcptt-UE-initial-configuration", ns)) invalid("wrong UE initial configuration root");
   InitialConfiguration out;
   out.domain = attr(root, "domain");
@@ -979,6 +979,43 @@ InitialConfiguration parse_initial_configuration(std::string_view xml) {
       const auto required = scalar(unique_child(details, "IPv6-Required", ns));
       out.ipv6_required[service] = required == "true" || required == "1";
     }
+  return out;
+}
+
+InitialConfiguration parse_initial_configuration(std::string_view xml) {
+  auto doc = document(xml);
+  return initial_configuration(xmlDocGetRootElement(doc.get()));
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clause 8.3.2.1 item 10) g) xii) and the schema of clause 8.3.2.3: the partner systems of an MCPTT user
+// profile, each with the UE initial configuration document of that system.
+std::vector<MigratablePartner> parse_migratable_partners(std::string_view xml) {
+  auto doc = document(xml);
+  const char *ns = nullptr;
+  auto root = profile_root(doc.get(), &ns);
+  if (ns != profile_ns) invalid("not an MCPTT user profile");
+  std::vector<MigratablePartner> out;
+  for (auto on = root->children; on; on = on->next) {
+    const auto extension = is(on, "OnNetwork", ns) ? unique_child(on, "anyExt", ns, false) : nullptr;
+    for (auto entry = extension ? extension->children : nullptr; entry; entry = entry->next) {
+      if (!is(entry, "MigratablePartnerMCPTTSystemInfo", ns)) continue;
+      if (out.size() >= 64) invalid("too many partner systems");
+      MigratablePartner partner;
+      const auto id = scalar(unique_child(entry, "PartnerMCPTTSystemId", ns));
+      partner.domain = id.starts_with("sip:") ? id.substr(4) : id;
+      const auto ue = unique_child(entry, "mcptt-UE-initial-configuration", initial_ns);
+      partner.configuration = initial_configuration(ue);
+      const auto network = unique_child(ue, "on-network", initial_ns, false);
+      const auto details = network ? unique_child(network, "anyExt", initial_ns, false) : nullptr;
+      if (const auto idm = details ? unique_child(details, "MCIdM-Service-Details", initial_ns, false) : nullptr) {
+        partner.issuer = scalar(unique_child(idm, "Server-URI", initial_ns));
+        if (const auto ext = unique_child(idm, "anyExt", initial_ns, false))
+          partner.client_id = scalar(unique_child(ext, "Idm-Client-Id", initial_ns));
+      }
+      out.push_back(std::move(partner));
+    }
+  }
   return out;
 }
 

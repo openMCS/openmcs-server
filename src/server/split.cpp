@@ -120,6 +120,8 @@ void McServer::partners_setup(const Json &service, bool disable_tls) {
   auto partners = configured_partners(service.value("interconnection", Json::object()), uri_domain(session_service_),
                                       disable_tls, svc_.service == Service::mcvideo);
   if (!partners.empty() && role_ != "both") throw std::runtime_error("interconnection needs the role both");
+  // Who has migrated, kept over a restart ("state_file"; without one it is lost with the process).
+  migration_.open(service.value("interconnection", Json::object()).value("state_file", std::string{}));
   for (auto &[domain, partner] : partners)
     if (!peers_.emplace(domain, std::move(partner)).second)
       throw std::runtime_error("the server " + domain + " has the name of a partner system");

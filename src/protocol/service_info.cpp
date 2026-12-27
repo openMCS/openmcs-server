@@ -67,10 +67,17 @@ const std::vector<std::pair<std::string, std::set<std::string>>> &service_elemen
         // modification request (TS 24.379 clause 12.1A.1.5 for MCPTT).
         "ad-hoc-emergency-alert-participant-criteria-modification",
         // TS 24.379 clause 18.1.1.1 2) d) ii) A) and annex F.1.3 aq) x): the emergency remote floor request trigger.
-        "emergency-remote-floor-request-trigger"}},
+        "emergency-remote-floor-request-trigger",
+        // TS 24.379 clauses 7A.3.3 and 7A.6.2: migration.
+        "migration-service-authorization-request", "migration-service-deauthorization-notification"}},
       // TS 24.281 clauses 6.2.0.1 and 12.1A.3 (annex F.1.3): the controlling function's response to it.
-      {"resp-type", {"ad-hoc-emergency-alert-participant-criteria-modification"}},
+      {"resp-type",
+       {"ad-hoc-emergency-alert-participant-criteria-modification", "migration-service-authorization-response"}},
+      // TS 24.379 clause 7A.6.1 step 2 f) iii).
+      {"migration-auth-result", {"true", "false"}},
       {"mc-service-auth-result", {"true", "false"}},
+      // TS 24.379 clauses 7A.2.1 and 7A.3.3: the user profile selected for the migration.
+      {"selected-user-profile-index", {}},
       // Functional alias to group binding (TS 24.379 clause 9A.4.2.1, TS 24.281 clause 20.4.2.1).
       {"binding-ind", {"true", "false"}},
       {"binding-fa-uri", {}},
@@ -233,6 +240,9 @@ std::string service_info_xml(const McpttInfo &info, const ServiceProfile &servic
     // simple types in both schemas.
     else if (name == "req-type" || name == "resp-type")
       ext += wrapped(name, names.str, found->second);
+    // TS 24.379 annex F.1.2: <migration-auth-result> is of contentType, a boolean.
+    else if (name == "migration-auth-result")
+      ext += wrapped(name, names.boolean, found->second);
     else
       ext += "<" + name + ">" + xml_escape(found->second) + "</" + name + ">";
   }
@@ -504,7 +514,10 @@ void parse_service_elements(xmlNode *ext, const InfoNames &names, McpttInfo &out
       // before) send is accepted as well.
       bool nested = false;
       for (auto child = node->children; child; child = child->next) nested = nested || child->type == XML_ELEMENT_NODE;
-      const auto value = (name == "req-type" || name == "resp-type") && nested ? content(node, names) : scalar(node);
+      const bool wrapped_text = name == "req-type" || name == "resp-type";
+      const auto value = nested && wrapped_text                      ? content(node, names)
+                         : nested && name == "migration-auth-result" ? *info_flag(ext, name.c_str(), names) ? "true" : "false"
+                                                                     : scalar(node);
       check_service_value(name, value);
       out.service[name] = value;
     }

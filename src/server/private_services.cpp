@@ -301,7 +301,8 @@ SipResponse McServer::private_service_message(const SipMessage &message, const U
     forwarding.to_functional_alias = info.call_to_functional_alias == true;
     const auto alias =
         info.service.contains("forwarded-by-functional-alias") ? info.service.at("forwarded-by-functional-alias") : "";
-    forward_private_call(target, user.id, forwarding, info.service.at("forwarding-reason"), alias);
+    forward_private_call(target, user.id, forwarding, info.service.at("forwarding-reason"), alias,
+                         info.private_call_kms_uri);
     response.status_code = 200;
     return response;
   }

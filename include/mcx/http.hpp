@@ -195,6 +195,17 @@ nlohmann::json oidc_refresh(const HttpClient &http, const nlohmann::json &cfg, c
                             const std::string &nonce);
 
 //------------------------------------------------------------------------------
+// TS 33.180 annexes B.7.2 and B.7.3 (RFC 8693): the token exchange at the user's own IdMS (cfg as for oidc_refresh): a
+// security token for the partner IdMS whose token endpoint is resource, for the user of access_token.
+std::string oidc_security_token(const HttpClient &http, const nlohmann::json &cfg, const std::string &access_token,
+                                const std::string &resource);
+
+//------------------------------------------------------------------------------
+// TS 33.180 annexes B.7.4 and B.7.5 (RFC 7523 section 2.1): the tokens of the partner IdMS (its issuer, client_id and
+// scope in cfg) for the holder of a security token; the result is that of oidc_refresh.
+nlohmann::json oidc_partner_tokens(const HttpClient &http, const nlohmann::json &cfg, const std::string &security_token);
+
+//------------------------------------------------------------------------------
 // TS 33.180 annex B.5: the refresh token grant refused by IdMS (RFC 6749 section 5.2 "invalid_grant").
 struct oidc_refresh_refused : std::runtime_error {
   using std::runtime_error::runtime_error;

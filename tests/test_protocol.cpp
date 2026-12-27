@@ -1274,6 +1274,26 @@ int main() {
     check(off.default_user == "sip:a@x" && off.default_profile == 2u && off.timers.empty(), "no on-network part");
     rejects([&] { (void)parse_initial_configuration(initial(rest)); });
     rejects([&] { (void)parse_initial_configuration("<mcptt-UE-configuration/>"); });
+    // TS 24.484 clause 8.3.2.1 item 10) g) xii): the partner systems of a user profile.
+    const auto profile = [](const std::string &extension) {
+      return "<mcptt-user-profile xmlns=\"urn:3gpp:mcptt:user-profile:1.0\" XUI-URI=\"sip:a@y\" user-profile-index=\"1\">"
+             "<OnNetwork index=\"0\"><anyExt>" + extension + "</anyExt></OnNetwork></mcptt-user-profile>";
+    };
+    auto details = rest;
+    details.insert(details.rfind("</anyExt>"),
+                   "<MCIdM-Service-Details><IPv6-Required>false</IPv6-Required><Server-URI>https://idms</Server-URI>"
+                   "<anyExt><Idm-Client-Id>ue</Idm-Client-Id></anyExt></MCIdM-Service-Details>");
+    const std::string entry = "<MigratablePartnerMCPTTSystemInfo><PartnerMCPTTSystemId>sip:x</PartnerMCPTTSystemId>" +
+                              initial(timers + details) + "</MigratablePartnerMCPTTSystemInfo>";
+    const auto partners = parse_migratable_partners(profile(entry));
+    check(partners.size() == 1 && partners[0].domain == "x" && partners[0].issuer == "https://idms" &&
+              partners[0].client_id == "ue" && partners[0].configuration.servers.at("mcptt") == "sip:mcptt@x",
+          "partner systems of the user profile");
+    check(parse_migratable_partners(profile("")).empty(), "no partner system in the user profile");
+    rejects([&] {
+      (void)parse_migratable_partners(profile("<MigratablePartnerMCPTTSystemInfo><PartnerMCPTTSystemId>sip:x"
+                                              "</PartnerMCPTTSystemId></MigratablePartnerMCPTTSystemInfo>"));
+    });
   }
   // TS 24.379 clauses 6.6.2.3 and 6.6.3.3, TS 24.484 clauses 8.4.2.1, 9.4.2.1 and 10.4.2.1: the signalling protection
   // of a service configuration document; an absent element (or parent) means enabled, only "false" disables.

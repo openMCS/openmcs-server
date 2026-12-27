@@ -252,7 +252,7 @@ void McServer::refuse_unprotectable(const SipMessage &message, SipResponse &resp
 // the answer; false when the request goes on to the procedures for local requests.
 bool McServer::peer_request(const SipMessage &message, const std::string &peer, const std::string &event_name,
                             SipResponse &response) {
-  if (migration_message(message, peer, response)) return true;
+  if (migration_message(message, peer, response) || criteria_message(message, peer, response)) return true;
   // TS 24.379 clauses 13.2.3.3 and 13.2.4.2: location signalling from another MCPTT server.
   if (message.method == "MESSAGE")
     if (auto handled = location_.from_peer(message, peer)) {
@@ -277,6 +277,11 @@ bool McServer::peer_request(const SipMessage &message, const std::string &peer, 
   // status passed on by another server (clause 20.2.2.2.9), told by its <req-type>.
   if (peer_alias_status_subscribe(message, peer, event_name, response)) return true;
 
+  // A request in the dialog of a functional alias subscription has no body: it goes before those that look for one.
+  if (message.method == "SUBSCRIBE" && peer_alias_subscriptions_.contains(message.dialog_id)) {
+    response = owned_alias_subscribe(message, peer);
+    return true;
+  }
   // TS 24.281 clause 8.2.2.3.9 (TS 24.379 clause 9.2.2.3.9): a participating function's subscription to group dynamic
   // data (its per-group dynamic data filter tells it from the functional alias status subscription below), or a
   // request in its dialog.
@@ -287,12 +292,12 @@ bool McServer::peer_request(const SipMessage &message, const std::string &peer, 
   // TS 24.379 clauses 9A.2.2.3.4 and 9A.2.2.2.7: a serving server's subscription to a user's status for an alias,
   // and the owning server's NOTIFY to this serving server.
   if (message.method == "SUBSCRIBE" && event_name == "presence" &&
-      (peer_alias_subscriptions_.contains(message.dialog_id) ||
-       std::any_of(message.parts.begin(), message.parts.end(),
-                   [](const BodyPart &part) { return part.content_type == simple_filter_mime; }))) {
+      std::any_of(message.parts.begin(), message.parts.end(),
+                  [](const BodyPart &part) { return part.content_type == simple_filter_mime; })) {
     response = owned_alias_subscribe(message, peer);
     return true;
   }
+  if (partner_alias_notify(message, response)) return true;
   if (message.method == "NOTIFY" && alias_upstream_.contains(message.dialog_id)) {
     response = owner_alias_notify(message);
     return true;
@@ -447,7 +452,7 @@ bool McServer::terminating_request(const SipMessage &message, const std::string 
       } catch (const std::exception &) {
       }
       if (!named.empty() && !by_id(named) && !group_exists(named) && !regroups_.contains(named) &&
-          !is_functional_alias(named)) {
+          !adhoc_alerts_.contains(named) && !is_functional_alias(named)) {
         response.status_code = 404;
         event("request_refused", {{"server", peer}, {"method", message.method}, {"reason", "unknown MCPTT ID"}});
         return true;
@@ -1034,6 +1039,8 @@ void McServer::user_request(const SipMessage &message, User &user, const std::st
   if (message.method == "SUBSCRIBE") return affiliation_subscribe(message, user, event_name, response);
   // TS 24.379 clause 9.2.2.2.3: affiliation status change from a client (or a functional alias activation).
   if (message.method == "PUBLISH" && event_name == "presence") return affiliation_publish(message, user, response);
+  // A request to a functional alias of a partner waits for the users that activated it (alias_partners.cpp).
+  if (hold_for_aliases(message, user, event_name, response)) return;
   // SIP MESSAGE from a served user: regroup, private call services, functional alias binding, ad hoc alerts and
   // group emergency alerts.
   if (message.method == "MESSAGE") return user_message(message, user, response);
@@ -1630,6 +1637,16 @@ bool McServer::message_to_controller(const SipMessage &message, User &user, cons
   const bool call_service =
       info.adhoc_alert || info.service.contains("request-type") || info.service.contains("response-type");
   auto controller = call_service ? call_controller() : group_controller(info.request_uri);
+  // The emergency alert of a partner's ad hoc group is controlled there: the user cancels it here (<adhoc-alert-ind>
+  // "false" with the ad hoc group in <mcptt-request-uri>), when the own profile allows it (clause 6.3.3.1.13.9).
+  if (info.adhoc_alert)
+    if (const auto partner = partner_of(info.request_uri); !partner.empty()) {
+      controller = partner;
+      const auto warning = warn(Warning::function_not_allowed,
+                                "user authorisation: adhoc group emergency alert cancellation not authorized");
+      if (adhoc_right_refused(user, partner, *info.adhoc_alert ? "alert" : "alert_cancel", warning, response))
+        return true;
+    }
 
   // A transfer or forwarding request concerns the user's current call
   // and goes to the function controlling it (TS 24.379 clauses 11.1.8.3 and 11.1.9.3).
@@ -1995,8 +2012,27 @@ bool McServer::invite_to_controller(const SipMessage &message, User &user, const
     // TS 24.379 clause 10.1.1.3.1.1 ("If incoming SIP INVITE request contains an <associated-group-id> element"): the
     // request goes to the non-controlling function of the constituent group (clause 10.1.1.5.5).
     if (const auto function = constituent_function(info); !function.empty()) controller = function;
-  } else
+  } else {
     controller = call_controller();
+    // A call on the ad hoc group of a partner's emergency alert (TS 24.379 clause 17.4.2.2 steps 7A and 7B) is
+    // controlled there; the user's own system checks the profile (clause 17.3.2.1.1 step 9).
+    if (const auto partner = partner_of(info.request_uri);
+        info.session_type == "adhoc" && info.adhoc_emergency_alert_group == true && !partner.empty()) {
+      controller = partner;
+      if (adhoc_right_refused(user, partner, "allow", warn(Warning::adhoc_initiation_not_authorised), response) ||
+          (info.adhoc_emergency == true &&
+           adhoc_right_refused(user, partner, "emergency",
+                               warn(Warning::function_not_allowed,
+                                    "user authorisation: emergency adhoc group call not authorized"),
+                               response)) ||
+          (info.imminent_peril == true &&
+           adhoc_right_refused(user, partner, "imminent",
+                               warn(Warning::function_not_allowed,
+                                    "user authorisation: imminent peril adhoc group call not authorized"),
+                               response)))
+        return true;
+    }
+  }
   if (!controller.empty()) {
     if (info.session_type == "private")
       if (const auto warning = check_service_mapping(user.id, message, info); !warning.empty()) {
@@ -2011,7 +2047,8 @@ bool McServer::invite_to_controller(const SipMessage &message, User &user, const
       }
       target = peers_.at(controller).service_uri;
     }
-    if (partner_priority_refused(user, controller, info.request_uri, info, response)) return true;
+    if (info.session_type != "adhoc" && partner_priority_refused(user, controller, info.request_uri, info, response))
+      return true;
     response = relay_outgoing(message, user, controller, target);
     return true;
   }

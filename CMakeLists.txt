@@ -241,6 +241,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
     # whose member functions are defined one topic per file.
     add_library(mcx_server_core STATIC
         src/server/adhoc.cpp
+        src/server/adhoc_partners.cpp
+        src/server/alias_partners.cpp
         src/server/affiliation.cpp
         src/server/affiliation_requests.cpp
         src/server/ambient.cpp

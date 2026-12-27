@@ -39,6 +39,12 @@ def in_service(lab, user, system):
 
 
 # ------------------------------------------------------------------------------
+def has_alias(lab, system, alias):
+    """Whether alice's ID in system a has activated the system's functional alias."""
+    return ALICE in (lab.role_status(system, 'mcptt-server').get('functional_aliases') or {}).get(alias, [])
+
+
+# ------------------------------------------------------------------------------
 def group_call(lab, label, system):
     """A call of the system's group in which alice and another member speak."""
     group, members = GROUPS[system]
@@ -138,11 +144,11 @@ def adhoc_call(lab, caller, other):
     """An ad hoc group call with alice's ID in system a, of a user of either system: alice is invited in system b (TS
     24.379 clause 17.3.2.1.2 step 3a, a 302 with warning 191; clause 17.4.2.1.1)."""
     label = f'ad hoc, {caller}:'
-    if lab.lab.get('protected'):
-        lab.adhoc_refused(label, caller, ('alice', other))
-        return
     lab.command(caller, f'adhoc {ALICE} {lab.ids[other]}')
     lab.wait(f'{label} alice and {other} in the call', lambda: active(lab, (caller, 'alice', other)))
+    lab.wait(f'{label} {caller} told of the ID in system b',
+             lambda: any(entry.get('primary_id') == ALICE and entry.get('partner_id') == HEIDI
+                         for entry in lab.status(caller).get('adhoc_redirections') or []))  # fmt: skip
     lab.speech(label, caller, ['alice', other])
     lab.speech(label, 'alice', [caller, other], 'bravo.wav')
     lab.command(caller, 'hangup')
@@ -235,9 +241,14 @@ def body(lab):
     lab.wait('carol may not migrate', lambda: 'does not allow' in (lab.status('carol').get('last_error') or ''))
     lab.check('carol stays', in_service(lab, 'carol', ''))
 
+    # Functional aliases of both systems, which alice gives up by migrating.
+    aliases = {system: f'sip:patrol.alias@{system}.test' for system in ('a', 'b')}
+    lab.command('alice', f'fa activate {aliases["a"]} {aliases["b"]}')
+    lab.wait('migrated: alice has an alias of each system', lambda: all(has_alias(lab, *entry) for entry in aliases.items()))
     lab.command('carol', 'call')
     lab.wait('migrated: alice in a call of system a', lambda: active(lab, ('alice', 'carol')))
     migrate(lab, 'migrated:')
+    lab.wait('migrated: alice has neither alias', lambda: not any(has_alias(lab, *entry) for entry in aliases.items()))
     lab.wait('migrated: the BYE of alice says why', lambda: left_to_migrate(lab) == 1)
     lab.command('carol', 'hangup')
     lab.wait('migrated: the call released', lab.idle, 30)

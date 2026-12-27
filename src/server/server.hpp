@@ -692,6 +692,7 @@ protected:
   // This server's subscriptions to the owning server (TS 24.379 clause 9A.2.2.2.7): dialog -> user and alias.
   struct AliasUpstream {
     std::string user, alias;
+    std::uint64_t refreshed = 0;
   };
 
   std::map<std::string, AliasUpstream> alias_upstream_;
@@ -700,6 +701,8 @@ protected:
   struct PeerAliasSubscription {
     std::string alias, user;
     bool ended = false;
+    std::string peer;
+    std::uint64_t refreshed = 0; // of a partner's server, which refreshes it (supervise_partner_aliases)
   };
 
   std::map<std::string, PeerAliasSubscription> peer_alias_subscriptions_;
@@ -950,7 +953,7 @@ protected:
   // by the calling user's server; a participating-only server uses its controller.
   std::string call_controller() const { return role_ == "participating" ? controller_ : std::string{}; }
 
-  std::string alias_controller() const;
+  std::string alias_controller(const std::string &alias = {}) const;
 
   static std::string header_uri(std::string_view value);
 
@@ -1349,13 +1352,54 @@ protected:
   // TS 24.379 clause 9A.3.1.2 (TS 24.281 clause 20.3.1.2): an "expires" attribute (xs:dateTime) `seconds` from now.
   static std::string alias_expiry(std::uint64_t seconds);
 
+  // An alias of another system: as its owner told of this server's user; a partner vouches for its own users with its
+  // own aliases, as for their IDs.
   bool functional_alias_active(const std::string &alias, const std::string &id) const {
-    return functional_aliases_.active(alias, id);
+    if (functional_aliases_.active(alias, id)) return true;
+    const auto partner = partner_of(alias);
+    if (partner.empty()) return false;
+    if (partner_of(id) == partner) return true;
+    const auto user = served_aliases_.find(id);
+    if (user == served_aliases_.end()) return false;
+    const auto entry = user->second.find(alias);
+    return entry != user->second.end() && entry->second.status == "activated";
   }
 
+  // Of a partner's alias: those it named last (resolve_partner_aliases).
   std::vector<std::string> functional_alias_users(const std::string &alias) const {
+    if (const auto held = alias_holders_.find(alias); held != alias_holders_.end()) return held->second.users;
     return functional_aliases_.users(alias);
   }
+
+  // ---- Functional aliases of a partner system (alias_partners.cpp): TS 24.379 clauses 9A.2.2.2.6 to 9A.2.2.2.8 ----
+  // This server's subscription to the users that have activated a partner's alias (clause 9A.2.2.2.8).
+  struct AliasHolders {
+    std::string dialog;
+    std::vector<std::string> users;
+    bool known = false; // the partner has told them
+    std::uint64_t used = 0, refreshed = 0;
+  };
+  std::map<std::string, AliasHolders> alias_holders_;
+  // What waits for them: the aliases, until when, and what then goes on.
+  struct AliasWait {
+    std::set<std::string> aliases;
+    std::uint64_t deadline = 0;
+    std::string dialog; // of an INVITE, which may end first
+    std::function<void()> resume;
+  };
+  std::vector<AliasWait> alias_waits_;
+  bool alias_elsewhere(const std::string &alias) const;
+  std::vector<std::pair<std::string, bool>> pass_on_aliases(const std::string &id,
+                                                            const FunctionalAliasRequest &request, bool deactivate);
+  std::uint64_t alias_refresh_ms() const;
+  bool resolve_partner_aliases(const std::set<std::string> &aliases, const std::string &dialog,
+                               std::function<void()> resume);
+  bool hold_for_aliases(const SipMessage &message, const User &user, const std::string &event_name,
+                        SipResponse &response);
+  bool partner_alias_notify(const SipMessage &message, SipResponse &response);
+  void resume_alias_waits();
+  void supervise_partner_aliases(std::uint64_t now);
+  void refresh_alias_owner(const std::string &dialog);
 
   SipResponse functional_alias_publish(const SipMessage &message, const User &user, const McpttInfo &info,
                                        const std::string &body);
@@ -1973,7 +2017,51 @@ protected:
 
   void invite_adhoc_member(const std::shared_ptr<Session> &session, const std::string &id);
 
-  std::vector<std::string> resolve_participant_criteria(const std::string &text, const std::string &initiator);
+  std::vector<std::string> resolve_participant_criteria(const std::string &text, const std::string &initiator,
+                                                        const std::string &group = {});
+
+  // ---- Ad hoc groups by criteria over two systems (adhoc_partners.cpp): TS 24.379 clauses 17.4.6 and 17.3.6 ----
+  // What a partner was asked for an ad hoc group of this system: the criteria, the users it named, and until when its
+  // answer is waited for (0: no more).
+  struct AskedPartner {
+    std::string criteria;
+    std::set<std::string> users;
+    std::uint64_t deadline = 0;
+  };
+  struct AskedPartners {
+    std::map<std::string, AskedPartner> partners;
+    // Runs once no partner is waited for.
+    std::function<void()> found;
+    bool waiting() const {
+      return std::any_of(partners.begin(), partners.end(), [](const auto &entry) { return entry.second.deadline != 0; });
+    }
+  };
+  std::map<std::string, AskedPartners> asked_partners_;
+  // What this server determines for a partner's ad hoc group (clause 17.3.6.1 step 6), by the group's identity.
+  struct CriteriaWatch {
+    std::string peer, criteria;
+    std::set<std::string> users;
+    std::uint64_t checked = 0;
+  };
+  std::map<std::string, CriteriaWatch> criteria_watches_;
+  std::string partner_criteria(const std::string &peer, const std::string &criteria) const;
+  void send_criteria_message(const std::string &peer, const McpttInfo &info, const std::vector<std::string> &users,
+                             SipResponseHandler handler);
+  bool ask_partners(const std::string &group, const std::string &criteria, std::function<void()> found);
+  void stop_asking(const std::string &group, const std::string &peer);
+  std::set<std::string> partner_users(const std::string &group) const;
+  void partner_users_changed(const std::string &group);
+  std::set<std::string> watched_users(const std::string &peer, const std::string &criteria);
+  bool criteria_allowed(const std::string &peer, const std::string &criteria);
+  bool criteria_message(const SipMessage &message, const std::string &peer, SipResponse &response);
+  void criteria_requested(const std::string &peer, const std::string &group, const std::string &criteria,
+                          SipResponse &response);
+  void send_watched(const std::string &peer, const std::string &group, const McpttInfo &info,
+                    const std::vector<std::string> &users);
+  void supervise_criteria(std::uint64_t now);
+  void adhoc_partners_answered(const std::shared_ptr<Session> &session);
+  bool adhoc_right_refused(const User &user, const std::string &peer, const char *right, const std::string &warning,
+                           SipResponse &response);
 
   void add_adhoc_participant(const std::shared_ptr<Session> &session, const std::string &id);
 
@@ -1997,6 +2085,7 @@ protected:
   // migration (the MESSAGE for notification of ad hoc group call redirection).
   void adhoc_invitee_moved(const std::shared_ptr<Session> &session, const std::string &id,
                            const std::string &partner_id);
+  void adhoc_caller_redirected(const Session &session, const std::string &id, const std::string &partner_id);
   void adhoc_redirection_notify(const Session &session, const std::string &leaving, const std::string &partner);
   // The operator's "adhoc-migrating <ID> [<partner ID>]": users whose next leave is due to migration, with their ID in
   // the partner system.
@@ -2008,6 +2097,7 @@ protected:
                                 const std::string &criteria, bool modification = false);
 
   SipResponse adhoc_alert_message(const SipMessage &message, const User &user, const McpttInfo &info);
+  SipResponse adhoc_alert_started(const std::string &group);
 
   SipResponse adhoc_alert_modify(const SipMessage &message, const User &user, const McpttInfo &info);
 

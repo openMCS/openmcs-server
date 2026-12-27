@@ -42,6 +42,10 @@ void McServer::forward_private_call(const std::string &caller, const std::string
                                     const std::string &reason, const std::string &by_alias, const std::string &kms) {
   std::string target = forwarding.target;
   if (forwarding.to_functional_alias) {
+    if (resolve_partner_aliases({forwarding.target}, {}, [this, caller, by, forwarding, reason, by_alias, kms] {
+          forward_private_call(caller, by, forwarding, reason, by_alias, kms);
+        }))
+      return;
     auto users = functional_alias_users(forwarding.target);
     std::erase(users, caller);
     std::erase(users, by);
@@ -430,7 +434,8 @@ SipResponse McServer::relay_outgoing(const SipMessage &message, User &user, cons
     const auto entry = served->second.find(alias);
     return entry != served->second.end() && entry->second.status == "activated";
   };
-  if (pre_session_relaying_ && !outgoing.functional_alias.empty() && !alias_active(outgoing.functional_alias))
+  // A partner takes the alias as this server names it (functional_alias_active), so an unused one is cut there too.
+  if ((pre_session_relaying_ || is_partner(peer)) && !outgoing.functional_alias.empty() && !alias_active(outgoing.functional_alias))
     for (auto &part : parts)
       if (part.content_type == svc_.info_mime) {
         static const std::regex element(
@@ -1041,6 +1046,17 @@ SipResponse McServer::relay_reinvite(const SipMessage &message, const std::share
         std::any_of(bodies.begin(), bodies.end(),
                     [this](const BodyPart &part) { return part.content_type == svc_.info_mime; }) &&
         partner_priority_refused(*user, relay->peer, relay->group, message_info(message, svc_), response))
+      return response;
+    // TS 24.379 clause 17.4.5.1.1 step 3: a change of the participants of an ad hoc group call controlled by a partner,
+    // which does not know the user's profile: a list of users, or criteria.
+    if (user && relay->group.starts_with("adhoc:") &&
+        std::any_of(bodies.begin(), bodies.end(),
+                    [this](const BodyPart &part) {
+                      return part.content_type == resource_lists_mime ||
+                             (part.content_type == svc_.info_mime &&
+                              part.body.find("call-participants-criterias") != std::string::npos);
+                    }) &&
+        adhoc_right_refused(*user, relay->peer, "modify", warn(Warning::adhoc_modify_not_authorised), response))
       return response;
   }
   const auto &offer = *message.remote_media;

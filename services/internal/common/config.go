@@ -991,7 +991,7 @@ func (cfg Config) Validate() error {
 			return ids[id] || (cfg.AdminAccounts != nil && strings.HasPrefix(id, "sip:"))
 		}
 		for _, id := range fa.Users {
-			if !known(mcpttIDs, id) {
+			if !known(mcpttIDs, id) && cfg.partnerOf(id) == nil { // a partner system's user may activate it too
 				return fmt.Errorf("functional alias %q has unknown user %q", fa.ID, id)
 			}
 		}

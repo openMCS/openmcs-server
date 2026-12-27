@@ -55,15 +55,26 @@ PeerMap configured_partners(const Json &interconnection, const std::string &own_
     partner.domain = domain;
     partner.advertise = entry.value("advertise", std::string{});
     partner.kms_uri = entry.value("kms_uri", std::string{});
+    partner.adhoc_criteria = entry.value("adhoc_criteria", false);
     // The partner has checked its user's profile (TS 24.379 clauses 6.3.2.1.8.1 and 6.3.2.1.8.2): in a group call the
     // group document decides, unless user_policy says less. Likewise the requests about another user, which name the
     // right in the requester's own profile: remotely initiated group calls, private call transfer and forwarding
     // (clauses 10.1.5.3.1, 11.1.8.3.1 and 11.1.9.3.1) and another user's affiliations (clause 9.2.2.2). Whether a user
-    // may take part in an ad hoc group call is checked there (clause 17.3.2.1.2 step 6).
+    // may take part in an ad hoc group call is checked there (clause 17.3.2.1.2 step 6), and so are the rights in the
+    // call or the emergency alert of this system it has been brought into (adhoc_right_refused).
     partner.user_policy = {{"request_affiliated_groups", true},
                            {"recommend_affiliation", true},
                            {"affiliate_others", true},
-                           {"adhoc_call", {{"participation", true}}},
+                           {"functional_alias_takeover", true},
+                           {"functional_alias_query", true},
+                           {"adhoc_call",
+                            {{"participation", true},
+                             {"allow", true},
+                             {"emergency", true},
+                             {"imminent", true},
+                             {"modify", true},
+                             {"alert_cancel", true},
+                             {"alert_participants", true}}},
                            {"private_call", {{"transfer", true}, {"transfer_any", true}, {"forward_manual", true}}},
                            {"group_call",
                             {{"remote_init", true},

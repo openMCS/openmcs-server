@@ -229,9 +229,6 @@ def forwarding(lab):
 def adhoc_call(lab):
     """TS 24.379 clauses 17.4.2.1.1 and 17.3.2.1.2: an ad hoc group call of listed users of both systems."""
     for caller, others in (('alice', ('carol', 'bob')), ('bob', ('dave', 'alice'))):
-        if lab.lab.get('protected'):
-            lab.adhoc_refused(f'ICS-16 ad hoc call of {caller}', caller, others)
-            continue
         users = (caller, *others)
         lab.command(caller, 'adhoc ' + ' '.join(lab.ids[user] for user in others))
         lab.wait(f'ICS-16 ad hoc call of {caller} with {" and ".join(others)}',

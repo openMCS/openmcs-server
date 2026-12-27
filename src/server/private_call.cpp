@@ -757,8 +757,10 @@ void McServer::schedule_private_invitations(const std::shared_ptr<Session> &sess
   } else if (const auto relay = releasing_relay(session->invitees)) {
     session->invitation_deferred = true;
     relay->after_release.push_back(std::move(invite));
-  } else
+  } else {
+    session->invitation_deferred = true; // the request may itself be a scheduled one (hold_for_aliases)
     schedule(std::move(invite));
+  }
 }
 
 //------------------------------------------------------------------------------

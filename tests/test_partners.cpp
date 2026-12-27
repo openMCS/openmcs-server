@@ -60,6 +60,16 @@ void Clause_10_14_Partners() {
   // Requests about another user: the right was checked in the user's own system.
   assert(policy.at("group_call").at("remote_init") == true && policy.at("private_call").at("transfer") == true);
   assert(policy.at("affiliate_others") == true && policy.at("request_affiliated_groups") == true);
+  // A user of the partner's in an ad hoc group call or with a functional alias of this system: likewise.
+  assert(policy.at("adhoc_call").at("modify") == true && policy.at("functional_alias_takeover") == true);
+  // The criteria of an ad hoc group call that name no group of the partner's stay here unless configured.
+  assert(!partners.at("b.test").adhoc_criteria);
+  assert(configured_partners({{"partners",
+                               {{"b.test",
+                                 {{"host", "127.0.0.1"}, {"service_uri", "sip:mcptt@b.test"}, {"adhoc_criteria", true}}}}}},
+                             "a.test", false)
+             .at("b.test")
+             .adhoc_criteria);
   assert(configured_partners(Json::object(), "a.test", false).empty());
   assert(refused({{"partners", {{"a.test", {{"host", "x"}, {"service_uri", "sip:x@a.test"}}}}}}));
   assert(refused({{"partners", Json::array({1})}}));

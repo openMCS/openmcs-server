@@ -720,8 +720,9 @@ then reads:
   checked by their own system, `McServer::partner_priority_refused` for group calls, where by default the group
   document alone decides here). By default it also allows the partner's users what their own system has checked:
   transfer and forwarding, remotely initiated group calls, and seeing, recommending and changing the affiliations of
-  users here (`request_affiliated_groups`, `recommend_affiliation`, `affiliate_others`); set these to `false` to refuse
-  them. A partner is a peer that controls its own system's calls. Its requests must assert its
+  users here (`request_affiliated_groups`, `recommend_affiliation`, `affiliate_others`), the rights in an ad hoc group
+  call or emergency alert of this system (`adhoc_call`), and taking over and following functional aliases
+  (`functional_alias_takeover`, `functional_alias_query`); set these to `false` to refuse them. A partner is a peer that controls its own system's calls. Its requests must assert its
   PSI and name a calling user of its domain, or be of a group homed there (`partner_request_refusal`, otherwise 403).
   A private call is controlled by the caller's system; the called user's system applies that user's profile
   (`McServer::relay_incoming`). The target of any other request is found by its domain in the same way
@@ -732,6 +733,20 @@ then reads:
   private call lists and groups may then hold: `domain`, and for shared groups `gms` (the partner GMS's address),
   `gms_service_uri`, `secret` (HTTP Basic between the two GMSs, the user name being the sender's domain), `ca_file` and,
   for protected groups, `kms`; the site's own `gms_service_uri` names it to the partners.
+  - Ad hoc group calls and emergency alerts by criteria (`src/server/adhoc_partners.cpp`, TS 24.379 clauses 17.3.6 and
+    17.4.6): a partner is asked for its users only where the criteria name one of its groups or, with `adhoc_criteria`
+    `true` in its entry (default `false`), for all criteria. The same setting decides here what a partner is told:
+    without it, only who of this system's users is affiliated to or a member of a group shared with that partner. The
+    set-up waits at most three seconds for the answers; the partner then reports changes until the end of the call. A
+    protected call needs a preconfigured group (`adhoc_call.security_groups`) that all its users have, those of the
+    partner too.
+  - A functional alias belongs to the system of its domain (`McServer::alias_controller`,
+    `src/server/alias_partners.cpp`, TS 24.379 clauses 9A.2.2.2.6 to 9A.2.2.2.8). Its owner lists the partner's users
+    in the alias's `users`; the partner lists the same alias in its own `functional_aliases`, with those of its users
+    who may activate it and the owner's `allow_takeover`. Each system thus checks its own users, and the owner has the
+    last word. A partner is told who has an alias if its users may activate it. `alias_refresh_s` beside `partners`
+    (default 60, the same in both systems) is the time between two refreshes of a subscription: an owner that has
+    restarted gets the activations again, and an owner ends those whose system has missed three refreshes.
   - A group belongs to the system of its domain, whose server controls its calls (`McServer::group_controller`). The
     partner's GMS takes the group document over HTTPS with its own users as the only members
     (`services/internal/common/partner_groups.go`, TS 23.280 clause 10.2.7.3), stores it and confirms it with its

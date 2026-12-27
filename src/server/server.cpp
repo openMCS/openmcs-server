@@ -77,7 +77,12 @@ void McServer::state(std::string_view dialog, SipCallState state, int code) {
     return;
   }
   auto it = legs_.find(std::string(dialog));
-  if (it == legs_.end()) return;
+  if (it == legs_.end()) {
+    // The caller of an INVITE that waits for a partner's functional alias (hold_for_aliases) has given up.
+    if (state == SipCallState::disconnected)
+      std::erase_if(alias_waits_, [&](const auto &wait) { return wait.dialog == dialog; });
+    return;
+  }
   auto leg = it->second;
   auto session = leg->session;
   if (state == SipCallState::early && code / 100 == 2)
@@ -447,6 +452,8 @@ void McServer::tick() {
   expire_emergency_states(now);
   for (const auto &[dialog, leg] : legs_) send_priority_notification(leg);
   supervise_adhoc_alerts(now);
+  supervise_criteria(now);
+  supervise_partner_aliases(now);
   resume_preempted_fanouts(now);
   for (const auto &[group, session] : sessions_)
     if (session->private_call && session->no_answer_deadline && now >= session->no_answer_deadline)

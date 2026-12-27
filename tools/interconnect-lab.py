@@ -179,20 +179,78 @@ def service_rights(directory):
 
 
 # ------------------------------------------------------------------------------
+def adhoc_rights(directory):
+    """The first two users of each system have every right of ad hoc group calls and emergency alerts (TS 24.484 clause
+    8.3.2.7). With protected media the calls are keyed by the preconfigured group adhoc-security@<domain> of the system
+    controlling them, of all users of both (TS 24.379 clause 17.4.2.2 step 11, TS 33.180 clause 5.7)."""
+    ids = {key: [load(directory / key / f'generated/{role}.json')['mcptt']['user_id'] for role in ROLES] for key in SYSTEMS}
+    groups = {key: f'sip:adhoc-security@{system["domain"]}' for key, system in SYSTEMS.items()}
+    for key in SYSTEMS:
+        path = directory / key / 'generated/site.json'
+        site = load(path)
+        for user in site['users']:
+            if user['mcptt_id'] in ids[key][:2]:
+                user['adhoc_call'].update(emergency=True, modify=True, alert=True, alert_cancel=True,
+                                          alert_participants=True)  # fmt: skip
+        if site['groups'][0]['protect_media']:
+            site['groups'].append(dict(id=groups[key], members=ids['a'] + ids['b'], preconfigured_use_only=True,
+                                       protect_media=True, protect_floor=True))  # fmt: skip
+            for user in site['users']:
+                user['groups'] += list(groups.values())
+            server_path = directory / key / 'generated/mcptt-server.json'
+            server = load(server_path)
+            server['mcptt']['adhoc_call']['security_groups'] = [groups[key]]
+            save(server_path, server)
+            for role in ROLES:
+                client_path = directory / key / f'generated/{role}.json'
+                client = load(client_path)
+                client['mcptt']['adhoc_security_groups'] = list(groups.values())
+                save(client_path, client)
+        save(path, site)
+
+
+# ------------------------------------------------------------------------------
+def alias_rights(directory):
+    """Functional aliases (TS 24.379 clause 9A) of each system for the first two users of both: "duty" (one activation,
+    take-over allowed), "patrol" (two), and "closed", which the owning system gives its own users only although the other
+    one lists it for its users too. A system lists a partner's alias with those of its own users who may activate it.
+    The second user of each system may take an alias over and follow the users of one."""
+    ids = {key: [load(directory / key / f'generated/{role}.json')['mcptt']['user_id'] for role in ROLES[:2]] for key in SYSTEMS}
+    for key in SYSTEMS:
+        path = directory / key / 'generated/site.json'
+        site = load(path)
+        site['functional_aliases'] = []
+        for owner, system in SYSTEMS.items():
+            users = ids['a'] + ids['b'] if owner == key else ids[key]
+            alias = lambda name: f'sip:{name}.alias@{system["domain"]}'
+            site['functional_aliases'] += [
+                dict(id=alias('duty'), users=users, max_simultaneous_activations=1, allow_takeover=True),
+                dict(id=alias('patrol'), users=users, max_simultaneous_activations=2),
+                dict(id=alias('closed'), users=ids[key], max_simultaneous_activations=1),
+            ]
+        for user in site['users']:
+            if user['mcptt_id'] == ids[key][1]:
+                user.update(functional_alias_takeover=True, functional_alias_query=True)
+        save(path, site)
+
+
+# ------------------------------------------------------------------------------
 def answering_kms(directory):
     """The second user of each system finds the KMS of the other system's second user in the user profile
-    (<PrivateCallKMSURI>, TS 24.379 clause 6.2.8.3.9). The user who answers a first-to-answer call makes its key, and no
-    KMS Redirect Response corrects that one, as it does for a caller."""
-    second = {key: load(directory / key / f'generated/{ROLES[1]}.json')['mcptt']['user_id'] for key in SYSTEMS}
-    for key, other in (('a', 'b'), ('b', 'a')):
+    (<PrivateCallKMSURI>, TS 24.379 clause 6.2.8.3.9), and system b's first user that of system a's first. The user who
+    answers a first-to-answer call makes its key, and no KMS Redirect Response corrects that one, as it does for a
+    caller: system a's first user is left to it."""
+    ids = {key: [load(directory / key / f'generated/{role}.json')['mcptt']['user_id'] for role in ROLES[:2]] for key in SYSTEMS}
+    callers = {ids['a'][1]: ids['b'][1], ids['b'][1]: ids['a'][1], ids['b'][0]: ids['a'][0]}
+    for key in SYSTEMS:
         path = directory / key / 'generated/site.json'
         site = load(path)
         kms = site['partner_systems'][0].get('kms')
         for user in site['users']:
-            if kms and user['mcptt_id'] == second[key]:
+            if kms and (caller := callers.get(user['mcptt_id'])):
                 private = user['private_call']
-                private['targets'] = sorted({*private.get('targets', []), second[other]})
-                private['target_kms'] = {second[other]: kms}
+                private['targets'] = sorted({*private.get('targets', []), caller})
+                private['target_kms'] = {caller: kms}
         save(path, site)
 
 
@@ -282,7 +340,7 @@ def gateways_of(directory, key, network, spk):
     peer = dict(host='mcptt-gateway', service_uri=partner_uri)
     if spk:
         peer.update(spk=inside, kms_uri=f'https://kms.{partner}:8443')
-    server['mcptt']['interconnection'] = dict(partners={partner: peer})
+    server['mcptt']['interconnection'] = dict(alias_refresh_s=5, partners={partner: peer})
     save(lab / 'generated/mcptt-server.json', server)
 
     # HTTP between the systems: the GMS through its own proxy and the partner's.
@@ -328,7 +386,7 @@ def interconnect(directory, key, network, spk):
     entry = dict(host=f'mcptt-server.{partner}', service_uri=f'sip:mcptt@{partner}')
     if spk:
         entry.update(spk=spk, kms_uri=f'https://kms.{partner}:8443')
-    config['mcptt']['interconnection'] = dict(partners={partner: entry})
+    config['mcptt']['interconnection'] = dict(alias_refresh_s=5, partners={partner: entry})
     save(config_path, config)
 
 
@@ -447,8 +505,9 @@ def prepare(directory, project, options, gateways=False, migrating=False):
     shared_group(directory)
     partner_targets(directory)
     service_rights(directory)
-    if migrating:
-        answering_kms(directory)
+    adhoc_rights(directory)
+    alias_rights(directory)
+    answering_kms(directory)
     spk = new_spk() if '--protected' in options else None
     network = f'{project}-interconnect'
     for key in SYSTEMS:

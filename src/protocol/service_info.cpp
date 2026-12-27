@@ -69,10 +69,16 @@ const std::vector<std::pair<std::string, std::set<std::string>>> &service_elemen
         // TS 24.379 clause 18.1.1.1 2) d) ii) A) and annex F.1.3 aq) x): the emergency remote floor request trigger.
         "emergency-remote-floor-request-trigger",
         // TS 24.379 clauses 7A.3.3 and 7A.6.2: migration.
-        "migration-service-authorization-request", "migration-service-deauthorization-notification"}},
+        "migration-service-authorization-request", "migration-service-deauthorization-notification",
+        // TS 24.379 clauses 17.4.6.1, 17.4.6.2 and 17.3.5.2.1: the users of another system that meet the criteria of an
+        // ad hoc group call.
+        "get-userlist-adhoc-group-call-request", "adhoc-group-call-release-notification-request",
+        "adhoc-group-call-add-participants-request", "adhoc-group-call-remove-participants-request"}},
       // TS 24.281 clauses 6.2.0.1 and 12.1A.3 (annex F.1.3): the controlling function's response to it.
       {"resp-type",
-       {"ad-hoc-emergency-alert-participant-criteria-modification", "migration-service-authorization-response"}},
+       {"ad-hoc-emergency-alert-participant-criteria-modification", "migration-service-authorization-response",
+        // TS 24.379 clause 17.3.6.1 step 7 c) iii).
+        "get-userlist-adhoc-group-call-response"}},
       // TS 24.379 clause 7A.6.1 step 2 f) iii).
       {"migration-auth-result", {"true", "false"}},
       {"mc-service-auth-result", {"true", "false"}},

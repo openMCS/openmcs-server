@@ -104,6 +104,9 @@ SipResponse McServer::functional_alias_publish(const SipMessage &message, const 
     response.headers = {{"Expires", deactivate ? "0" : "4294967295"}, {"SIP-ETag", random_id()}};
     return response;
   }
+  // Step 15: the changes of a partner's aliases go to that partner; the others are decided here.
+  const auto onward = pass_on_aliases(user.id, request, deactivate);
+  std::erase_if(request.aliases, [this](const auto &alias) { return alias_elsewhere(alias); });
   // TS 24.379 clause 9A.2.2.3.3 steps 4 to 6: <mcptt-user-list> or, for MCVideo, <mcvideo-user-list> (TS 24.484
   // clauses 8.4.2.1 and 9.4.2.1), <max-simultaneous-activations>; take-over needs <allow-takeover> and the user's
   // <allow-takeover-functional-alias-other-user> (TS 24.484 clauses 8.4.2.1 and 8.3.2.1).
@@ -169,7 +172,8 @@ SipResponse McServer::functional_alias_publish(const SipMessage &message, const 
   std::map<std::string, std::int64_t> deactivating;
   for (const auto &[alias, outcome] : outcomes)
     if (outcome == "deactivated") deactivating[alias] = std::time(nullptr) + 2 * timer_f_s;
-  schedule([this, changed_users, aliases, deactivating, publisher = user.id, pid = request.publish_id] {
+  schedule([this, changed_users, aliases, deactivating, onward, publisher = user.id, pid = request.publish_id] {
+    for (const auto &[alias, activation] : onward) send_alias_onward(publisher, alias, activation);
     if (!deactivating.empty()) alias_deactivating_[publisher] = deactivating;
     alias_status_changed(changed_users, aliases, publisher, pid);
     if (alias_deactivating_.erase(publisher)) alias_status_changed({publisher}, {}, publisher, pid);
@@ -232,8 +236,8 @@ SipResponse McServer::alias_subscribe(const SipMessage &message, const std::stri
     if (!query) return refuse(403, "no <allow-query-functional-alias-other-user>");
     // Steps 2 to 5: the SUBSCRIBE towards the server owning the alias, with the alias and the subscriber in the
     // service information, the <req-type> and the other signalling elements of the request.
-    if (aliases_owned_elsewhere())
-      return relay_presence_subscribe(message, subscriber, info.request_uri, alias_controller(), std::nullopt,
+    if (alias_elsewhere(info.request_uri))
+      return relay_presence_subscribe(message, subscriber, info.request_uri, alias_controller(info.request_uri), std::nullopt,
                                       "functional_alias_subscription_relayed", {{"req-type", req_type}});
   }
   const auto expires_text = get_header(message.headers, "Expires");
@@ -266,6 +270,10 @@ SipResponse McServer::alias_subscribe(const SipMessage &message, const std::stri
         if (peer.empty()) {
           const auto route = affiliation_route_of(served, {});
           if (route.kind == AffiliationRoute::Kind::to_peer) {
+            if (affiliation_right_missing(subscriber, route.peer, [](const Json &profile) {
+                  return profile.value("functional_alias_query", false);
+                }))
+              return refuse(403, "status of another user");
             const auto [type, key] = alias_request_type(info);
             return relay_presence_subscribe(message, subscriber, served, route.peer, default_subscription_s,
                                             "functional_alias_subscription_relayed", {{key, type}});

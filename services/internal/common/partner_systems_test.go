@@ -31,3 +31,17 @@ func TestPartnerSystems(t *testing.T) {
 		}
 	}
 }
+
+// ------------------------------------------------------------------------------
+// TS 24.379 clause 9A.2.2.3.3: a functional alias may name users of a partner system, who activate it from there, but
+// no unknown user of this system or of a system that is no partner.
+func TestFunctionalAliasOfPartnerUsers(test *testing.T) {
+	for user, valid := range map[string]bool{"sip:bob@b.test": true, "sip:bob@c.test": false, "sip:nobody@mcx.test": false} {
+		cfg := testConfig()
+		cfg.PartnerSystems = []PartnerSystem{{Domain: "b.test"}}
+		cfg.FunctionalAliases = []FunctionalAlias{{ID: "sip:duty@mcx.test", Users: []string{user}, MaxSimultaneousActivations: 1}}
+		if err := cfg.Validate(); (err == nil) != valid {
+			test.Errorf("alias for %s: %v", user, err)
+		}
+	}
+}

@@ -40,6 +40,9 @@ struct ServicePeer {
   // 5.2.8); and what the partner's users may do here.
   std::string domain, advertise, kms_uri;
   Json user_policy = Json::object();
+  // Ad hoc group calls by criteria (TS 24.379 clauses 17.4.6.1 and 17.3.6.1): the partner is asked for its users, and
+  // answered, also when the criteria name no group of the asked system that both share.
+  bool adhoc_criteria = false;
 };
 
 using PeerMap = std::map<std::string, ServicePeer>;

@@ -185,6 +185,11 @@ bool McServer::partner_request_refused(const SipMessage &message, const std::str
   if (legs_.contains(message.dialog_id) || relays_.contains(message.dialog_id) ||
       conference_relays_.contains(message.dialog_id) || !conference_subscriber(message.dialog_id).empty())
     return false;
+  // A refresh or the end of a subscription accepted before, which needs no body (RFC 6665 section 4.1.2.2).
+  if (message.method == "SUBSCRIBE" &&
+      (peer_alias_subscriptions_.contains(message.dialog_id) || affiliation_subscriptions_.find(message.dialog_id) ||
+       gdd_subscriptions_.contains(message.dialog_id)))
+    return false;
   const auto refusal =
       partner_request_refusal(peers_.at(peer), header_uri(asserted_identity(message)), message_info(message, svc_));
   if (!refusal) return false;
@@ -285,8 +290,10 @@ std::string McServer::group_controller(const std::string &group) const {
 
 //------------------------------------------------------------------------------
 // Helper: the server owning the functional aliases this server's users activate:
-// mcptt.functional_alias_controller, else as for private calls.
-std::string McServer::alias_controller() const {
+// mcptt.functional_alias_controller, else as for private calls; an alias of a partner's domain: that partner (TS 24.379
+// clause 9A.2.2.2.6 NOTE 5).
+std::string McServer::alias_controller(const std::string &alias) const {
+  if (const auto partner = partner_of(alias); !partner.empty()) return partner;
   const auto owner = cfg_.at(svc_.name).value("functional_alias_controller", std::string{});
   return owner.empty() ? call_controller() : owner;
 }

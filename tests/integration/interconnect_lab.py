@@ -142,15 +142,6 @@ class InterconnectLab:
         )
 
     # ------------------------------------------------------------------------------
-    def adhoc_refused(self, label, caller, others):
-        """With protected media an ad hoc group call needs a preconfigured group with all its users, which these labs do
-        not have: 488 with warning 100 (TS 24.379 clause 17.4.2.1.1)."""
-        self.command(caller, 'adhoc ' + ' '.join(self.ids[user] for user in others))
-        self.wait(f'{label} refused with 488, no common preconfigured group',
-                  lambda: 'ad hoc call setup: 488' in (self.status(caller).get('last_error') or ''))  # fmt: skip
-        self.wait(f'{label} {caller} idle', lambda: self.status(caller).get('call_state') == 'idle')
-
-    # ------------------------------------------------------------------------------
     def speech(self, label, talker, listeners, recording='alpha.wav'):
         """The talker sends a recording, which every listener receives; the floor is then released."""
         before = {user: self.status(user).get('received_packets', 0) for user in listeners}

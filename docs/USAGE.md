@@ -93,10 +93,23 @@ to the lab, for the check of both (regression lab `crl-distribution-point`).
 | `adhoc [broadcast] [emergency\|imminent] <id>…`, `adhoc criteria affiliated:<group>`; `adhoc-modify add\|remove <id>…`; `adhoc-alert <criteria>\|cancel` | Ad hoc group call and alert | [ad hoc](../tests/mcptt/ADHOC_CALL_TEST.md) |
 | `remote-group-call <remote> <group>`, `remote-call <remote> <target> [mode] [silent]` | Ask another user's device to place a call | [remotely initiated](../tests/mcptt/REMOTE_INITIATED_TEST.md) |
 | `fa activate\|takeover\|deactivate <alias>`, `fa use <alias>`, `private-fa <alias>`, `first-to-answer-fa <alias>` | Functional aliases | [functional aliases](../tests/mcptt/FUNCTIONAL_ALIAS_TEST.md) |
+| `migrate <domain>`, `return` | Go over to a partner system that the user profile names, and back | |
 | `deaffiliate`, `quit` | Leave the group, stop the client | |
 
 Rights come from the users' rulesets in `config/lab.json` (for example `private_call`); private calls need no
 affiliation, and a chat or ad hoc call affiliates implicitly.
+
+Two interconnected systems on one computer, for calls and groups with a partner system's users and for `migrate`:
+
+```bash
+tools/interconnect-lab.py prepare --images 0.1 --client-image openmcx-client:0.1 --private-call --migration   # or --gateways, or neither
+tools/interconnect-lab.py up
+tools/interconnect-lab.py run interconnect_migration_scenario
+tools/interconnect-lab.py down
+```
+
+The configuration it writes is described in [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md), "Interconnection"; the regression
+has the labs under the tag `interconnect`.
 
 Two local-policy options of the MCPTT server, both off by default, are set in `config/generated/mcptt-server.json`
 (restart the server after a change; `tools/prepare-prearranged-test.py` sets them with the flags named):

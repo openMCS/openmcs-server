@@ -755,14 +755,14 @@ LABS = [
         'temporary-group-merge',
         'single',
         ['--regroup', '--temporary-merge', '--floor-queue'],
-        ['temporary_group_merge_scenario'],
+        ['temporary_group_merge_scenario', 'temporary_group_chat_scenario'],
         ['mcptt', 'regroup'],
     ),
     lab(
         'temporary-group-merge-split',
         'single',
         ['--split', '--regroup', '--temporary-merge', '--floor-queue'],
-        ['temporary_group_merge_scenario'],
+        ['temporary_group_merge_scenario', 'temporary_group_chat_scenario'],
         ['mcptt', 'regroup', 'split'],
     ),
     # RFC 4825 section 8.2.5 with TS 24.481 clause 7.2.4 and TS 24.484 clause 8.3.2.3: schema validation of the documents.

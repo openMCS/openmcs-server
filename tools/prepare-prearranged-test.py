@@ -1642,7 +1642,7 @@ def add_regroup_policy(fixture, source, protect=False):
 
 # The temporary groups of temporary_group_merge_scenario: the new call and the joined call (TM-02 to TM-04), the
 # acknowledged call (TM-05), the call started from south (TM-06) and the imminent peril and emergency calls (TM-07).
-TEMPORARY_MERGE_GROUPS = ('temp-merge', 'temp-new', 'temp-ack', 'temp-south', 'temp-peril')
+TEMPORARY_MERGE_GROUPS = ('temp-merge', 'temp-new', 'temp-ack', 'temp-south', 'temp-peril', 'temp-chat')
 
 
 # ------------------------------------------------------------------------------

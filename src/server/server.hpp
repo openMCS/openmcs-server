@@ -369,6 +369,7 @@ protected:
     // RFC 3891: the Replaces of the INVITE inviting this leg's user, naming the pre-established session it replaces
     // (TS 24.379 clauses 6.3.2.2.5.3 step 1 a and 6.3.2.2.6.3 step 1 a i); set by pre_session_invite_member.
     std::string replaces;
+    std::uint32_t replaced_floor_ssrc = 0; // the one that session's client gave, which may go on in the call
     // TS 24.379 clauses 6.3.2.2.5.3 and 6.3.2.2.6.3 step 1 a) iii): the Resource-Share of that INVITE with Replaces.
     std::string resource_share;
     std::shared_ptr<Session> session;
@@ -781,6 +782,7 @@ protected:
     // accepted packet (relay_packets): the client's and the peer's; 0 until then. Reset when that side's floor
     // control channel changes (set_relay_remote).
     std::uint32_t client_seen_ssrc = 0, peer_seen_ssrc = 0;
+    std::uint32_t replaced_floor_ssrc = 0; // of the client's pre-established session its INVITE replaces
     std::unique_ptr<UdpSocket> audio, floor, video;
     // TS 24.380 and TS 24.581 clause 6.4.2 step 2 (F-S3): floor (transmission) control datagrams that came before the
     // controlling function's SDP answer (an early Transmission Granted of an implicit request), kept until that answer

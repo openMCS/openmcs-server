@@ -152,7 +152,7 @@ def service_rights(directory):
     affiliations and selected group, the remote floor request."""
     ids = [load(directory / key / f'generated/{role}.json')['mcptt']['user_id'] for key in SYSTEMS for role in ROLES[:2]]
     allowed = ('first_to_answer', 'callback', 'callback_cancel', 'remote_init', 'transfer', 'transfer_any',
-               'ambient_remote')  # fmt: skip
+               'ambient_remote', 'ambient_local')  # fmt: skip
     for key in SYSTEMS:
         path = directory / key / 'generated/site.json'
         site = load(path)

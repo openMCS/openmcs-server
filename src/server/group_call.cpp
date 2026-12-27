@@ -1125,7 +1125,10 @@ bool McServer::peer_floor_ssrc_refused(const Leg &leg, std::uint32_t ssrc) {
   // contexts, their indexes still rising: RFC 7714 section 9.4's IVs stay unique); not a new stream to refuse.
   if (pre_session_call_setup_) return false;
   const auto *keys = floor_protected(leg) ? leg_floor_keys(leg) : nullptr;
-  const auto current = leg.remote ? std::optional(leg.remote->floor_ssrc) : std::nullopt;
+  // So does a call whose INVITE replaced the session: the client answers with the session's parameters (TS 24.379
+  // clause 6.2.3.1.1 step 6).
+  auto current = leg.remote ? std::optional(leg.remote->floor_ssrc) : std::nullopt;
+  if (!current && leg.replaced_floor_ssrc) current = leg.replaced_floor_ssrc;
   return floor_ssrc_refused(ssrc, leg.local.floor_ssrc, current, keys, floor_ssrcs_in_use(keys, &leg));
 }
 

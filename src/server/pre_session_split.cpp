@@ -180,6 +180,7 @@ bool McServer::pre_session_relay_incoming(const std::shared_ptr<Relay> &relay, c
     const auto ids = sip_.dialog_identifiers(session->dialog);
     if (!ids) return false;
     headers.push_back({"Replaces", replaces_value(replaces_for(*ids))});
+    relay->replaced_floor_ssrc = session->remote->floor_ssrc;
     // TS 24.379 clauses 6.3.2.2.5.3 and 6.3.2.2.6.3 step 1 a) iii) (pre_session_invite_member).
     if (!session->sharing_rules.empty())
       headers.push_back({"Resource-Share", "media-sharing;origin=session-receiver;rules=\"" + session->sharing_rules +

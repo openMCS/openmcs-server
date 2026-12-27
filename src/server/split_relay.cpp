@@ -753,8 +753,12 @@ void McServer::relay_answer(const std::shared_ptr<Relay> &relay, const SipRespon
     // answer without SDP.
     const auto &answering = toward_peer ? relay->client_remote : relay->peer_remote;
     const auto &offering = toward_peer ? relay->peer_remote : relay->client_remote;
-    const bool ssrc_refused = media && relay_floor_ssrc_refused(*relay, toward_peer, *media, floor_ssrc_of(answering),
-                                                                floor_ssrc_of(offering));
+    // A client answers an INVITE that replaces its pre-established session with the session's parameters (TS 24.379
+    // clause 6.2.3.1.1 step 6): the session's floor control stream goes on, as in peer_floor_ssrc_refused.
+    auto current = floor_ssrc_of(answering);
+    if (toward_peer && !current && relay->replaced_floor_ssrc) current = relay->replaced_floor_ssrc;
+    const bool ssrc_refused =
+        media && relay_floor_ssrc_refused(*relay, toward_peer, *media, current, floor_ssrc_of(offering));
     // RFC 3262 section 5: after the early answer in the reliable 183 the 2xx carries no SDP; the session is the one
     // negotiated then (and by the UPDATE since).
     if (!media && !toward_peer && relay->early_answer && relay->peer_remote) {

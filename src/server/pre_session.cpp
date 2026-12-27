@@ -1663,6 +1663,7 @@ bool McServer::pre_session_invite_member(const std::shared_ptr<Session> &call, c
     const auto ids = sip_.dialog_identifiers(session->dialog);
     if (!ids) return false;
     leg->replaces = replaces_value(replaces_for(*ids));
+    leg->replaced_floor_ssrc = session->remote->floor_ssrc;
     // Step 1 a) iii) A) to D): with a SIP core supporting resource sharing, a Resource-Share "media-sharing" with origin
     // "session-receiver", a timestamp and the rules (sharing keys and directionality) of the session's bearer.
     if (!session->sharing_rules.empty())

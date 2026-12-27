@@ -119,10 +119,12 @@ enum class Warning {
   prearranged_calls_not_authorised, // code 109 in TS 24.379 and TS 24.281 table 4.4.2-2
   service_settings_unknown,         // code 146 in TS 24.379 and TS 24.281 table 4.4.2-2
   // Added with the required members at the non-controlling function (TS 24.379 and TS 24.281 clause 10.1.1.5.2.2 /
-  // 9.2.1.5.2.2 p6): recognised in a client's refusal, never sent by the server.
+  // 9.2.1.5.2.2 p6): recognised in a client's refusal, and sent for a client in the call already (relay_incoming).
   participates_elsewhere, // code 196 in TS 24.379 table 4.4.2-2, 195 in TS 24.281 table 4.4.2-2
   // Added with migration (TS 24.379 clause 11.1.1.3.2 step 4a).
   call_forwarded_migration, // code 191 in TS 24.379 table 4.4.2-2 (MCPTT only)
+  // Added with the chat temporary group session (TS 24.379 clause 10.1.2.5.1.8 step 7).
+  chat_join_not_authorised, // code 106 in TS 24.379 and TS 24.281 table 4.4.2-2
 };
 
 //------------------------------------------------------------------------------
@@ -252,6 +254,7 @@ constexpr WarningEntry mcptt_warning(Warning warning) {
   case Warning::constituent_emergency: return {166, "constituent group is in an emergency call state"};
   case Warning::proceeded_without_required: return {111, "group call proceeded without all required group members"};
   case Warning::chat_calls_not_authorised: return {108, "user not authorised to make chat group calls"};
+  case Warning::chat_join_not_authorised: return {106, "user not authorised to join chat group"};
   case Warning::prearranged_calls_not_authorised: return {109, "user not authorised to make prearranged group calls"};
   case Warning::service_settings_unknown:
     return {146, "T-PF unable to determine the service settings for the called user"};
@@ -372,6 +375,7 @@ constexpr WarningEntry mcvideo_warning(Warning warning) {
   case Warning::constituent_emergency: return {};
   case Warning::proceeded_without_required: return {111, "group call proceeded without all required group members"};
   case Warning::chat_calls_not_authorised: return {108, "user not authorised to make chat group calls"};
+  case Warning::chat_join_not_authorised: return {106, "user not authorised to join chat group"};
   case Warning::prearranged_calls_not_authorised: return {109, "user not authorised to make prearranged group calls"};
   case Warning::service_settings_unknown:
     return {146, "T-PF unable to determine the service settings for the called user"};

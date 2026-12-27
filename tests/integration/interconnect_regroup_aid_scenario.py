@@ -47,7 +47,7 @@ def body(lab):
     """The checks in order."""
     lab.ready()
     everyone, both = lab.users, [OPERATIONS['a'], OPERATIONS['b']]
-    # A chat group's configuration: the members join at the controlling system.
+    # A chat group's configuration: the members join at their own system (interconnect_chat_scenario.py).
     chat = regroup('a', 3)
     select(lab, 'IRG-11', {user: OPERATIONS[USERS[user][0]] for user in everyone})
     create(lab, 'IRG-11', 'alice', chat, both, everyone, 'regroup-chat')

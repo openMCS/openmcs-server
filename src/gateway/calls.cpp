@@ -20,6 +20,7 @@ constexpr std::uint64_t bye_wait_ms = 5000;
 // "media.calls" says otherwise.
 constexpr unsigned default_calls = 200;
 constexpr std::size_t early_floor_limit = 8;
+constexpr std::size_t held_requests_limit = 8;
 
 //------------------------------------------------------------------------------
 // Helper: the SDP of a response, if it has one that can be read.
@@ -193,6 +194,24 @@ SipResponse Gateway::call_request(Side side, const SipMessage &message, const Ca
     response.status_code = 405;
     return response;
   }
+  // One side may be confirmed, and send at once (the SIP INFO request with the current speaker, TS 24.379 clause
+  // 10.1.1.5.2.3), before the other has acknowledged its 2xx.
+  if (auto &far = call->ends[at(opposite(side))]; !far.confirmed) {
+    if (message.transaction_id.empty() || far.held.size() >= held_requests_limit) {
+      response.status_code = 480;
+      return response;
+    }
+    far.held.push_back(message);
+    response.deferred = true;
+    return response;
+  }
+  return pass_request(side, message, call);
+}
+
+//------------------------------------------------------------------------------
+// An INFO or MESSAGE request goes on in the other side's dialog, whose answer comes back.
+SipResponse Gateway::pass_request(Side side, const SipMessage &message, const CallPtr &call) {
+  SipResponse response;
   const auto other = opposite(side);
   const auto parts = parts_for(side, *call->partner, message.parts);
   std::string type, body;
@@ -359,12 +378,22 @@ SipResponse Gateway::change_answered(const CallPtr &call, Side by, const SipResp
 }
 
 //------------------------------------------------------------------------------
-// A dialog of a call ended. A refused INVITE disconnects before its final response is handled: the call ends a round
+// A dialog of a call was confirmed: the requests that waited for it go on. Or it ended. A refused INVITE disconnects before its final response is handled: the call ends a round
 // later, so that the response is passed on first.
 void Gateway::call_state(Side side, const std::string &dialog, SipCallState state) {
-  if (state != SipCallState::disconnected) return;
+  if (state != SipCallState::disconnected && state != SipCallState::confirmed) return;
   const auto found = calls_[at(side)].find(dialog);
   if (found == calls_[at(side)].end()) return;
+  if (state == SipCallState::confirmed) {
+    found->second->ends[at(side)].confirmed = true;
+    schedule([this, side, call = found->second] {
+      if (call->ended) return;
+      for (const auto &message : std::exchange(call->ends[at(side)].held, {}))
+        if (const auto response = pass_request(opposite(side), message, call); !response.deferred)
+          respond(opposite(side), message.transaction_id, response);
+    });
+    return;
+  }
   schedule([this, call = found->second] { schedule([this, call] { end_call(call); }); });
 }
 
@@ -376,6 +405,11 @@ void Gateway::end_call(const CallPtr &call) {
   for (const auto side : {Side::internal, Side::external}) {
     auto &end = call->ends[at(side)];
     calls_[at(side)].erase(end.dialog);
+    for (const auto &message : std::exchange(end.held, {})) {
+      SipResponse gone;
+      gone.status_code = 481;
+      respond(opposite(side), message.transaction_id, gone);
+    }
     if (sip(side).dialog_active(end.dialog)) try {
         sip(side).bye(end.dialog);
       } catch (const std::exception &error) {

@@ -216,7 +216,8 @@ void McServer::leg_confirmed(const std::shared_ptr<Leg> &leg, const std::shared_
   if (session->chat) {
     // A chat session counts as established once two members have joined.
     std::size_t active = 0;
-    for (const auto &other : session_legs(*session)) active += other->active;
+    // The other function of a temporary group session counts for none: whether a client has joined there is not known.
+    for (const auto &other : session_legs(*session)) active += other->active && !other->function_link;
     if (active >= 2) session->established = true;
   } else if (leg->origin)
     session->established = true;
@@ -256,6 +257,8 @@ void McServer::initial_floor_state(const std::shared_ptr<Leg> &leg, const std::s
   if (session->no_media_control) return; // nothing to arbitrate (TS 24.281 clause 10.2.3)
   const auto owner = session->arbitrator->owner();
   if (owner) {
+    // The other function's own talker got the floor when 'G: Initialising' was left: a Floor Taken would end that.
+    if (leg->function_link && *owner == leg->user) return;
     send_notice(*leg, FloorNotice{FloorNoticeKind::Taken, leg->user, *owner, 0});
   } else {
     send_notice(*leg, FloorNotice{FloorNoticeKind::Idle, leg->user, "", 0});
@@ -417,6 +420,11 @@ void McServer::release_departed_leg(const std::shared_ptr<Leg> &leg, const std::
   notify_conference(session, session->dialogs.empty());
   if (session->dialogs.empty()) {
     sessions_.erase(session->group);
+  } else if (session->chat && !leg->function_link && leg->remote && session->dialogs.size() == 1 &&
+             legs_.contains(*session->dialogs.begin()) && legs_.at(*session->dialogs.begin())->function_link) {
+    // The last client of a chat temporary group session at this function left: the other function's clients are among
+    // themselves again (TS 24.379 clauses 6.3.8.1 item 2 and 10.1.2.5.1.4).
+    bye(*session->dialogs.begin());
   } else if (session->established && session->dialogs.size() == 1 &&
              (!session->adhoc || svc_.service == Service::mcvideo)) {
     // TS 24.379 clause 6.3.8.1 item 2 (one participant left) does not list MCPTT ad hoc group calls; TS 24.281

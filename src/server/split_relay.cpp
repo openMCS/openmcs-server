@@ -536,6 +536,13 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
     return response;
   }
   const auto info = message_info(message, svc_);
+  // An emergency or imminent peril chat temporary group session invites the members it does not know to be in the
+  // call: one who takes part through a constituent group's call here is in it already (warning 196).
+  if (info.session_type == "chat" && participates_here(user.id, info.calling_group)) {
+    response.status_code = 486;
+    response.headers = {{"Warning", warning_value(warn(Warning::participates_elsewhere))}};
+    return response;
+  }
   if (info.session_type == "private" || info.session_type == "first-to-answer") {
     // TS 24.379 clause 11.1.1.3.2 steps 8 and 9: the called user's own authorisation.
     Json policy;

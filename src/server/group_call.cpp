@@ -422,7 +422,7 @@ void McServer::invite_member(const std::shared_ptr<Session> &session, const std:
   // TS 24.379 clause 6.3.4.1.2 steps 6a and 6b: from the non-controlling function, the temporary group in
   // <mcptt-calling-group-id> and the constituent group in <associated-group-id>.
   if (!session->nc_temporary.empty()) {
-    info.calling_group = session->nc_temporary;
+    info.calling_group = leg->call_group = session->nc_temporary;
     info.associated_group = session->group;
   }
   const auto profile = group_profile(session->group);
@@ -549,10 +549,16 @@ bool McServer::in_priority(const std::string &group) const {
 }
 
 //------------------------------------------------------------------------------
-// Helper: invite each member of the session that has no leg yet (invite_member decides who is eligible).
+// Helper: invite each member of the session that has no leg yet (invite_member decides who is eligible), and in a call
+// on a regroup the users of a partner affiliated to it, whom the member list of this system does not name.
 void McServer::invite_chat_members(const std::shared_ptr<Session> &session) {
   if (!current_session(session)) return;
-  for (const auto &id : session->members)
+  auto invitees = session->members;
+  for (const auto &[id, user] : users_)
+    if (!user.peer.empty() && regroup_participant(session->group, id) &&
+        std::find(invitees.begin(), invitees.end(), id) == invitees.end())
+      invitees.push_back(id);
+  for (const auto &id : invitees)
     if (!has_leg(*session, id)) {
       try {
         invite_member(session, id);
@@ -609,6 +615,7 @@ void McServer::fanout(const std::shared_ptr<Session> &session, const std::string
   // of required group members counts only while it runs (clause 10.1.1.4.2).
   start_acknowledged_setup(session, origin);
   if (session->temporary_group) invite_non_controlling(session);
+  if (session->chat) return; // its members join it (clause 10.1.2.4.1.1)
   auto invitees = session->members;
   const auto required = session->policy.value("required_members", std::vector<std::string>{});
   std::stable_sort(invitees.begin(), invitees.end(), [&](const auto &left, const auto &right) {
@@ -868,9 +875,11 @@ void McServer::notify_conference(const std::shared_ptr<Session> &session, bool e
     ConferenceInfo conference;
     conference.session_uri = session->uri;
     // TS 24.379 clause 6.3.3.4: the group of the group session the subscriber is in: that of the regroup, for a client
-    // of the constituent group in a call started for it.
-    const auto &shown =
-        !sub.function && !session->nc_merged && !session->nc_temporary.empty() ? session->nc_temporary : session->group;
+    // of the constituent group in a call started for it (Leg::call_group), also once the regroup's call is over.
+    auto shown = session->group;
+    if (!sub.function)
+      for (const auto &leg : session_legs(*session))
+        if (leg->user == sub.user && !leg->call_group.empty()) shown = leg->call_group;
     conference.group_id = shown;
     conference.deleted = ending;
     conference.mcvideo = svc_.service == Service::mcvideo;

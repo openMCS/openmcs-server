@@ -1166,6 +1166,10 @@ void McServer::pre_session_refer_answered(PreSession &session, const SipResponse
   if (session.refer_transaction.empty()) return;
   const auto transaction = std::exchange(session.refer_transaction, {});
   auto final_response = adhoc_refer_final_response(answer, svc_.info_mime);
+  if (answer.content_type == keying::krr_mime) { // the client keys the call again (TS 33.180 clause 5.2.8.2.5)
+    final_response.content_type = answer.content_type;
+    final_response.body = answer.body;
+  }
   // MCVideo (pre_session_refer): the 2xx names the MCVideo session identity in its Contact and, for an ambient viewing
   // call, has the release capability (TS 24.281 annex D.3).
   if (pre_session_no_media_control() && final_response.status_code / 100 == 2 && !contact.empty())
@@ -1335,8 +1339,10 @@ void McServer::pre_session_dispatch(const std::shared_ptr<PreSession> &session, 
     auto failure = response;
     if (failure.status_code < 300) failure.status_code = 500; // no leg to carry the call
     // An ad hoc group call's REFER is told and the Disconnect follows (TS 24.379 clause 17.3.2.2.1, 4xx steps 1, 2).
-    const bool told =
-        !session->refer_transaction.empty() && !session->adhoc_call && participating_refusal(failure);
+    // A KMS Redirect Response (TS 33.180 clause 5.2.8.2.5) is for the client to act on, and only the REFER's answer
+    // carries it: a Disconnect has no place for it.
+    const bool told = !session->refer_transaction.empty() && !session->adhoc_call &&
+                      (participating_refusal(failure) || failure.content_type == keying::krr_mime);
     // The REFER waiting for the call's answer (MCVideo, an ad hoc group call, a transfer or a call to a functional
     // alias) gets the failure as well; any other gets its 200 (OK) when the INVITE was handled (pre_session_refer).
     if (told || pre_session_no_media_control() || session->adhoc_call || session->refer_awaits_answer)

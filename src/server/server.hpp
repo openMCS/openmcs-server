@@ -381,6 +381,8 @@ protected:
     // TS 24.380 clause 6.3.4.8.1: the constituent group of a temporary group session this leg's invitation was sent
     // for while the call was in 'G: Initialising'; its final SIP response is awaited there.
     std::string constituent;
+    // The temporary group whose call the client is in, when it takes part through its constituent group's call here.
+    std::string call_group;
     // TS 24.379 clauses 10.1.1.4.1.2 and 10.1.1.5: a leg between two MCPTT functions of a temporary group session. At
     // the controlling function, the leg to a constituent group's non-controlling function (user: the constituent
     // group's ID, its floor participant in the arbitration); at the non-controlling function, the leg from the
@@ -3012,6 +3014,10 @@ protected:
   // temporary group takes the non-controlling function's INVITE (clause 10.1.1.4.2 step 14 f)).
   std::string constituent_function(const McpttInfo &info) const;
   bool temporary_origin_request(const SipMessage &message, User &user, const McpttInfo &info, SipResponse &response);
+  void temporary_chat_join(const SipMessage &message, const User &user, const McpttInfo &own,
+                           const std::shared_ptr<Session> &session, const Json &profile, const std::string &temporary,
+                           SipResponse &response);
+  bool participates_here(const std::string &id, const std::string &temporary) const;
   void temporary_origin_answered(const std::shared_ptr<Leg> &link, const std::shared_ptr<Session> &session);
   bool constituent_request(const SipMessage &message, const std::string &peer, SipResponse &response);
   SipResponse constituent_invite(const SipMessage &message, const std::string &peer, const McpttInfo &info);

@@ -16,6 +16,7 @@ Specifications: TS 24.379 V19.7.0, TS 23.280 V19.10.1, TS 24.481 V19.3.0, TS 33.
 
 import json
 import subprocess
+import time
 
 from interconnect_lab import InterconnectLab
 
@@ -138,6 +139,15 @@ def members_at_home(lab, members):
 
 
 # ------------------------------------------------------------------------------
+def selectable(lab, user, group):
+    """The user selects the group and is affiliated to it; one refused is to ask again."""
+    lab.command(user, f'group {group}')
+    time.sleep(1)
+    status = lab.status(user)
+    return status.get('affiliated') and status.get('group_id') == group
+
+
+# ------------------------------------------------------------------------------
 def rekey(lab, label):
     """A membership change at the home GMS gives the members of both systems a new key, and the one who left none
     (TS 33.180 clauses 5.7.2 and 11.1.2.2)."""
@@ -159,6 +169,8 @@ def rekey(lab, label):
         lab.wait(f'{label} released', lab.idle)
     finally:
         members_at_home(lab, MEMBERS)
+    # Refused until the GMS of dave's system has the member list from the home GMS again.
+    lab.wait(f'{label} dave back: may select the group', lambda: selectable(lab, 'dave', 'sip:shared@a.test'), 30)
     select(lab, f'{label} dave back:', 'sip:shared@a.test')
     lab.wait(f'{label} dave back: a third key in both systems',
              lambda: shared_key(lab, MEMBERS) not in (None, first, second), 60)  # fmt: skip

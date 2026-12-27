@@ -57,6 +57,8 @@ struct CallEnd {
   std::optional<MediaDescription> remote;
   MediaDescription local;
   std::unique_ptr<UdpSocket> audio, floor;
+  bool confirmed = false; // its INVITE was answered with a 2xx and acknowledged
+  std::deque<SipMessage> held; // the other side's INFO and MESSAGE requests that wait for that
   std::deque<Datagram> early_floor; // floor control received before the other end's SDP answer
 };
 
@@ -170,6 +172,7 @@ private:
   SipResponse change_answered(const CallPtr &call, Side by, const SipResponse &response, const MediaDescription &offer);
   void answer_bye(const std::string &transaction);
   void end_call(const CallPtr &call);
+  SipResponse pass_request(Side side, const SipMessage &message, const CallPtr &call);
   void call_state(Side side, const std::string &dialog, SipCallState state);
   bool media_protected_alike(const Partner &partner, const MediaDescription &media) const;
   void relay(Call &call);

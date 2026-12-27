@@ -33,11 +33,11 @@ def xcap(lab, label, user, text, status):
 
 
 # ------------------------------------------------------------------------------
-def form(lab, label, user, number, groups, status=200):
-    """The user asks for a temporary group of these groups."""
+def form(lab, label, user, number, groups, status=200, kind=''):
+    """The user asks for a temporary group of these groups; kind: chat for a chat group."""
     identity = temporary(USERS[user][0], number)
-    protect = ' protected' if lab.lab['protected'] else ''
-    xcap(lab, label, user, f'temporary-create temporary-{number} {identity} {",".join(groups)}{protect}', status)
+    options = f' {kind}' * bool(kind) + ' protected' * bool(lab.lab['protected'])
+    xcap(lab, label, user, f'temporary-create temporary-{number} {identity} {",".join(groups)}{options}', status)
     return identity
 
 

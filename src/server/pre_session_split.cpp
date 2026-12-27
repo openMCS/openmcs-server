@@ -213,7 +213,7 @@ bool McServer::pre_session_relay_incoming(const std::shared_ptr<Relay> &relay, c
                                           info.calling_user, false, pck, streams);
   SipResponse ok;
   ok.status_code = 200;
-  ok.local_media = pre_session_relay_answer(offer, *session->remote, relay->local);
+  ok.local_media = pre_session_relay_answer(offer, *session->remote, peer_local_media(relay->local, relay->peer));
   if (no_floor) ok.local_media->floor_ssrc = 0;
   ok.headers.push_back({"P-Asserted-Identity", "<" + own_service_uri() + ">"});
   event("call_fanout", {{"user_id", user.id},
@@ -392,7 +392,8 @@ SipResponse McServer::pre_session_relay_request(const SipMessage &message, const
     return response;
   }
   set_relay_remote(*relay, false, *message.remote_media);
-  const auto answer_media = pre_session_relay_answer(*message.remote_media, *session->remote, relay->local);
+  const auto answer_media = pre_session_relay_answer(*message.remote_media, *session->remote,
+                                                     peer_local_media(relay->local, relay->peer));
   if (parts.empty()) {
     response.local_media = answer_media;
     return response;

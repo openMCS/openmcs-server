@@ -106,10 +106,11 @@ def interconnected(name, flags, scenarios, tags=()):
 LABS = [
     # Two interconnected systems (TS 23.280 clause 10.14): directly, through gateway servers (TS 24.379 clause 6.8), and
     # with a user who migrates (clause 7A).
-    interconnected('interconnect', [], [
+    interconnected('interconnect', ['--priority'], [
             'interconnect_services_scenario', 'interconnect_private_scenario', 'interconnect_group_scenario',
             'interconnect_adhoc_scenario', 'interconnect_alias_scenario', 'interconnect_regroup_scenario',
-            'interconnect_regroup_aid_scenario', 'interconnect_temporary_scenario',
+            'interconnect_regroup_aid_scenario', 'interconnect_temporary_scenario', 'interconnect_chat_scenario',
+            'interconnect_regroup_calls_scenario',
         ]),
     interconnected(
         'interconnect-protected',
@@ -117,7 +118,8 @@ LABS = [
         [
             'interconnect_services_scenario', 'interconnect_private_scenario', 'interconnect_group_scenario',
             'interconnect_adhoc_scenario', 'interconnect_alias_scenario', 'interconnect_regroup_scenario',
-            'interconnect_regroup_aid_scenario', 'interconnect_temporary_scenario',
+            'interconnect_regroup_aid_scenario', 'interconnect_temporary_scenario', 'interconnect_chat_scenario',
+            'interconnect_regroup_calls_scenario',
         ],
         ['protected'],
     ),
@@ -127,7 +129,8 @@ LABS = [
         [
             'interconnect_services_scenario', 'interconnect_gateway_scenario', 'interconnect_group_scenario',
             'interconnect_adhoc_scenario', 'interconnect_alias_scenario', 'interconnect_regroup_scenario',
-            'interconnect_regroup_aid_scenario', 'interconnect_temporary_scenario',
+            'interconnect_regroup_aid_scenario', 'interconnect_temporary_scenario', 'interconnect_chat_scenario',
+            'interconnect_regroup_calls_scenario',
         ],
     ),
     interconnected(
@@ -136,8 +139,21 @@ LABS = [
         [
             'interconnect_gateway_scenario', 'interconnect_private_scenario', 'interconnect_group_scenario',
             'interconnect_regroup_scenario', 'interconnect_regroup_aid_scenario', 'interconnect_temporary_scenario',
+            'interconnect_chat_scenario', 'interconnect_regroup_calls_scenario',
         ],
         ['protected'],
+    ),
+    # The calls over a pre-established session (TS 24.379 clause 8): every client has one, so in labs of their own.
+    interconnected(
+        'interconnect-pre-established',
+        ['--pre-established'] + KEYS + XML + ['--priority'],
+        ['interconnect_pre_established_scenario'],
+        ['protected'],
+    ),
+    interconnected(
+        'interconnect-gateways-pre-established',
+        ['--gateways', '--pre-established'],
+        ['interconnect_pre_established_scenario'],
     ),
     interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario']),
     interconnected('interconnect-migration-gateways', ['--migration', '--gateways'], ['interconnect_migration_scenario']),

@@ -2086,10 +2086,12 @@ void McServer::group_invite(const SipMessage &message, User &user, McpttInfo &in
   // server runs as the non-controlling function of a temporary group session: the non-controlling function "act[s]
   // as a controlling MCVideo function towards the MCVideo client" (clause 9.2.1.4.5.1). The client's invitation named
   // the temporary group (6.3.4.1.2 step 6a), which its re-join may name too: the call is its constituent group's here.
+  std::string temporary;
   if (session_addressed && !legs_.contains(message.dialog_id))
     for (const auto &[group, candidate] : sessions_)
       if (candidate->uri == message.request_uri && candidate->non_controlling && !candidate->nc_temporary.empty() &&
           info.request_uri == candidate->nc_temporary) {
+        temporary = info.request_uri;
         info.request_uri = candidate->group;
         break;
       }
@@ -2200,6 +2202,7 @@ void McServer::group_invite(const SipMessage &message, User &user, McpttInfo &in
   const bool initiates = !session_addressed && (creating || !chat_request);
   const auto leg = group_call_leg(message, user, info, session, profile, creating, initiates, correction, response);
   if (!leg) return;
+  leg->call_group = temporary;
   if (info.remotely_initiated_call_request == true && !implicit.group.empty())
     leg->remote_implicit_group = implicit.group;
   answer_group_invite(message, user, info, session, profile, leg, creating, session_addressed, response);
@@ -2682,7 +2685,9 @@ void McServer::answer_group_invite(const SipMessage &message, const User &user, 
        priority_headers(profile.value("priority_policy", Json::object()), priorities_.at(session->group)))
     response.headers.push_back(header);
   if (creating && session->chat) {
-    // TS 24.379 clause 10.1.2.4.1 steps 11 and 16: create the chat session and answer at once.
+    // TS 24.379 clause 10.1.2.4.1 steps 11 and 16: create the chat session and answer at once. Step 11 b): the
+    // constituent groups of a temporary group (or regroup) controlled elsewhere are asked to join it.
+    if (session->temporary_group) schedule([this, session, id = user.id] { fanout(session, id); });
   } else if (creating) {
     leg->answer = response;
     leg->awaiting_answer = true;

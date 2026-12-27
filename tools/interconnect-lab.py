@@ -93,8 +93,9 @@ def full_names(directory):
 
 # ------------------------------------------------------------------------------
 def shared_group(directory):
-    """Two groups in each system, prearranged shared@<domain> and chat shared-chat@<domain>, of the first two users of
-    both systems, protected and with priority calls as the system's own first group."""
+    """Three groups in each system, prearranged shared@<domain>, chat shared-chat@<domain> and shared-talk@<domain>, in
+    which two may talk at once, of the first two users of both systems, protected and with priority calls as the
+    system's own first group."""
     ids = {
         key: [load(directory / key / f'generated/{role}.json')['mcptt']['user_id'] for role in ROLES[:2]]
         for key in SYSTEMS
@@ -103,7 +104,8 @@ def shared_group(directory):
         path = directory / key / 'generated/site.json'
         site = load(path)
         members, own = ids['a'] + ids['b'], site['groups'][0]
-        for name, kind in (('shared', {}), ('shared-chat', dict(type='chat'))):
+        talkers = dict(max_talkers=2, audio_mixing_entity='UE', allowed=members)
+        for name, kind in (('shared', {}), ('shared-chat', dict(type='chat')), ('shared-talk', dict(multi_talker=talkers))):
             group = dict(id=f'sip:{name}@{system["domain"]}', members=members, **kind)
             group.update({field: own[field] for field in ('protect_media', 'protect_floor')})
             if 'priority_policy' in own:
@@ -115,7 +117,7 @@ def shared_group(directory):
         for user in site['users']:
             if user['mcptt_id'] in ids[key]:
                 user['groups'] += [f'sip:{name}@{one["domain"]}' for one in SYSTEMS.values()
-                                   for name in ('shared', 'shared-chat')]  # fmt: skip
+                                   for name in ('shared', 'shared-chat', 'shared-talk')]  # fmt: skip
         save(path, site)
 
 
@@ -220,10 +222,11 @@ def regroup_rights(directory):
         path = directory / key / 'generated/site.json'
         site = load(path)
         own = site['groups'][0]
+        priority = {field: ids if field.endswith('_users') else value for field, value in own.get('priority_policy', {}).items()}
         for name, kind in names.items():
             site['groups'].append(dict(
                 id=f'sip:{name}@{system["domain"]}', members=ids, preconfigured_use_only=True,
-                call_policy=dict(max_participants=len(ids) + 1), **kind,
+                call_policy=dict(max_participants=len(ids) + 1), **kind, **({'priority_policy': priority} if priority else {}),
                 **{field: own[field] for field in ('protect_media', 'protect_floor')}))  # fmt: skip
         first = load(directory / key / f'generated/{ROLES[0]}.json')['mcptt']['user_id']
         for user in site['users']:

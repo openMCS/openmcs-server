@@ -24,7 +24,9 @@ namespace mcx {
 // TS 24.379 clause 10.1.1.4.1.2 with TS 23.379 clause 10.6.2.4: a member of a temporary group session that the
 // controlling function reaches through the non-controlling function of its constituent group: a member of a
 // constituent group controlled by another function and of no constituent group controlled here (whose members this
-// function invites itself, clause 10.1.1.4.1.1). A chat temporary group session invites nobody.
+// function invites itself, clause 10.1.1.4.1.1). A chat temporary group session invites nobody but in an emergency or
+// imminent peril (invite_chat_members), and then the members of every constituent group itself: the function of one
+// that joined it already has its clients in the call refuse the invitation (participates_here).
 bool McServer::via_non_controlling(const Session &session, const std::string &id) {
   if (!session.temporary_group || session.chat) return false;
   const auto held = regroups_.find(session.group);
@@ -48,11 +50,12 @@ bool McServer::via_non_controlling(const Session &session, const std::string &id
 // non-controlling function of each constituent group controlled elsewhere (clause 6.3.3.1.2): Request-URI that
 // function's public service identity, its own as P-Asserted-Identity (step 3), <mcptt-request-uri> the constituent
 // group and <mcptt-calling-group-id> the temporary group (step 4), Recv-Info g.3gpp.mcptt-floor-request (step 5) and
-// an SDP offer of its own (step 7). The leg's user is the constituent group, its floor participant in the
+// an SDP offer of its own (step 7). A chat temporary group session does the same (clause 10.1.2.4.1.1 step 11 b) and
+// clause 10.1.2.4.1.1A). The leg's user is the constituent group, its floor participant in the
 // arbitration; in 'G: Initialising' its final SIP response is awaited (TS 24.380 clause 6.3.4.8.1), and the floor
 // request its 200 (OK) announces with "floor-taken" (2xx step 3).
 void McServer::invite_non_controlling(const std::shared_ptr<Session> &session) {
-  if (!current_session(session) || !session->temporary_group || session->chat) return;
+  if (!current_session(session) || !session->temporary_group) return;
   const auto held = regroups_.find(session->group);
   if (held == regroups_.end()) return;
   for (const auto &group : held->second.groups) {
@@ -66,7 +69,7 @@ void McServer::invite_non_controlling(const std::shared_ptr<Session> &session) {
       if (session->floor_initialising) leg->constituent = group;
       negotiate_priority(*leg, group_profile(session->group), std::uint8_t{99});
       McpttInfo info;
-      info.session_type = "prearranged";
+      info.session_type = session->chat ? "chat" : "prearranged";
       info.request_uri = group;
       info.calling_group = session->group;
       info.calling_user = session->initiator;
@@ -283,6 +286,9 @@ bool McServer::non_controlling_request(const SipMessage &message, const std::str
 // and 12, invite_member) and the controlling function is answered once one has accepted (complete_setup, the
 // controlling function's leg as the originator). The 200 (OK) carries <mcptt-called-party-id> the constituent group
 // (clause 6.3.4.2.2.2 step 8) and the function's PSI (step 4, the engine's P-Asserted-Identity).
+// A chat temporary group session (clauses 10.1.2.5.1.2 and 10.1.2.5.1.3): an ongoing call is joined the same way;
+// without one the function invites nobody and answers 200 (OK) at once, and the group's clients join its call
+// themselves (clause 10.1.2.5.1.5, temporary_chat_join).
 // TS 24.379 6.3.4.2.1 p1 1)a), 2)a), 2)b), 2)c); TS 24.379 6.3.4.2.2.2 p1 1), 2), 2)#2, 3), 4), 5)a), 5)b), 6), 7):
 // the non-controlling function's answer to the controlling function (its addresses, "mc_floor_ssrc" and fmtp;
 // Session-Expires refresher uac, Require timer, its PSI, Contact tags, Warnings, tdialog).
@@ -306,7 +312,7 @@ SipResponse McServer::non_controlling_invite(const SipMessage &message, const st
   if (const auto found = sessions_.find(group);
       found != sessions_.end() && !group_session_releasing(found->second->dialogs, ended_here_))
     session = found->second;
-  if (session && (session->non_controlling || session->private_call || session->chat)) {
+  if (session && (session->non_controlling || session->private_call)) {
     // Already in a temporary group session: the group is a constituent of one at a time.
     response.status_code = 486;
     return response;
@@ -322,8 +328,10 @@ SipResponse McServer::non_controlling_invite(const SipMessage &message, const st
     return response;
   }
   const bool merged = session != nullptr;
+  const bool chat = info.session_type == "chat";
   if (!merged) {
     session = std::make_shared<Session>();
+    session->chat = chat;
     session->group = group;
     session->uri = session_service_ + ";mcptt-session=" + random_id();
     session->initiator = info.calling_user;
@@ -442,6 +450,18 @@ SipResponse McServer::non_controlling_invite(const SipMessage &message, const st
   }
   answer_info.floor_state = link_state(false);
   ok.parts = priority_parts(answer_info);
+  if (chat) {
+    replace_released_session(session, "");
+    sessions_[group] = session;
+    add_leg(link);
+    event("non_controlling_call_created", {{"group_id", group},
+                                           {"temporary_group_id", info.calling_group},
+                                           {"server", peer},
+                                           {"chat", true},
+                                           {"priority", priority_name(session->priority)},
+                                           {"session_uri", session->uri}});
+    return ok;
+  }
   link->origin = true;
   link->awaiting_answer = true;
   link->answer = ok;
@@ -507,8 +527,9 @@ bool McServer::link_offer_refused(const SipMessage &message, SipResponse &respon
 // regroup notice a participating function passes on). MCVideo alike (TS 24.281 clauses 9.2.1.3.1.1 and 9.2.1.5.5).
 // Not for a request with an emergency, imminent peril or alert indication: clause 6.3.4.1.4 step 4 gives the
 // non-controlling function's INVITE none of them, so such a call is sent to the controlling function as before.
+// A chat group call goes the same way (clause 10.1.2.3.1.1, the same condition; clauses 10.1.2.5.1.5 and 10.1.2.5.1.8).
 std::string McServer::constituent_function(const McpttInfo &info) const {
-  if (info.session_type != "prearranged" || info.associated_group.empty()) return {};
+  if ((info.session_type != "prearranged" && info.session_type != "chat") || info.associated_group.empty()) return {};
   if (info.emergency || info.imminent_peril || info.alert) return {};
   const auto held = regroups_.find(info.request_uri);
   if (held == regroups_.end() ||
@@ -530,7 +551,7 @@ std::string McServer::constituent_function(const McpttInfo &info) const {
 // (404). The requests constituent_function leaves to the controlling function (an emergency, imminent peril or alert
 // indication) are not concerned.
 bool McServer::associated_function_unknown(const McpttInfo &info) {
-  if (info.session_type != "prearranged" || info.associated_group.empty()) return false;
+  if ((info.session_type != "prearranged" && info.session_type != "chat") || info.associated_group.empty()) return false;
   if (info.emergency || info.imminent_peril || info.alert) return false;
   const auto held = regroups_.find(info.request_uri);
   if (held == regroups_.end() ||
@@ -554,10 +575,15 @@ bool McServer::associated_function_unknown(const McpttInfo &info) {
 // <mcptt-calling-user-id> the user, its functional alias, and <required> "true" when the group document has
 // required members. The client is answered when the controlling function has (temporary_origin_answered, or
 // link_gone when it refuses). Returns true when `response` is the answer.
+//
+// A chat group call (clause 10.1.2.5.1.8, the same steps): the user may be affiliated implicitly (step 8), a refused
+// one is not authorised to join (step 7, warning 106), and the group's call, when it is ongoing, is joined here (clause
+// 10.1.2.5.1.5, temporary_chat_join).
 bool McServer::temporary_origin_request(const SipMessage &message, User &user, const McpttInfo &info,
                                         SipResponse &response) {
   // MCVideo: TS 24.281 clause 9.2.1.5.5, the same steps.
-  if (info.session_type != "prearranged" || info.associated_group.empty()) return false;
+  const bool chat = info.session_type == "chat";
+  if ((info.session_type != "prearranged" && !chat) || info.associated_group.empty()) return false;
   const auto &group = info.associated_group;
   const auto mapped = regrouped_.find(group);
   if (mapped == regrouped_.end() || mapped->second != info.request_uri || !group_controller(group).empty()) return false;
@@ -565,6 +591,9 @@ bool McServer::temporary_origin_request(const SipMessage &message, User &user, c
   if (peer.empty() || !peers_.contains(peer)) return false;
   // With trusted mutual aid the partner invites the members itself: the client joins the partner's call directly.
   if (is_partner(peer) && peers_.at(peer).mutual_aid != ServicePeer::MutualAid::groups) return false;
+  // The participating function of a user served here sends an emergency or imminent peril call to the controlling
+  // function itself (constituent_function).
+  if (user.peer.empty() && (info.emergency || info.imminent_peril || info.alert)) return false;
   const auto refuse = [&](int status, std::optional<Warning> warning, const char *reason) {
     response.status_code = status;
     if (warning)
@@ -589,8 +618,11 @@ bool McServer::temporary_origin_request(const SipMessage &message, User &user, c
   if (profile.value("disabled", false)) return refuse(403, Warning::group_disabled, "group disabled");
   if (!member(profile, user.id)) return refuse(403, Warning::not_group_member, "not a member");
   // The clause covers the case "when a prearranged group session is not ongoing".
+  std::shared_ptr<Session> ongoing;
   if (const auto found = sessions_.find(group);
       found != sessions_.end() && !group_session_releasing(found->second->dialogs, ended_here_))
+    ongoing = found->second;
+  if (ongoing && (!chat || ongoing->nc_origin_pending))
     return refuse(486, std::nullopt, "a call of the group is ongoing");
   if (!message.remote_media || message.remote_media->control == MediaControl::none)
     return refuse(488, std::nullopt, "media");
@@ -599,13 +631,23 @@ bool McServer::temporary_origin_request(const SipMessage &message, User &user, c
   policy["protect_floor"] = profile.value("protect_floor", false);
   auto own = info; // the request as one on the group itself
   own.request_uri = group;
-  if (!group_call_admitted(message, user, own, nullptr, profile, policy, response)) return true; // 488, 119, 112
-  if (!affiliated_through(user.id, group)) return refuse(403, Warning::not_affiliated, "not affiliated");
+  if (chat && !policy_allows(policy, "join_members", user.id))
+    return refuse(403, Warning::chat_join_not_authorised, "not authorised to join");
+  if (!group_call_admitted(message, user, own, ongoing, profile, policy, response)) return true; // 488, 119, 112
+  ImplicitAffiliation implicit;
+  if (!affiliated_through(user.id, group) &&
+      !(chat && user.peer.empty() && implicitly_affiliate(user, group, profile, response, implicit)))
+    return refuse(403, Warning::not_affiliated, "not affiliated");
   if (offered_floor_ssrc_refused(user, policy.value("protect_floor", false), message.remote_media->floor_ssrc))
     return refuse(488, std::nullopt, "floor SSRC");
+  if (ongoing) {
+    temporary_chat_join(message, user, own, ongoing, profile, info.request_uri, response);
+    return true;
+  }
 
   auto session = std::make_shared<Session>();
   session->group = group;
+  session->chat = chat;
   session->uri = session_service_ + ";mcptt-session=" + random_id();
   session->initiator = user.id;
   session->policy = policy;
@@ -620,6 +662,7 @@ bool McServer::temporary_origin_request(const SipMessage &message, User &user, c
   // of the group's clients relayed as Floor Request messages): the client asks for the floor once it is answered.
   const auto origin = group_call_leg(message, user, own, session, profile, true, false, std::nullopt, response);
   if (!origin) return true;
+  origin->call_group = info.request_uri;
   // The client's leg is registered first, so that the link's media ports are others (media_offset).
   add_leg(origin);
   std::shared_ptr<Leg> link;
@@ -634,7 +677,7 @@ bool McServer::temporary_origin_request(const SipMessage &message, User &user, c
   link->local = peer_local_media(link->local, peer);
   negotiate_priority(*link, profile, std::uint8_t{99});
   McpttInfo out;
-  out.session_type = "prearranged";
+  out.session_type = info.session_type;
   out.request_uri = info.request_uri;
   out.calling_group = group;
   out.calling_user = user.id;
@@ -645,7 +688,7 @@ bool McServer::temporary_origin_request(const SipMessage &message, User &user, c
   if (!info.functional_alias.empty() &&
       (!user.peer.empty() || functional_alias_active(info.functional_alias, user.id)))
     out.functional_alias = info.functional_alias;
-  if (!policy.value("required_members", std::vector<std::string>{}).empty()) out.required = true;
+  if (!chat && !policy.value("required_members", std::vector<std::string>{}).empty()) out.required = true;
   auto headers = function_headers(peer);
   headers.push_back({"Contact", focus_contact(*session)});
   headers.push_back({"Accept-Contact", feature_accept()});
@@ -685,6 +728,43 @@ bool McServer::temporary_origin_request(const SipMessage &message, User &user, c
 }
 
 //------------------------------------------------------------------------------
+// TS 24.379 clause 10.1.2.5.1.5: a client of the group joins the chat temporary group session through the group's call
+// here, this function acting "as a controlling MCPTT function towards the MCPTT client" (clause 10.1.2.4.1.1): the
+// session identity of its 200 (OK) is this function's own (step 1), and warning 148 tells of the regrouping. A call
+// left by the temporary group session (link_gone) is joined as well: the next call on the temporary group takes it in.
+void McServer::temporary_chat_join(const SipMessage &message, const User &user, const McpttInfo &own,
+                                   const std::shared_ptr<Session> &session, const Json &profile,
+                                   const std::string &temporary, SipResponse &response) {
+  if (has_leg(*session, user.id)) {
+    response.status_code = 486;
+    return;
+  }
+  if (participants_reached(*session)) {
+    response.status_code = 486;
+    response.headers = {{"Warning", warning_value(warn(Warning::too_many_participants))}};
+    return;
+  }
+  const auto leg = group_call_leg(message, user, own, session, profile, false, false, std::nullopt, response);
+  if (!leg) return;
+  leg->call_group = temporary;
+  McpttInfo answer;
+  answer.calling_user = user.id;
+  answer.calling_group = temporary;
+  populate_priority(answer, call_priority(*session));
+  response.status_code = 200;
+  response.local_media = initial_answer_media(*leg);
+  response.contact_uri = session->uri;
+  response.focus = true;
+  response.parts = priority_parts(answer);
+  response.headers = {{"Warning", warning_value(warn(Warning::regrouped))}};
+  add_leg(leg);
+  event("non_controlling_chat_joined", {{"group_id", session->group},
+                                        {"temporary_group_id", temporary},
+                                        {"user_id", user.id},
+                                        {"session_uri", session->uri}});
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clause 10.1.1.5.5, "Upon receipt of a SIP 2xx response to the SIP INVITE request sent to the controlling
 // MCPTT function": the client is answered 200 (OK) with warning 148 (step 2), this function acts as the
 // non-controlling function (step 3, the floor control server interface of TS 24.380 clause 6.5) and invites the
@@ -702,6 +782,14 @@ void McServer::temporary_origin_answered(const std::shared_ptr<Leg> &link, const
 }
 
 //------------------------------------------------------------------------------
+// Whether the user takes part in the temporary group session through a constituent group's call here.
+bool McServer::participates_here(const std::string &id, const std::string &temporary) const {
+  return !temporary.empty() && std::any_of(sessions_.begin(), sessions_.end(), [&](const auto &entry) {
+    return entry.second->nc_temporary == temporary && has_leg(*entry.second, id);
+  });
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clause 10.1.1.4.2 with clause 6.3.4.1.4: an INVITE from the non-controlling function of a constituent
 // group (the isfocus media feature tag in its Contact header field) for a temporary group this server controls,
 // naming the constituent group in <mcptt-calling-group-id>: a client of that group placed a call on the temporary
@@ -716,7 +804,9 @@ bool McServer::constituent_request(const SipMessage &message, const std::string 
   } catch (const std::exception &) {
     return false;
   }
-  if (info.calling_group.empty() || info.request_uri.empty() || info.session_type != "prearranged") return false;
+  if (info.calling_group.empty() || info.request_uri.empty() ||
+      (info.session_type != "prearranged" && info.session_type != "chat"))
+    return false;
   const auto held = regroups_.find(info.request_uri);
   if (held == regroups_.end() || !session_of_functions(held->second) || !held->second.controlling) return false;
   response = constituent_invite(message, peer, info);
@@ -731,7 +821,7 @@ bool McServer::constituent_request(const SipMessage &message, const std::string 
 // (step 14 e)), in 'G: Initialising' (TS 24.380 clause 6.3.4.8); the leg of the calling function is the originator's
 // side and the constituent group's floor participant; the 200 (OK) goes to it at once (step 14 f) ii) to iv)) and
 // the other constituent groups are invited: those controlled elsewhere through their non-controlling functions
-// (step 14 f) i), invite_non_controlling), the members of those controlled here directly (fanout). With a call on
+// (step 14 f) i), invite_non_controlling), the members of those controlled here directly (fanout; a chat call invites no member, clause 10.1.2.4.1.1). With a call on
 // the temporary group ongoing, the constituent group joins it. An emergency, imminent peril or alert indication is
 // refused: clause 6.3.4.1.4 step 4 gives this INVITE none.
 SipResponse McServer::constituent_invite(const SipMessage &message, const std::string &peer, const McpttInfo &info) {
@@ -761,11 +851,15 @@ SipResponse McServer::constituent_invite(const SipMessage &message, const std::s
     return refuse(404, std::nullopt, "group document");
   }
   if (profile.value("disabled", false)) return refuse(403, Warning::group_disabled, "group disabled");
+  // Clause 6.3.5.2 steps 5c and 5d, as for a client's request (group_call_type_allowed).
+  const bool chat = info.session_type == "chat";
+  if (chat != (profile.value("type", std::string("prearranged")) == "chat"))
+    return refuse(404, chat ? Warning::prearranged_group_mismatch : Warning::chat_group_mismatch, "call type");
   std::shared_ptr<Session> session;
   if (const auto found = sessions_.find(group);
       found != sessions_.end() && !group_session_releasing(found->second->dialogs, ended_here_))
     session = found->second;
-  if (session && (session->chat || has_leg(*session, constituent)))
+  if (session && has_leg(*session, constituent))
     return refuse(486, std::nullopt, "the constituent group is in the call already");
   auto policy = group_call_policy(profile);
   policy["protect_floor"] = profile.value("protect_floor", false);
@@ -787,6 +881,7 @@ SipResponse McServer::constituent_invite(const SipMessage &message, const std::s
     session->uri = session_service_ + ";mcptt-session=" + random_id();
     session->initiator = info.calling_user;
     session->initiator_alias = info.functional_alias;
+    session->chat = chat;
     session->policy = policy;
     session->created = session->last_media = session->normal_since = monotonic_ms();
     session->members = profile.at("members").get<std::vector<std::string>>();
@@ -926,7 +1021,8 @@ void McServer::move_floor_queue(Session &session) {
 // TS 24.379 clause 10.1.1.5.2.4: the controlling function's BYE (or final failure) ends the temporary group session
 // for the non-controlling function. A call that was joined to it goes on (the release policy of clause 6.3.8.1
 // keeps it): its floor control is the group's own again (TS 24.380 clause 6.5.4.16, a new general floor control in
-// 'G: Floor Idle' with Floor Idle to every client); a call started for it is released. TS 24.379 10.1.1.5.2.1 p4:
+// 'G: Floor Idle' with Floor Idle to every client); a call started for it is released, unless it is a chat call, which
+// goes on while two of its clients are left (clause 10.1.2.5.1.4 step 1, clause 6.3.8.1). TS 24.379 10.1.1.5.2.1 p4:
 // the non-controlling function changes back to the controlling mode on the controlling function's BYE.
 void McServer::link_gone(const std::shared_ptr<Leg> &leg, const std::shared_ptr<Session> &session) {
   legs_.erase(leg->dialog);
@@ -968,10 +1064,17 @@ void McServer::link_gone(const std::shared_ptr<Leg> &leg, const std::shared_ptr<
     // TS 24.379 clause 6.3.3.5: acting as the controlling function of the group's call, its TNG3 starts.
     session->normal_since = monotonic_ms();
     event("non_controlling_origin_refused", {{"group_id", session->group}, {"temporary_group_id", temporary}});
+    if (session->chat) {
+      // Clause 10.1.2.5.1.8 NOTE 4: the chat call goes on, and its client is answered at once.
+      for (const auto &other : session_legs(*session))
+        if (std::exchange(other->awaiting_answer, false)) answer_leg(other, other->answer);
+      return;
+    }
     schedule([this, session] { fanout(session, session->initiator); });
     return;
   }
-  if (session->nc_merged) {
+  const auto clients = session->dialogs.size();
+  if (session->nc_merged || (session->chat && clients >= 2)) {
     session->nc_merged = false;
     session->arbitrator = make_media_control(session->members, floor_options());
     if (talker && has_leg(*session, *talker)) {

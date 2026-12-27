@@ -146,8 +146,9 @@ bool McServer::invite_trusted_members(const std::shared_ptr<Session> &session, c
       }
   held->second.named[group] = {named.begin(), named.end()};
   event("trusted_members", {{"group_id", group}, {"regroup", session->group}, {"partner", peer}, {"users", named}});
+  // A chat call's members join it themselves.
   for (const auto &id : named) {
-    if (!target_user(id)) continue;
+    if (session->chat || !target_user(id)) continue;
     held->second.affiliated.insert(id);
     if (std::find(session->members.begin(), session->members.end(), id) == session->members.end())
       session->members.push_back(id);

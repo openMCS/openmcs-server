@@ -157,6 +157,19 @@ def body(lab):
              lambda: all(lab.ids[user] in followed() for user in ('carol', 'bob')))  # fmt: skip
     release(lab, 'ICF-08', 'bob', 'patrol', 'b')
     lab.wait('ICF-08 carol is told that bob has not', lambda: lab.ids['bob'] not in followed())
+    # Which aliases a user of the other system has, for a user with the right to ask (clause 9A.2.2.2.9).
+    carol, bob = lab.ids['carol'], lab.ids['bob']
+    watched = lambda one, other: (lab.status(one).get('user_aliases') or {}).get(other)
+    lab.command('dave', f'fa watch {carol}')
+    lab.wait('ICF-13 dave is told the aliases of carol', lambda: watched('dave', carol) == {
+        alias('duty', 'a'): 'activated', alias('patrol', 'b'): 'activated'})  # fmt: skip
+    release(lab, 'ICF-13', 'carol', 'patrol', 'b')
+    lab.wait('ICF-13 dave is told of the change', lambda: watched('dave', carol) == {alias('duty', 'a'): 'activated'})
+    hold(lab, 'ICF-13', 'carol', 'patrol', 'b')
+    lab.command('carol', f'fa watch {bob}')
+    lab.wait('ICF-13 carol is told that bob has none', lambda: watched('carol', bob) == {})
+    lab.command('alice', f'fa watch {bob}')
+    lab.wait('ICF-13 alice may not ask', lambda: lab.status('alice').get('user_aliases_result') == {'user': bob, 'status': 403})
     # What the owner does not give the partner's users, and an alias nobody has.
     lab.command('alice', f'fa activate {alias("closed", "b")}')
     lab.wait('ICF-09 closed of system b is refused to alice', told(lab, 'alice', 'activate', alias('closed', 'b'), 'refused'))

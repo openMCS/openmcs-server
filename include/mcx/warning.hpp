@@ -77,7 +77,6 @@ enum class Warning {
   transfer_not_authorised,               // code 170 in TS 24.379 table 4.4.2-2 (MCPTT only)
   forwarding_not_authorised,             // code 173 in TS 24.379 table 4.4.2-2 (MCPTT only)
   call_forwarded,                        // code 175 in TS 24.379 table 4.4.2-2 (MCPTT only)
-  call_forwarded_migration,              // code 191 in TS 24.379 table 4.4.2-2 (MCPTT only)
   adhoc_initiation_not_authorised,       // code 185 in TS 24.379 and TS 24.281 table 4.4.2-2
   adhoc_not_supported,                   // code 186 in TS 24.379 and TS 24.281 table 4.4.2-2
   adhoc_participants_unknown,            // code 187 in TS 24.379 and TS 24.281 table 4.4.2-2
@@ -121,6 +120,8 @@ enum class Warning {
   // Added with the required members at the non-controlling function (TS 24.379 and TS 24.281 clause 10.1.1.5.2.2 /
   // 9.2.1.5.2.2 p6): recognised in a client's refusal, never sent by the server.
   participates_elsewhere, // code 196 in TS 24.379 table 4.4.2-2, 195 in TS 24.281 table 4.4.2-2
+  // Added with migration (TS 24.379 clause 11.1.1.3.2 step 4a).
+  call_forwarded_migration, // code 191 in TS 24.379 table 4.4.2-2 (MCPTT only)
 };
 
 //------------------------------------------------------------------------------

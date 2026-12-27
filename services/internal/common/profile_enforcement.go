@@ -129,6 +129,7 @@ func applyProfile(user User, doc profileXML) User {
 	user.RecommendAffiliation = rights["allow-recommend-to-affiliate-other-users"]
 	user.AliasManagement = rights["allow-create-delete-user-alias"]
 	user.Groups, user.MaxAffiliations, user.RemoteGroupSelection, user.ImplicitAffiliations = nil, 0, nil, nil
+	user.MigrateTo = nil
 	if on := doc.OnNetwork; on != nil {
 		user.MaxAffiliations = profileLimit(on.MaxAffiliationsN2)
 		if on.ImplicitAffiliations != nil {
@@ -139,6 +140,12 @@ func applyProfile(user User, doc profileXML) User {
 		if on.AnyExt != nil && on.AnyExt.RemoteSelection != nil {
 			for _, entry := range on.AnyExt.RemoteSelection.Entries {
 				user.RemoteGroupSelection = append(user.RemoteGroupSelection, entry.URI)
+			}
+		}
+		if on.AnyExt != nil {
+			for _, partner := range on.AnyExt.MigratablePartners {
+				system := strings.TrimSpace(partner.SystemID)
+				user.MigrateTo = append(user.MigrateTo, strings.ToLower(system[strings.Index(system, ":")+1:]))
 			}
 		}
 		if on.GroupInfo != nil {

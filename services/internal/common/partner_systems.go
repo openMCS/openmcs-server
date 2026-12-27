@@ -9,9 +9,11 @@
 package common
 
 import (
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -34,6 +36,94 @@ type PartnerSystem struct {
 	// TS 33.180 clause 11.1.2.2: the KMS of the partner's GMS, whose certificate this system's KMS serves
 	// (security.external_kms_certificates). Empty: no group keys are exchanged.
 	KMS string `json:"kms,omitempty"`
+
+	// Migration (TS 33.180 clause 5.1.4.2): the issuer of the partner's IdMS, its token endpoint being "/token" under
+	// it, and the PEM file of the public key it signs with, provisioned out of band. Without the key no user of the
+	// partner signs in here; without the issuer no user of this system does there.
+	Issuer      string `json:"issuer,omitempty"`
+	IDMSKeyFile string `json:"idms_key_file,omitempty"`
+	idmsKey     *rsa.PublicKey
+	// The rest of the partner's MCS UE initial configuration, given to the users who may migrate there (TS 24.484
+	// clause 8.3.2.1 item 10 g xii): as the values of the same names of this configuration.
+	OAuthClientID string        `json:"oauth_client_id,omitempty"`
+	ServiceURI    string        `json:"service_uri,omitempty"`
+	Endpoints     Endpoints     `json:"endpoints,omitzero"`
+	UEInitConfig  *UEInitConfig `json:"ue_init_config,omitempty"`
+}
+
+// ------------------------------------------------------------------------------
+// TS 24.484 clause 8.3.2.7: the identity of a partner MCPTT system in <PartnerMCPTTSystemId>, a URI of its domain.
+func partnerSystemID(domain string) string { return "sip:" + strings.ToLower(domain) }
+
+// ------------------------------------------------------------------------------
+// Helper: the partner system of a domain; nil for none.
+func (cfg Config) partnerByDomain(domain string) *PartnerSystem {
+	for index := range cfg.PartnerSystems {
+		if strings.EqualFold(cfg.PartnerSystems[index].Domain, domain) {
+			return &cfg.PartnerSystems[index]
+		}
+	}
+	return nil
+}
+
+// ------------------------------------------------------------------------------
+// TS 24.484 clause 8.3.2.1 item 10 g xii: the <MigratablePartnerMCPTTSystemInfo> of a user: each system with its MCS UE
+// initial configuration, for any UE.
+func (cfg Config) migratablePartners(user User) []migratablePartnerXML {
+	var out []migratablePartnerXML
+	for _, domain := range user.MigrateTo {
+		partner := cfg.partnerByDomain(domain)
+		if partner == nil {
+			continue // refused by validateMigration
+		}
+		there := Config{Domain: partner.Domain, Issuer: partner.Issuer, OAuthClientID: partner.OAuthClientID,
+			ServiceURI: partner.ServiceURI, Endpoints: partner.Endpoints, UEInitConfig: partner.UEInitConfig}
+		out = append(out, migratablePartnerXML{SystemID: partnerSystemID(partner.Domain), UE: there.ueInitConfigXML()})
+	}
+	return out
+}
+
+// ------------------------------------------------------------------------------
+// Helper: checks what a user has to do with migration.
+func (cfg Config) validateMigration(user User) error {
+	for _, domain := range user.MigrateTo {
+		partner := cfg.partnerByDomain(domain)
+		if partner == nil || partner.Issuer == "" || partner.OAuthClientID == "" || partner.ServiceURI == "" ||
+			partner.Endpoints.CMS == "" || partner.Endpoints.GMS == "" || partner.Endpoints.KMS == "" {
+			return fmt.Errorf("user %q may migrate to %q, which is no partner system with issuer, oauth_client_id, "+
+				"service_uri and the endpoints cms, gms and kms", user.MCPTTID, domain)
+		}
+	}
+	if user.PrimaryMCPTTID == "" {
+		return nil
+	}
+	if partner := cfg.partnerOf(user.PrimaryMCPTTID); partner == nil || partner.IDMSKeyFile == "" {
+		return fmt.Errorf("user %q: primary_mcptt_id needs a partner system with an idms_key_file", user.MCPTTID)
+	}
+	for _, other := range cfg.Users {
+		if other.PrimaryMCPTTID == user.PrimaryMCPTTID && other.MCPTTID != user.MCPTTID {
+			return fmt.Errorf("two accounts for %q", user.PrimaryMCPTTID)
+		}
+	}
+	return nil
+}
+
+// ------------------------------------------------------------------------------
+// Helper: reads the keys of the partners' IdMSs; only the IdMS needs them.
+func (cfg *Config) loadPartnerKeys() error {
+	cfg.PartnerSystems = slices.Clone(cfg.PartnerSystems)
+	for index := range cfg.PartnerSystems {
+		partner := &cfg.PartnerSystems[index]
+		if partner.IDMSKeyFile == "" {
+			continue
+		}
+		key, err := LoadRSAPublicKey(partner.IDMSKeyFile)
+		if err != nil {
+			return fmt.Errorf("partner system %q: idms_key_file: %w", partner.Domain, err)
+		}
+		partner.idmsKey = key
+	}
+	return nil
 }
 
 // ------------------------------------------------------------------------------
@@ -71,6 +161,13 @@ func (cfg Config) validatePartnerSystems() error {
 			return fmt.Errorf("partner_systems: invalid, repeated or own domain %q", partner.Domain)
 		}
 		seen[domain] = true
+		if (partner.Issuer != "" && (!strings.HasPrefix(partner.Issuer, "https://") || partner.Issuer == cfg.Issuer)) ||
+			(partner.IDMSKeyFile != "" && partner.Issuer == "") {
+			return fmt.Errorf("partner system %q: the IdMS needs an https issuer other than this system's", domain)
+		}
+		if err := partner.UEInitConfig.validate(); err != nil {
+			return fmt.Errorf("partner system %q: %w", domain, err)
+		}
 		if partner.GMS == "" {
 			continue
 		}

@@ -50,6 +50,13 @@ func (svc *service) routesIDMS(mux *http.ServeMux) {
 	}
 }
 
+// The scopes of TS 33.180 tables B.4.2.2-1 and B.7.4-1 (location management: OpenMCS).
+var supportedScopes = []string{"openid", "3gpp:mc:ptt_service", "3gpp:mc:data_service", "3gpp:mc:ptt_key_management_service", "3gpp:mc:data_key_management_service",
+	"3gpp:mc:video_service", "3gpp:mc:video_key_management_service",
+	"3gpp:mc:ptt_config_management_service", "3gpp:mc:video_config_management_service", "3gpp:mc:data_config_management_service",
+	"3gpp:mc:ptt_group_management_service", "3gpp:mc:video_group_management_service", "3gpp:mc:data_group_management_service",
+	"3gpp:mc:location_management_service"}
+
 // ------------------------------------------------------------------------------
 // OpenID Connect Discovery 1.0 section 3: the IdM server's provider metadata: its endpoints, the authorization code
 // flow with S256 PKCE, the MC scopes (TS 33.180 table B.4.2.2-1) and the grant types it accepts.
@@ -59,12 +66,8 @@ func (svc *service) discovery(writer http.ResponseWriter, _ *http.Request) {
 		"jwks_uri": svc.cfg.Issuer + "/jwks", "response_types_supported": []string{"code"},
 		"subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"},
 		"code_challenge_methods_supported": []string{"S256"}, "acr_values_supported": []string{acrPassword},
-		"scopes_supported": []string{"openid", "3gpp:mc:ptt_service", "3gpp:mc:data_service", "3gpp:mc:ptt_key_management_service", "3gpp:mc:data_key_management_service",
-			"3gpp:mc:video_service", "3gpp:mc:video_key_management_service",
-			"3gpp:mc:ptt_config_management_service", "3gpp:mc:video_config_management_service", "3gpp:mc:data_config_management_service",
-			"3gpp:mc:ptt_group_management_service", "3gpp:mc:video_group_management_service", "3gpp:mc:data_group_management_service",
-			"3gpp:mc:location_management_service"},
-		"grant_types_supported": []string{"authorization_code", "refresh_token", "client_credentials"},
+		"scopes_supported":      supportedScopes,
+		"grant_types_supported": []string{"authorization_code", "refresh_token", "client_credentials", grantTokenExchange, grantJWTBearer},
 	})
 }
 
@@ -331,6 +334,15 @@ func (svc *service) token(writer http.ResponseWriter, request *http.Request) {
 		svc.clientCredentialsGrant(writer, request)
 		return
 	}
+	// TS 33.180 annex B.7: partner systems (idms_partners.go).
+	switch request.Form.Get("grant_type") {
+	case grantTokenExchange:
+		svc.tokenExchangeGrant(writer, request)
+		return
+	case grantJWTBearer:
+		svc.jwtBearerGrant(writer, request)
+		return
+	}
 	// RFC 6749 section 5.2: an unknown grant type is "unsupported_grant_type"; a request without a grant type or a
 	// parameter of table B.4.2.4-1 "invalid_request"; a code, client, redirect URI or verifier that does not match
 	// "invalid_grant".
@@ -385,7 +397,7 @@ func (svc *service) introspect(writer http.ResponseWriter, request *http.Request
 		writeJSON(writer, http.StatusOK, map[string]bool{"active": false})
 		return
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"active": true, "sub": claims.Subject, "mc_id": claims.MCID, "mcptt_id": claims.MCPTTID, "mcdata_id": claims.MCDataID, "mcvideo_id": claims.MCVideoID, "sip_uri": claims.SIPURI, "client_id": claims.ClientID, "mc_client_id": claims.MCClientID, "scope": claims.Scope, "exp": claims.Expires})
+	writeJSON(writer, http.StatusOK, map[string]any{"active": true, "sub": claims.Subject, "mc_id": claims.MCID, "mcptt_id": claims.MCPTTID, "mcdata_id": claims.MCDataID, "mcvideo_id": claims.MCVideoID, "sip_uri": claims.SIPURI, "client_id": claims.ClientID, "mc_client_id": claims.MCClientID, "scope": claims.Scope, "exp": claims.Expires, "primary_mcptt_id": claims.PrimaryMCPTTID})
 }
 
 // ------------------------------------------------------------------------------

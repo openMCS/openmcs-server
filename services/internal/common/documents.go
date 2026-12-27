@@ -59,12 +59,16 @@ type publicUser struct {
 	// <allow-trigger-remote-floor-request> (TS 24.484 clause 8.3.2.7).
 	TriggerRemoteFloorRequest bool `json:"trigger_remote_floor_request,omitempty"`
 	// <RemoteGroupSelectionURIList> (TS 24.484 clause 8.3.2.1 item 10 g i)).
-	RemoteGroupSelection []string        `json:"remote_group_selection,omitempty"`
-	MCDataID             string          `json:"mcdata_id,omitempty"`
-	MCData               *MCDataPolicy   `json:"mcdata,omitempty"`
-	MCVideoID            string          `json:"mcvideo_id,omitempty"`
-	MCVideo              map[string]any  `json:"mcvideo,omitempty"`
-	Location             *LocationPolicy `json:"location,omitempty"`
+	RemoteGroupSelection []string `json:"remote_group_selection,omitempty"`
+	// The partner systems the user may migrate to, by domain (TS 24.379 clause 7A.6.1 step 1), and the MCPTT ID in the
+	// primary system of a partner's user (clause 7A.3.3).
+	MigrateTo      []string        `json:"migrate_to,omitempty"`
+	PrimaryMCPTTID string          `json:"primary_mcptt_id,omitempty"`
+	MCDataID       string          `json:"mcdata_id,omitempty"`
+	MCData         *MCDataPolicy   `json:"mcdata,omitempty"`
+	MCVideoID      string          `json:"mcvideo_id,omitempty"`
+	MCVideo        map[string]any  `json:"mcvideo,omitempty"`
+	Location       *LocationPolicy `json:"location,omitempty"`
 	// TS 24.484 clause 8.3.2.1 item 8g: the user profile's <MissionCriticalOrganization> (the system's organisation),
 	// which the servers send as <mc-org> (TS 24.379 clauses 6.3.3.1.12 and 6.3.3.1.23).
 	Organization string `json:"organization,omitempty"`
@@ -778,7 +782,7 @@ func (svc *service) getInternalUser(writer http.ResponseWriter, request *http.Re
 	writeJSON(writer, http.StatusOK, publicUser{ProfileIndex: active, MCID: user.MCID, MCPTTID: user.MCPTTID, SIPURI: user.SIPURI, ClientID: user.ClientID, Groups: user.Groups, PrivateCall: user.PrivateCall, AdhocCall: user.AdhocCall, GroupCall: user.GroupCall,
 		FunctionalAliasTakeover: user.FunctionalAliasTakeover, FunctionalAliasQuery: user.FunctionalAliasQuery, FunctionalAliasBinding: user.FunctionalAliasBinding, MaxAffiliations: user.MaxAffiliations, ImplicitAffiliations: user.ImplicitAffiliations,
 		RequestAffiliatedGroups: user.RequestAffiliatedGroups, AffiliateOthers: user.AffiliateOthers, RecommendAffiliation: user.RecommendAffiliation,
-		Regroup: user.Regroup, LocationWhenTalking: user.LocationWhenTalking, TriggerRemoteFloorRequest: user.TriggerRemoteFloorRequest, RemoteGroupSelection: user.RemoteGroupSelection, MCDataID: user.MCDataID, MCData: user.MCData, MCVideoID: user.MCVideoID, MCVideo: user.MCVideo, Location: user.Location, Organization: svc.cfg.organization()})
+		Regroup: user.Regroup, LocationWhenTalking: user.LocationWhenTalking, TriggerRemoteFloorRequest: user.TriggerRemoteFloorRequest, RemoteGroupSelection: user.RemoteGroupSelection, MigrateTo: user.MigrateTo, PrimaryMCPTTID: user.PrimaryMCPTTID, MCDataID: user.MCDataID, MCData: user.MCData, MCVideoID: user.MCVideoID, MCVideo: user.MCVideo, Location: user.Location, Organization: svc.cfg.organization()})
 }
 
 // ------------------------------------------------------------------------------

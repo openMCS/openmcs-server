@@ -77,7 +77,7 @@ type service struct {
 	// Service configuration documents replaced through the CMS (TS 24.484 clause 6.3.4.3), by AUID.
 	serviceConfigMu   sync.RWMutex
 	serviceConfigDocs map[string][]byte
-	notifications       *notificationServer
+	notifications     *notificationServer
 	// Requests to other services of this system (the content server, the
 	// notification server); replaced in tests.
 	serviceClient *http.Client
@@ -119,6 +119,11 @@ func NewHandlerWithKeys(role Role, cfg Config, signingKey *rsa.PrivateKey, verif
 	if role != RoleIDMS && role != RoleGMS && role != RoleCMS && role != RoleLMS && role != RoleKMS && role != RoleContent &&
 		role != RoleMsgStore && role != RoleNotification && role != RoleCredentials {
 		return nil, errors.New("unknown service role")
+	}
+	if role == RoleIDMS {
+		if err := cfg.loadPartnerKeys(); err != nil {
+			return nil, err
+		}
 	}
 	if dataDir == "" {
 		return nil, errors.New("data directory is required")

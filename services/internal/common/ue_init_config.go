@@ -179,7 +179,23 @@ func (svc *service) ueOwner(instanceID string) (User, bool) {
 // 7.2.2.7 items 14b) to 14e)) name this system's IdMS: its issuer, which the IdMS endpoints are under, and the client ID
 // of the authorization request; no <PDUSessionType> (item 14d)), as for the MC services.
 func (svc *service) ueInitConfigDocument(instanceID string) ([]byte, error) {
-	conf := svc.cfg.UEInitConfig
+	doc := svc.cfg.ueInitConfigXML()
+	doc.UEID = ueIDOf(instanceID)
+	if owner, ok := svc.ueOwner(instanceID); ok && owner.MCPTTID != "" {
+		doc.DefaultProfile = &struct {
+			UserID string `xml:"User-ID,attr"`
+			Index  int    `xml:"user-profile-index,attr"`
+		}{owner.MCPTTID, owner.profileIndex()}
+	}
+	raw, _, err := marshalUEConfig(doc)
+	return raw, err
+}
+
+// ------------------------------------------------------------------------------
+// TS 24.484 clause 7.2.1.0: the master document: this system's, or a partner's from its values
+// (Config.migratablePartners).
+func (cfg Config) ueInitConfigXML() ueInitConfigXML {
+	conf := cfg.UEInitConfig
 	if conf == nil {
 		conf = &UEInitConfig{}
 	}
@@ -189,14 +205,8 @@ func (svc *service) ueInitConfigDocument(instanceID string) ([]byte, error) {
 		}
 		return fallback
 	}
-	doc := ueInitConfigXML{Domain: svc.cfg.Domain, Name: conf.Name, UEID: ueIDOf(instanceID)}
-	if owner, ok := svc.ueOwner(instanceID); ok && owner.MCPTTID != "" {
-		doc.DefaultProfile = &struct {
-			UserID string `xml:"User-ID,attr"`
-			Index  int    `xml:"user-profile-index,attr"`
-		}{owner.MCPTTID, owner.profileIndex()}
-	}
-	on, endpoints := &doc.OnNetwork, svc.cfg.Endpoints
+	doc := ueInitConfigXML{Domain: cfg.Domain, Name: conf.Name}
+	on, endpoints := &doc.OnNetwork, cfg.Endpoints
 	endpoints.GMS, endpoints.CMS = orText(conf.GMS, endpoints.GMS), orText(conf.CMS, endpoints.CMS)
 	endpoints.KMS, endpoints.LMS = orText(conf.KMS, endpoints.KMS), orText(conf.LMS, endpoints.LMS)
 	on.Timers.T100, on.Timers.T101 = orDefault(conf.T100, 1), orDefault(conf.T101, 1)
@@ -205,7 +215,7 @@ func (svc *service) ueInitConfigDocument(instanceID string) ([]byte, error) {
 	on.HPLMN.Service.MCPTT = orText(conf.MCPTTConRef, "mcptt")
 	on.HPLMN.Service.CommonCore = orText(conf.CommonCoreConRef, "mc-common-core")
 	on.HPLMN.Service.ID = orText(conf.IDConRef, "mc-id")
-	issuer := strings.TrimSuffix(svc.cfg.Issuer, "/")
+	issuer := strings.TrimSuffix(cfg.Issuer, "/")
 	on.AppServer.AuthEndpoint, on.AppServer.TokenEndpoint = issuer+"/authorize", issuer+"/token"
 	on.AppServer.HTTPProxy = conf.HTTPProxy
 	on.AppServer.GMS, on.AppServer.CMS, on.AppServer.KMS = endpoints.GMS, endpoints.CMS, endpoints.KMS
@@ -214,7 +224,7 @@ func (svc *service) ueInitConfigDocument(instanceID string) ([]byte, error) {
 			LMS string `xml:"lms"`
 		}{endpoints.LMS}
 	}
-	on.GMSURI = orText(conf.GMSURI, svc.cfg.ServiceURI)
+	on.GMSURI = orText(conf.GMSURI, cfg.ServiceURI)
 	on.GMSRoot = strings.TrimRight(endpoints.GMS, "/") + "/xcap-root"
 	on.CMSRoot = strings.TrimRight(endpoints.CMS, "/") + "/xcap-root"
 	on.GroupCreationXUI = on.GMSRoot
@@ -225,11 +235,10 @@ func (svc *service) ueInitConfigDocument(instanceID string) ([]byte, error) {
 		}
 		return &serviceDetailsXML{IPv6Required: conf.IPv6Required, ServerURI: uri}
 	}
-	on.AnyExt.MCPTT = details(svc.cfg.ServiceURI)
-	on.AnyExt.MCVideo, on.AnyExt.MCData = details(svc.cfg.MCVideoService.ServiceURI), details(svc.cfg.MCDataService.ServiceURI)
-	on.AnyExt.MCIdM = &idmDetailsXML{IPv6Required: conf.IPv6Required, ServerURI: issuer, ClientID: svc.cfg.OAuthClientID}
-	raw, _, err := marshalUEConfig(doc)
-	return raw, err
+	on.AnyExt.MCPTT = details(cfg.ServiceURI)
+	on.AnyExt.MCVideo, on.AnyExt.MCData = details(cfg.MCVideoService.ServiceURI), details(cfg.MCDataService.ServiceURI)
+	on.AnyExt.MCIdM = &idmDetailsXML{IPv6Required: conf.IPv6Required, ServerURI: issuer, ClientID: cfg.OAuthClientID}
+	return doc
 }
 
 // ------------------------------------------------------------------------------

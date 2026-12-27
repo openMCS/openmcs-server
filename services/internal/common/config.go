@@ -155,6 +155,12 @@ type User struct {
 	SIPPassword string   `json:"sip_password,omitempty"`
 	ClientID    string   `json:"client_id"`
 	Groups      []string `json:"groups"`
+	// An account for a user of a partner system who migrates to this one (TS 23.280 clause 10.6.3): the user's MCPTT ID
+	// there. The user signs in with a security token of that system (TS 33.180 annex B.7); a password is not needed.
+	PrimaryMCPTTID string `json:"primary_mcptt_id,omitempty"`
+	// <MigratablePartnerMCPTTSystemInfo> (TS 24.484 clause 8.3.2.1 item 10 g xii): the domains of the partner systems
+	// the user may migrate to.
+	MigrateTo []string `json:"migrate_to,omitempty"`
 	// Private-call subset of the TS 24.484 user-profile ruleset; nil denies private calls.
 	PrivateCall *PrivateCallPolicy `json:"private_call,omitempty"`
 	// Ad hoc group call subset of the ruleset (<allow-adhoc-group-call>); nil denies.
@@ -799,7 +805,10 @@ func (cfg Config) Validate() error {
 	users := map[string]bool{}
 	mcpttIDs := map[string]bool{}
 	for _, user := range cfg.Users {
-		if user.Username == "" || user.Password == "" || user.MCID == "" || user.MCPTTID == "" || user.SIPURI == "" || user.ClientID == "" {
+		if err := cfg.validateMigration(user); err != nil {
+			return err
+		}
+		if user.Username == "" || (user.Password == "" && user.PrimaryMCPTTID == "") || user.MCID == "" || user.MCPTTID == "" || user.SIPURI == "" || user.ClientID == "" {
 			return errors.New("each user requires username, password, mc_id, mcptt_id, sip_uri and client_id")
 		}
 		for _, id := range user.UEs {

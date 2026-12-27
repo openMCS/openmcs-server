@@ -58,12 +58,15 @@ type account struct {
 	ClientIDs []string `json:"client_ids"`
 	MCDataID  string   `json:"mcdata_id"`
 	MCVideoID string   `json:"mcvideo_id"`
+	// User.PrimaryMCPTTID.
+	PrimaryMCPTTID string `json:"primary_mcptt_id"`
 }
 
 // ------------------------------------------------------------------------------
 // Helper: the user record of an account, with its first MC client ID.
 func (managed account) user() User {
-	user := User{Username: managed.Login, MCID: managed.MCID, MCPTTID: managed.MCPTTID, SIPURI: managed.SIPURI, MCDataID: managed.MCDataID, MCVideoID: managed.MCVideoID}
+	user := User{Username: managed.Login, MCID: managed.MCID, MCPTTID: managed.MCPTTID, SIPURI: managed.SIPURI, MCDataID: managed.MCDataID, MCVideoID: managed.MCVideoID,
+		PrimaryMCPTTID: managed.PrimaryMCPTTID}
 	if len(managed.ClientIDs) > 0 {
 		user.ClientID = managed.ClientIDs[0]
 	}

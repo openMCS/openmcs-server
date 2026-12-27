@@ -51,6 +51,8 @@ type refreshRecord struct {
 	Nonce   string    `json:"nonce"`
 	Expires time.Time `json:"expires"`
 	Retired bool      `json:"retired,omitempty"`
+	// The partner system whose security token stood for the sign-in (TS 33.180 annex B.7.4), if any.
+	Partner string `json:"partner,omitempty"`
 }
 
 type refreshStore struct {
@@ -266,7 +268,7 @@ func (svc *service) refreshGrant(writer http.ResponseWriter, request *http.Reque
 	// original one) because the OpenMCS clients check the nonce of every ID token they receive, refreshed ones
 	// included (src/security/http.cpp oidc_refresh).
 	svc.issueTokens(writer, user, scope, record.Nonce, refreshRecord{Chain: record.Chain, Login: record.Login, User: record.User,
-		ClientID: record.ClientID, Scope: record.Scope, Nonce: record.Nonce})
+		ClientID: record.ClientID, Scope: record.Scope, Nonce: record.Nonce, Partner: record.Partner})
 }
 
 // ------------------------------------------------------------------------------
@@ -310,8 +312,11 @@ func (svc *service) issueTokens(writer http.ResponseWriter, user User, scope, no
 		fail()
 		return
 	}
-	// The user signed in with a password (TS 33.180 table B.4.2.2-1); a refresh keeps the original acr.
-	idClaims.ACR = acrPassword
+	// The user signed in with a password (TS 33.180 table B.4.2.2-1), unless in a partner system; a refresh keeps the
+	// original acr.
+	if chain.Partner == "" {
+		idClaims.ACR = acrPassword
+	}
 	access, err := signToken(accessClaims, svc.signingKey)
 	if err != nil {
 		fail()

@@ -300,6 +300,17 @@ type profileOnNetworkExt struct {
 	// 24.379 clause 11.1.8.3.1 step 5).
 	TransferTargets      *profileEntryList `xml:"AllowedMCPTTIdsForCallTransfer,omitempty"`
 	TransferAliasTargets *profileEntryList `xml:"AllowedFunctionalAliasesForCallTransfer,omitempty"`
+	// Item 10 g xii).
+	MigratablePartners []migratablePartnerXML `xml:"MigratablePartnerMCPTTSystemInfo,omitempty"`
+}
+
+// ------------------------------------------------------------------------------
+// TS 24.484 clause 8.3.2.3: a partner MCPTT system the user may migrate to (MigratablePartnerMCPTTSystemInfoEntryType).
+// The schema is followed: clause 8.3.2.1 has <AccessInformationForPartnerMCPTTSystem> around the UE configuration and an
+// entry in <PartnerMCPTTSystemId>, clause 8.3.2.7 does not.
+type migratablePartnerXML struct {
+	SystemID string `xml:"PartnerMCPTTSystemId"`
+	UE       ueInitConfigXML
 }
 
 // ------------------------------------------------------------------------------
@@ -860,6 +871,15 @@ func (svc *service) servedProfileXML(user User) profileXML {
 			doc.OnNetwork.AnyExt = &profileOnNetworkExt{}
 		}
 		doc.OnNetwork.AnyExt.FunctionalAliasList = aliases
+	}
+	if partners := svc.cfg.migratablePartners(user); len(partners) > 0 {
+		if doc.OnNetwork == nil {
+			doc.OnNetwork = &profileOnNetwork{Index: "0"}
+		}
+		if doc.OnNetwork.AnyExt == nil {
+			doc.OnNetwork.AnyExt = &profileOnNetworkExt{}
+		}
+		doc.OnNetwork.AnyExt.MigratablePartners = partners
 	}
 	doc.Common.Organization = svc.cfg.organization()
 	doc.Common.AnyExt = &locationURIExt{LocationURI: svc.locationDocumentURI(user.MCPTTID, user.profileIndex())}

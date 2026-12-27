@@ -287,6 +287,16 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
     target_link_libraries(openmcx-mcptt-server PRIVATE mcx_server_core)
     target_compile_options(openmcx-mcptt-server PRIVATE -Wall -Wextra -Wpedantic)
     set_target_properties(openmcx-mcptt-server PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
+    # The MCPTT gateway server (TS 24.379 clause 6.8): class Gateway (src/gateway/gateway.hpp) on the SIP engine and the
+    # service parts, without the servers' core.
+    add_executable(openmcx-mcptt-gateway
+        src/gateway/calls.cpp
+        src/gateway/gateway.cpp
+        src/gateway/main.cpp
+        src/gateway/requests.cpp
+        src/gateway/topology.cpp)
+    target_link_libraries(openmcx-mcptt-gateway PRIVATE mcx_service_parts)
+    target_compile_options(openmcx-mcptt-gateway PRIVATE -Wall -Wextra -Wpedantic)
     # The MCVideo server: class McvideoServer (src/mcvideo/mcvideo_server.hpp) on the shared core, with
     # transmission control, the video relay, and video push and pull with this server.
     add_executable(openmcx-mcvideo-server
@@ -358,6 +368,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         # reSIProcate looks for TLS certificates in $HOME/.sipCerts and logs when it is missing.
         set_tests_properties(sip_tls sip_tcp PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}")
         # The service profiles (include/mcx/service.hpp) and the service parts (src/server/parts).
+        add_executable(test_gateway_topology tests/test_gateway_topology.cpp src/gateway/topology.cpp)
+        target_include_directories(test_gateway_topology PRIVATE src/gateway)
+        target_link_libraries(test_gateway_topology PRIVATE mcx_sip)
+        add_test(NAME gateway_topology COMMAND test_gateway_topology)
         foreach(component service location_service peers partners peer_protection alias_registry served_users settings_subscriptions affiliation_subscriptions runtime_parts service_config_client group_document_subscriber subscription_protection transmission_server)
             add_executable(test_${component} tests/test_${component}.cpp)
             target_link_libraries(test_${component} PRIVATE mcx_service_parts)
@@ -430,5 +444,5 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
                  $<TARGET_FILE:test_ims_aka_sip>)
         set_tests_properties(ims_aka_sip PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
     endif()
-    install(TARGETS openmcx-mcptt-server openmcx-mcvideo-server openmcx-mcdata-server mcx-user-db mcx-keytool RUNTIME DESTINATION bin)
+    install(TARGETS openmcx-mcptt-server openmcx-mcptt-gateway openmcx-mcvideo-server openmcx-mcdata-server mcx-user-db mcx-keytool RUNTIME DESTINATION bin)
 endif()

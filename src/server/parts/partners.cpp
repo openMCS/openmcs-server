@@ -67,6 +67,12 @@ PeerMap configured_partners(const Json &interconnection, const std::string &own_
     const auto policy = entry.value("user_policy", Json::object());
     if (!policy.is_object()) throw std::runtime_error("the user_policy of partner " + name + " is an object");
     partner.user_policy.merge_patch(policy);
+    // Partners behind one gateway have the SPK shared with it in common: one set of SRTCP contexts under one key, so
+    // that no SSRC is used twice under it (RFC 7714 section 8.4).
+    if (partner.spk_key)
+      for (const auto &[other, known] : partners)
+        if (known.spk_key && known.spk_key->csb_id == partner.spk_key->csb_id && known.spk_key->key == partner.spk_key->key)
+          partner.spk = known.spk;
     partners[domain] = std::move(partner);
   }
   return partners;

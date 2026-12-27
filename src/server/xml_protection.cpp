@@ -358,7 +358,7 @@ bool McServer::hiding_csk_owned(const SipMessage &message, const std::string &id
 // server, or the CSK of a local user while it may be used (TS 33.180 annex E.6.10).
 std::optional<xmlsec::Key> McServer::key_by_id(const SipTransmission &transmission, std::uint32_t id) const {
   if (transmission.address != core_address_) {
-    const auto peer = peer_at(transmission.address);
+    const auto peer = peer_at(transmission.address, transmission.headers);
     return peer.empty() ? std::nullopt : peer_xml_key(peer, false);
   }
   for (const auto &[sip, user] : users_)
@@ -402,7 +402,7 @@ std::vector<BodyPart> McServer::protect_incoming(const SipTransmission &transmis
       for (const auto &[sip, user] : users_)
         if (id && user.csk && user.csk->csb_id == *id && user.peer.empty() && csk_in_use(*user.csk))
           key = xmlsec::Key{user.csk->key, user.csk->csb_id, user.id};
-    } else if (const auto peer = peer_at(transmission.address); !peer.empty())
+    } else if (const auto peer = peer_at(transmission.address, transmission.headers); !peer.empty())
       key = peer_xml_key(peer, false);
     // The service authorisation's CSK is not known until the request is handled.
     if (!key && uploads) continue;

@@ -183,3 +183,26 @@ func TestPartnerGroupKey(t *testing.T) {
 		t.Errorf("a refused key: %v", err)
 	}
 }
+
+// ------------------------------------------------------------------------------
+// TS 24.482 annex A.2.1.3: a request for a partner's server through this system's HTTP proxy.
+func TestPartnerProxyTransport(t *testing.T) {
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("X-Seen", request.Host+" "+request.URL.Path+" "+request.Header.Get("Proxy-Authorization"))
+	}))
+	defer proxy.Close()
+	client := &http.Client{Transport: partnerProxyTransport{proxy: strings.TrimPrefix(proxy.URL, "https://"),
+		client: "server", secret: "secret", next: proxy.Client().Transport}}
+	response, err := client.Get("https://gms.b.test:8443/xcap-root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeQuietly(response.Body)
+	if seen := response.Header.Get("X-Seen"); seen != "gms.b.test:8443 /xcap-root Basic c2VydmVyOnNlY3JldA==" {
+		t.Errorf("the proxy saw %q", seen)
+	}
+	cfg := Config{Domain: "a.test", PartnerProxy: "http://proxy", ServerSecret: "x"}
+	if cfg.validatePartnerSystems() == nil {
+		t.Error("a proxy without https accepted")
+	}
+}

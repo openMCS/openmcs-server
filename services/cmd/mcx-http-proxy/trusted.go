@@ -24,6 +24,8 @@ import (
 type trustedOptions struct {
 	clientID, secret string
 	limit            int64
+	// The partner systems whose servers the entities may address (partners.go); nil: none.
+	partners *partnerProxies
 }
 
 // The realm of the Proxy-Authenticate challenge of the listener for trusted entities (RFC 9110 section 11.7.1).
@@ -38,8 +40,9 @@ const trustedRealm = `Basic realm="mcx-trusted-entities"`
 //   - names a resource of the own MC service provider (step 2), in absolute-form (RFC 9112 section 3.2.2), by the
 //     Host of an origin-form request or the :authority of HTTP/2 (RFC 9113 section 8.3.1): the authority of one of the
 //     configured servers (the GMS, CMS, LMS, KMS, IdMS and the MCData content server, message store and notification
-//     server), or one under which the UEs address this proxy, with the server's path prefix; the provider has no
-//     partner (step 1), so any other authority is refused with 403;
+//     server), or one under which the UEs address this proxy, with the server's path prefix; or a server of
+//     a partner MC service provider (step 1), whose proxy it goes to (partners.go); any other authority is refused
+//     with 403;
 //   - is passed on as a reverse proxy with any path of the server (the network entities' resources included) and its
 //     header fields: the X-3GPP-Asserted-Identity the entity inserted (annex A.2.1.3) and its Authorization, without
 //     Proxy-Authorization (a hop-by-hop field).
@@ -120,6 +123,13 @@ func trustedHandlerWith(endpoints map[string]string, public []string, transport 
 					target.RawPath = strings.TrimPrefix(target.RawPath, "/"+name)
 				}
 			}
+		}
+		if role == "" && options.partners != nil && options.partners.routes[authority] != nil {
+			forwarded := request.Clone(request.Context())
+			forwarded.URL, forwarded.Host, forwarded.RequestURI = target, authority, ""
+			forwarded.Body = http.MaxBytesReader(writer, request.Body, options.limit)
+			options.partners.routes[authority].ServeHTTP(writer, forwarded)
+			return
 		}
 		if role == "" {
 			http.Error(writer, "no server of this MC service provider", http.StatusForbidden)

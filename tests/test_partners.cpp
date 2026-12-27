@@ -94,6 +94,22 @@ void MediaAddress() {
   partner.advertise = "192.0.2.7";
   assert(partner_media_address(partner) == "192.0.2.7");
 }
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 6.8: two partners behind one gateway: one address, told apart by the asserted URI, one SPK.
+void OneGateway() {
+  const Json spk = {{"id", 0x30000001}, {"key", std::string(32, 'a')}, {"rand", std::string(32, 'b')}};
+  const auto partners = configured_partners(
+      {{"partners",
+        {{"b.test", {{"host", "127.0.0.1"}, {"service_uri", "sip:partner-b@a.test"}, {"spk", spk}}},
+         {"c.test", {{"host", "127.0.0.1"}, {"service_uri", "sip:partner-c@a.test"}, {"spk", spk}}}}}},
+      "a.test", false);
+  assert(peer_at(partners, "127.0.0.1", "<sip:partner-c@a.test>") == "c.test");
+  assert(peer_at(partners, "127.0.0.1", "<sip:partner-b@a.test>") == "b.test");
+  assert(peer_at(partners, "127.0.0.1", "<sip:other@a.test>") == "b.test" && peer_at(partners, "127.0.0.1", "") == "b.test");
+  assert(peer_at(partners, "127.0.0.2", "<sip:partner-c@a.test>").empty());
+  assert(partners.at("b.test").spk && partners.at("b.test").spk == partners.at("c.test").spk);
+}
 } // namespace
 
 int main() {
@@ -101,5 +117,6 @@ int main() {
   Clause_10_14_Partners();
   Clause_10_14_RequestRefusal();
   MediaAddress();
+  OneGateway();
   std::cout << "partner system tests passed\n";
 }

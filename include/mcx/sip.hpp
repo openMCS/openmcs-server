@@ -215,6 +215,8 @@ struct SipMessage {
   std::string call_id;
   std::string dialog_id;
   std::string source_address;
+  // The names in the certificate of the TLS peer the message came from (its subjectAltName and CN); empty without TLS.
+  std::vector<std::string> tls_peer_names;
   std::string content_type;
   std::string body;
   std::vector<SipHeader> headers;

@@ -91,11 +91,30 @@ static bool host_is(const std::string &host, const std::string &address) {
 }
 
 //------------------------------------------------------------------------------
+// Helper: the URI of a name-addr (inside '<' and '>'), else the value itself.
+static std::string_view bare_uri(std::string_view value) {
+  const auto start = value.find('<'), end = value.find('>');
+  return start == std::string_view::npos || end == std::string_view::npos || end < start
+             ? value
+             : value.substr(start + 1, end - start - 1);
+}
+
+//------------------------------------------------------------------------------
 // Helper: the configured peer whose SIP host or media host has the address.
 std::string peer_at(const PeerMap &peers, const std::string &address) {
   for (const auto &[name, peer] : peers)
     if (host_is(peer.host, address) || host_is(peer.media_host, address)) return name;
   return {};
+}
+
+//------------------------------------------------------------------------------
+std::string peer_at(const PeerMap &peers, const std::string &address, std::string_view asserted) {
+  const auto first = peer_at(peers, address);
+  if (first.empty() || asserted.empty() || peers.at(first).domain.empty()) return first;
+  const auto uri = bare_uri(asserted);
+  for (const auto &[name, peer] : peers)
+    if (!peer.domain.empty() && peer.service_uri == uri && host_is(peer.host, address)) return name;
+  return first;
 }
 
 //------------------------------------------------------------------------------
@@ -120,15 +139,6 @@ std::map<std::string, std::string> configured_peer_users(const Json &servers, co
     result[id] = name.get<std::string>();
   }
   return result;
-}
-
-//------------------------------------------------------------------------------
-// Helper: the URI of a name-addr (inside '<' and '>'), else the value itself.
-static std::string_view bare_uri(std::string_view value) {
-  const auto start = value.find('<'), end = value.find('>');
-  return start == std::string_view::npos || end == std::string_view::npos || end < start
-             ? value
-             : value.substr(start + 1, end - start - 1);
 }
 
 //------------------------------------------------------------------------------

@@ -47,6 +47,7 @@ func main() {
 // certificate) and the public listener.
 func run() error {
 	var config, listen, trustedListen, cert, key, ca string
+	var partnerListen, partnerCert, partnerKey, partnerCA string
 	var contentRequestLimit int64
 	var transferTimeoutMs int
 	flag.StringVar(&config, "config", "", "site JSON configuration")
@@ -56,6 +57,11 @@ func run() error {
 	flag.StringVar(&cert, "tls-cert", "", "server certificate PEM")
 	flag.StringVar(&key, "tls-key", "", "server private key PEM")
 	flag.StringVar(&ca, "ca-file", "", "upstream CA certificate PEM")
+	flag.StringVar(&partnerListen, "partner-listen", "",
+		"HTTPS listen address for the HTTP proxies of the partner systems (TS 33.180 clause 11.1.3); empty: none")
+	flag.StringVar(&partnerCert, "partner-tls-cert", "", "certificate PEM towards the partner systems")
+	flag.StringVar(&partnerKey, "partner-tls-key", "", "private key PEM towards the partner systems")
+	flag.StringVar(&partnerCA, "partner-ca-file", "", "CA certificates PEM of the partner systems")
 	flag.Int64Var(&contentRequestLimit, "content-request-limit-bytes", contentLimit,
 		"largest request body passed to the MCData content server (file plus its multipart framing)")
 	flag.IntVar(&transferTimeoutMs, "file-transfer-timeout-ms", 0,
@@ -81,6 +87,8 @@ func run() error {
 		ServerClientID    string   `json:"server_client_id"`
 		ServerSecret      string   `json:"server_secret"`
 		PublicAuthorities []string `json:"public_authorities"`
+		// The interconnected partner systems (partners.go), with the --partner-... certificates.
+		Partners []proxyPartner `json:"partners"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return err
@@ -116,14 +124,39 @@ func run() error {
 	if debug {
 		handler = common.WithRequestLog(handler, "http-proxy")
 	}
-	failed := make(chan error, 2)
+	failed := make(chan error, 3)
+	var partners *partnerProxies
+	if len(cfg.Partners) > 0 {
+		config, err := partnerTLS(partnerCert, partnerKey, partnerCA)
+		if err != nil {
+			return fmt.Errorf("partner systems: %w", err)
+		}
+		if partners, err = newPartnerProxies(cfg.Partners, partnerTransport(config)); err != nil {
+			return err
+		}
+		if partnerListen != "" {
+			entry, err := partners.entry(cfg.Endpoints, transport)
+			if err != nil {
+				return err
+			}
+			if debug {
+				entry = common.WithRequestLog(entry, "http-proxy-partner")
+			}
+			partnerServer := &http.Server{Addr: partnerListen, Handler: entry, ReadHeaderTimeout: 5 * time.Second,
+				ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second,
+				MaxHeaderBytes: 64 << 10, TLSConfig: config}
+			log.Printf("HTTPS proxy for partner systems listening on %s", partnerListen)
+			go func() { failed <- partnerServer.ListenAndServeTLS("", "") }()
+		}
+	}
 	if trustedListen != "" {
 		// TS 24.482 annex A.2.2.3: the trusted entities' requests may wait on a long poll (the location management
 		// server's notification channel, TS 24.545) or carry a file: longer upstream and write limits.
 		trustedTransport := transport.Clone()
 		trustedTransport.ResponseHeaderTimeout = 30 * time.Second
 		trusted, err := trustedHandlerWith(cfg.Endpoints, cfg.PublicAuthorities, trustedTransport,
-			trustedOptions{clientID: cfg.ServerClientID, secret: cfg.ServerSecret, limit: contentRequestLimit})
+			trustedOptions{clientID: cfg.ServerClientID, secret: cfg.ServerSecret, limit: contentRequestLimit,
+				partners: partners})
 		if err != nil {
 			return err
 		}

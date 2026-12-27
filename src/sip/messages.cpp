@@ -167,6 +167,7 @@ SipMessage SipEngine::Impl::message_from(const resip::SipMessage &message) const
   result.call_id = message.header(resip::h_CallId).value().c_str();
   result.dialog_id = result.call_id;
   result.source_address = resip::Tuple::inet_ntop(message.getSource()).c_str();
+  for (const auto &name : message.getTlsPeerNames()) result.tls_peer_names.emplace_back(name.c_str());
   std::tie(result.content_type, result.body) = body_of(message);
   if (result.body.size() > sip_detail::kMaximumSipBodyBytes) throw std::invalid_argument("SIP body exceeds bound");
   result.headers = headers_of(message);

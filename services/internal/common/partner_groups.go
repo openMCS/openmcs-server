@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -171,8 +172,24 @@ func (svc *service) askPartner(ctx context.Context, partner *PartnerSystem, targ
 }
 
 // ------------------------------------------------------------------------------
-// Helper: the HTTPS client for a partner's GMS, trusting the partner's CAs only and following no redirect (the
-// credentials stay with that GMS).
+// TS 24.482 annex A.2.1.3: a request sent to this system's HTTP proxy for trusted entities, with this system's server
+// credentials, that names the partner's server in Host.
+type partnerProxyTransport struct {
+	proxy, client, secret string
+	next                  http.RoundTripper
+}
+
+func (transport partnerProxyTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	proxied := request.Clone(request.Context())
+	proxied.Host, proxied.URL.Host = request.URL.Host, transport.proxy
+	credentials := base64.StdEncoding.EncodeToString([]byte(transport.client + ":" + transport.secret))
+	proxied.Header.Set("Proxy-Authorization", "Basic "+credentials)
+	return transport.next.RoundTrip(proxied)
+}
+
+// ------------------------------------------------------------------------------
+// Helper: the HTTPS client for a partner's GMS, trusting the partner's CAs only (this system's own towards its proxy)
+// and following no redirect (the credentials stay with that GMS).
 func (svc *service) partnerClient(partner *PartnerSystem) (*http.Client, error) {
 	svc.partnerDocs.mu.Lock()
 	defer svc.partnerDocs.mu.Unlock()
@@ -180,7 +197,7 @@ func (svc *service) partnerClient(partner *PartnerSystem) (*http.Client, error) 
 		return client, nil
 	}
 	path := partner.CAFile
-	if path == "" {
+	if path == "" || svc.cfg.PartnerProxy != "" {
 		path = "/config/tls/ca.crt"
 	}
 	roots := x509.NewCertPool()
@@ -188,7 +205,12 @@ func (svc *service) partnerClient(partner *PartnerSystem) (*http.Client, error) 
 	if err != nil || !roots.AppendCertsFromPEM(pem) {
 		return nil, fmt.Errorf("no CA certificates of the partner system %q", partner.Domain)
 	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: TLSProfile(&tls.Config{RootCAs: roots})},
+	var transport http.RoundTripper = &http.Transport{TLSClientConfig: TLSProfile(&tls.Config{RootCAs: roots})}
+	if svc.cfg.PartnerProxy != "" {
+		transport = partnerProxyTransport{proxy: strings.TrimPrefix(svc.cfg.PartnerProxy, "https://"),
+			client: svc.cfg.ServerClientID, secret: svc.cfg.ServerSecret, next: transport}
+	}
+	client := &http.Client{Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect forbidden") }}
 	if svc.partnerDocs.client == nil {
 		svc.partnerDocs.client = map[string]*http.Client{}

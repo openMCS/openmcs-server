@@ -9,7 +9,9 @@
 package common
 
 import (
+	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -58,6 +60,10 @@ func (cfg Config) partnerOf(id string) *PartnerSystem {
 // ------------------------------------------------------------------------------
 // Helper: checks the partner systems: each has a domain of its own, other than this system's.
 func (cfg Config) validatePartnerSystems() error {
+	if proxy, err := url.Parse(cfg.PartnerProxy); cfg.PartnerProxy != "" &&
+		(err != nil || proxy.Scheme != "https" || proxy.Host == "" || proxy.Path != "" || cfg.ServerSecret == "") {
+		return errors.New("partner_proxy is an https origin, used with the server credentials")
+	}
 	seen := map[string]bool{strings.ToLower(cfg.Domain): true}
 	for _, partner := range cfg.PartnerSystems {
 		domain := strings.ToLower(partner.Domain)

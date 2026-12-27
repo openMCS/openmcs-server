@@ -735,6 +735,32 @@ then reads:
     of `mcx-keytool`) and distributes the same GMK to its own members (TS 33.180 clause 11.1.2.2). Each KMS therefore
     needs the other's certificate in `security.external_kms_certificates`, and the GMS and KMS addresses of the two
     systems must differ, being key identities.
+  - Behind gateways (below) a partner's `host` is this system's gateway, `service_uri` the URI the gateway gave that
+    partner here and `spk` the SPK of the server and its gateway. Several partners may have one gateway: they share its
+    address, and are told apart by the asserted URI (`peer_at` with the P-Asserted-Identity).
+- `openmcx-mcptt-gateway` (TS 24.379 clause 6.8; `src/gateway/`), the exit and entry point of the system: a
+  back-to-back user agent with one SIP engine per side and a relay of RTP and floor control. The servers do not know
+  about it. Nothing of one side reaches the other but the service: new dialogs, addresses, ports and SDP, the asserted
+  identity and the Request-URI replaced, session identities replaced by aliases, also inside the XML bodies
+  (`Topology`, `src/gateway/topology.hpp`). As the IS proxy of TS 33.180 clause 11.1.3 it re-protects XML bodies and
+  floor control from the SPK of one side to that of the other; speech keeps its end-to-end protection. Its
+  configuration has `sip`, `tls` and `media` as a server's (the side of this system), `external` with the same three
+  (the side of the partners, with a certificate of its own), and `gateway`:
+  - `service_uri`: this system's URI towards its partners; `server`: `host`, `service_uri`, `port`, `spk`.
+  - `partners`: by domain, `host`, `port`, `spk`, `service_uri` (the partner gateway's URI), `internal_uri` (the URI
+    this system's server knows the partner by), `certificate_name` (the DNS name the partner's certificate must have,
+    default `host`; a partner is known by its address, that name and its asserted URI), `outgoing` and `incoming`
+    (`true`, `false` or `{"session_types": [...]}`; a refusal is 403 with warning 179 or 180) and `remove` (names of
+    XML elements that do not leave this system, clause 6.8.4).
+  - Each side listens on the address its `advertise` name has, unless `sip.listen` and `media.bind` say otherwise.
+    `media.calls` bounds the calls at a time (default 200).
+- HTTP between the systems with gateways (TS 33.180 clause 11.1.3): `partner_proxy` in `site.json` sends the GMS's
+  requests for a partner to this system's `mcx-http-proxy` (the listener for trusted entities), which takes them to the
+  partner's proxy: `partners` in its configuration (`domain`, `proxy`, `certificate_name`, `authorities`) and the
+  options `--partner-listen`, `--partner-tls-cert`, `--partner-tls-key`, `--partner-ca-file`. The entry lets in only
+  the group documents, the group key and the IdMS's keys, with the partner's certificate
+  (`services/cmd/mcx-http-proxy/partners.go`).
+- Labs: `tools/interconnect-lab.py prepare --gateways`, scenario `interconnect_gateway_scenario`.
 - `media.latching` (default `false`): symmetric RTP (RFC 4961) for clients behind a NAT. Each client leg keeps a
   `MediaLatch` (`include/mcx/latching.hpp`, set from every negotiated SDP by `McServer::reset_latch`): a packet from
   elsewhere than the SDP address is a candidate (`latch_check`) that latches its stream once it passed the checks the

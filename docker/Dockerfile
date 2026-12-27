@@ -8,7 +8,7 @@
 #   tools/build-images [TAG]                                   all targets, tagged openmcx-<target>:TAG
 #   docker build --target openmcx-mcptt-server -t openmcx-mcptt-server:TAG -f docker/Dockerfile .
 #
-# Targets: openmcx-mcptt-server, openmcx-mcvideo-server, openmcx-mcdata-server, openmcx-common (the common services
+# Targets: openmcx-mcptt-server, openmcx-mcptt-gateway, openmcx-mcvideo-server, openmcx-mcdata-server, openmcx-common (the common services
 # and the key tool), openmcx-http-proxy, openmcx-user-db; openmcx-all holds every program (the former single image).
 # The build stage runs on the development image (docker/Dockerfile.dev: compilers, reSIProcate, Go); each runtime
 # image is Ubuntu with only its program's run-time packages and the program stripped of its debug information (the
@@ -70,6 +70,14 @@ COPY --from=build /usr/local/share/doc/libsrtp/LICENSE /usr/share/doc/openmcx/li
 COPY --from=build /opt/resiprocate/share/doc/resiprocate/LICENSE.md /usr/share/doc/openmcx/resiprocate-LICENSE.md
 LABEL org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       org.opencontainers.image.source="https://github.com/openMCS/openmcs-server"
+
+#------------------------------------------------------------------------------
+# MCPTT gateway server (TS 24.379 clause 6.8): SIP and media between this MC system and its partner systems.
+FROM runtime AS openmcx-mcptt-gateway
+RUN apt-get update && apt-get install -y --no-install-recommends $(packages "$UBUNTU" mcptt) \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /install/stripped/openmcx-mcptt-gateway /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/openmcx-mcptt-gateway"]
 
 #------------------------------------------------------------------------------
 # MCPTT server (TS 24.379, TS 24.380): SIP and media, HTTP to the common services, Diameter to the user database.

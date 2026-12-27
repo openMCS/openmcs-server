@@ -17,7 +17,7 @@ namespace mcx {
 // step 5, 10.1.3.3 step 5): the controlling function takes the user from there; a request in the dialog of a call
 // leg is its user's (peer_requester).
 McServer::User &McServer::authenticated(const SipMessage &message) {
-  const auto peer = message.source_address == core_address_ ? std::string{} : peer_at(message.source_address);
+  const auto peer = message.source_address == core_address_ ? std::string{} : peer_at(message.source_address, message.headers);
   if (message.source_address != core_address_ && peer.empty()) throw std::runtime_error("untrusted SIP source");
   if (!peer.empty()) return peer_requester(message, peer);
   auto asserted = asserted_identity(message);

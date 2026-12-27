@@ -116,6 +116,9 @@ type Config struct {
 	// TS 24.481 clause 6.2.5.1: this GMS's own public service identity for accessing documents, with which it names
 	// itself to a partner's GMS.
 	GMSServiceURI string `json:"gms_service_uri,omitempty"`
+	// TS 33.180 clause 11.1.3: this system's HTTP proxy for trusted entities ("https://host:port"), which takes the
+	// requests for a partner system's servers to the partner's proxy; empty: they go to the partner's server directly.
+	PartnerProxy string `json:"partner_proxy,omitempty"`
 }
 
 // FunctionalAlias is the subset of the functional alias configuration used by the

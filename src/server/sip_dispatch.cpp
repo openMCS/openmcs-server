@@ -32,7 +32,7 @@ SipResponse McServer::incoming(const SipMessage &message) {
     return response;
   }
   try {
-    const auto peer = message.source_address == core_address_ ? std::string{} : peer_at(message.source_address);
+    const auto peer = message.source_address == core_address_ ? std::string{} : peer_at(message.source_address, message.headers);
     // Only the SIP core and the configured peer servers are trusted sources.
     if (message.source_address != core_address_ && peer.empty()) {
       response.status_code = 403;

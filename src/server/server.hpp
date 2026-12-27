@@ -874,6 +874,10 @@ protected:
 
   // ---- Participating and controlling functions (split.cpp): MCPTT-3, TS 23.379 clause 7.5.2.4 ----
   std::string peer_at(const std::string &address) const { return mcx::peer_at(peers_, address); }
+  // The peer of a received message or its transmission: its address and its P-Asserted-Identity.
+  std::string peer_at(const std::string &address, const std::vector<SipHeader> &headers) const {
+    return mcx::peer_at(peers_, address, get_header(headers, "P-Asserted-Identity"));
+  }
 
   // The partner MC system an MC service ID or group ID belongs to by its domain (parts/partners.hpp), or empty; and
   // whether a peer is a partner system's server.

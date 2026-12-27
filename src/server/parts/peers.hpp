@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mcx {
@@ -59,6 +60,12 @@ std::string address_of(const std::string &host);
 //------------------------------------------------------------------------------
 // Helper: the configured peer whose SIP host or media host has the address; empty for none.
 std::string peer_at(const PeerMap &peers, const std::string &address);
+
+//------------------------------------------------------------------------------
+// The same for a message with the P-Asserted-Identity (its header field value): the partner systems behind one MCPTT
+// gateway server (TS 24.379 clause 6.8) have its address in common, and each is asserted by a URI of its own. An
+// identity of none of them gives the first at the address, whose identity checks then refuse the message.
+std::string peer_at(const PeerMap &peers, const std::string &address, std::string_view asserted);
 
 //------------------------------------------------------------------------------
 // Helper: whether a media description came from the peer's media address.

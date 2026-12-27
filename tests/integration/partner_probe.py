@@ -3,7 +3,7 @@
 #
 
 """One SIP MESSAGE to a partner's MCPTT server over mutual TLS, for interconnect_private_scenario.py: the request as JSON
-on the standard input (host, target, asserted, calling, called), the final status code on the standard output.
+on the standard input (host, certificate, target, asserted, calling, called), the final status code on the standard output.
 
 Specifications: RFC 3261, RFC 3325, TS 24.379 V19.7.0 annex F.1 (Rel-19).
 """
@@ -23,7 +23,7 @@ info = (
     '</mcptt-Params></mcpttinfo>'
 )
 context = ssl.create_default_context(cafile='/tls/ca-partners.crt')
-context.load_cert_chain('/tls/mcptt-server.crt', '/tls/mcptt-server.key')
+context.load_cert_chain(f'/tls/{request["certificate"]}.crt', f'/tls/{request["certificate"]}.key')
 with socket.create_connection((request['host'], 5061), timeout=10) as plain:
     local = plain.getsockname()
     with context.wrap_socket(plain, server_hostname=request['host']) as connection:

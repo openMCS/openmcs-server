@@ -33,6 +33,10 @@ class InterconnectLab:
         self.directory = parser.parse_args().directory.resolve()
         self.name, self.checks = name, []
         self.lab = json.loads((self.directory / 'interconnect.json').read_text())
+        # What of a system the other one reaches: its MCPTT server, or with gateways its gateway server.
+        self.edge = (dict(service='mcptt-gateway', name='sip-exchange', uri='sip:mcptt-gateway@')
+                     if self.lab.get('gateways')
+                     else dict(service='mcptt-server', name='mcptt-server', uri='sip:mcptt@'))  # fmt: skip
         self.ids = {
             user: json.loads((self.directory / system / f'generated/{role}.json').read_text())['mcptt']['user_id']
             for user, (system, role) in USERS.items()

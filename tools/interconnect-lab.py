@@ -19,6 +19,10 @@ A container on both networks finds a bare service name on its own system's netwo
 the KMS are known by their full names (gms.<domain>, kms.<domain>): their URIs are key identities (TS 33.180), so the
 two systems' must differ. up gives each KMS the other's certificate before the other services start.
 
+With --gateways only the edges of the two systems meet: an MCPTT gateway server (mcptt-gateway, TS 24.379 clause 6.8) in
+each, known to the other as sip-exchange.<domain>, and the HTTP proxy, known as http-exchange.<domain>. The servers and
+the GMSs are then on their own system's network only, and trust their own system's CA only.
+
 The options after prepare's own go to both labs, for example --images TAG --client-image IMAGE --private-call.
 """
 
@@ -39,6 +43,9 @@ SYSTEMS = {
 ROLES = ['client-a', 'client-b', 'client-c', 'client-d']
 # The services a partner system reaches. The CRL point: a certificate's CRL is fetched by whoever checks it.
 SHARED = ['mcptt-server', 'gms', 'idms', 'crl']
+# With gateways: the service -> its name on the common network, where it has a certificate of that name.
+EXCHANGES = {'mcptt-gateway': 'sip-exchange', 'http-proxy': 'http-exchange'}
+GATEWAY_PORT = 5061
 
 
 # ------------------------------------------------------------------------------
@@ -54,9 +61,11 @@ def save(path, value):
 
 
 # ------------------------------------------------------------------------------
-def lab_input(system):
+def lab_input(system, gateways):
     """The lab.json of one system: config/lab.json with its domain, users, CA name and CRL host."""
     source = load(ROOT / 'config/lab.json')
+    if gateways:
+        source['extra_roles'] = ['mcptt-gateway', *EXCHANGES.values()]
     domain, users = system['domain'], system['users']
     source.update(domain=domain, ca_name=f'OpenMCS lab CA of {domain}', crl_host=f'crl.{domain}')
     for user, name, other in zip(source['users'], users[:2], reversed(users[:2]), strict=True):
@@ -129,6 +138,112 @@ def partner_targets(directory):
 
 
 # ------------------------------------------------------------------------------
+def partner_bundle(directory, key):
+    """The CAs of both systems in one file (TS 33.180 clause 6.1.1, TS 33.310), as a volume."""
+    bundle = directory / key / 'generated/tls/ca-partners.crt'
+    bundle.write_text(''.join((directory / name / 'generated/tls/ca.crt').read_text() for name in SYSTEMS))
+    bundle.chmod(0o644)
+    return dict(type='bind', source=str(bundle), target='/config/tls/ca-partners.crt', read_only=True)
+
+
+# ------------------------------------------------------------------------------
+def new_spk():
+    """An SPK (TS 33.180 clause 5.5)."""
+    return dict(id=0x30000000 | secrets.randbits(28), key=secrets.token_hex(16), rand=secrets.token_hex(16))
+
+
+# ------------------------------------------------------------------------------
+def gateways_of(directory, key, network, spk):
+    """An MCPTT gateway server and the HTTP proxy as the edges of one system (TS 24.379 clause 6.8, TS 33.180 clause
+    11.1.3). spk: the SPK of the two gateways; the server and its gateway get one of their own."""
+    lab, domain = directory / key, SYSTEMS[key]['domain']
+    partner = SYSTEMS['b' if key == 'a' else 'a']['domain']
+    tls, path = lab / 'generated/tls', lab / 'compose.json'
+    compose, server = load(path), load(lab / 'generated/mcptt-server.json')
+    compose['networks']['interconnect'] = dict(name=network, external=True)
+    compose['services']['crl']['networks'] = {
+        'mcx': dict(aliases=[f'crl.{domain}'], gw_priority=1),
+        'interconnect': dict(aliases=[f'crl.{domain}']),
+    }
+    for name in ('gms', 'kms'):
+        compose['services'][name]['networks'] = {'mcx': dict(aliases=[f'{name}.{domain}'])}
+    bundle = partner_bundle(directory, key)
+
+    def certificate(role):
+        return [dict(type='bind', source=str(tls / f'{role}.{end}'), target=f'/config/tls/{role}.{end}',
+                     read_only=True) for end in ('crt', 'key')]  # fmt: skip
+
+    def edge(name):
+        alias = EXCHANGES[name]
+        return {'mcx': dict(aliases=[name], gw_priority=1), 'interconnect': dict(aliases=[f'{alias}.{domain}'])}
+
+    # The gateway: a copy of the server's service with a configuration of its own.
+    gateway = json.loads(json.dumps(compose['services']['mcptt-server']))
+    clear = '--disable-tls' in gateway['command']
+    kept = ('/artifacts', '/config/tls/ca.crt')
+    config_path = lab / 'generated/mcptt-gateway.json'
+    gateway.update(
+        entrypoint=['/usr/local/bin/openmcx-mcptt-gateway'],
+        command=['--config', '/config/mcptt-gateway.json'] + ['--disable-tls'] * clear,
+        image=gateway['image'].replace('openmcx-mcptt-server', 'openmcx-mcptt-gateway'),
+        networks=edge('mcptt-gateway'),
+        depends_on={'crl': dict(condition='service_healthy')},
+        volumes=[volume for volume in gateway['volumes'] if volume['target'] in kept]
+        + [*certificate('mcptt-gateway'), *certificate('sip-exchange'), bundle,
+           dict(type='bind', source=str(config_path), target='/config/mcptt-gateway.json', read_only=True)],
+    )  # fmt: skip
+    gateway.pop('ports', None)
+    gateway['healthcheck']['test'] = [
+        word.replace('/artifacts/mcptt-server/', '/artifacts/mcptt-gateway/') for word in gateway['healthcheck']['test']
+    ]
+    compose['services']['mcptt-gateway'] = gateway
+    (lab / 'artifacts/mcptt-gateway').mkdir(parents=True, exist_ok=True)
+
+    inside = new_spk() if spk else None
+    own_uri, partner_uri = f'sip:mcptt-gateway@{domain}', f'sip:partner-{partner}@{domain}'
+
+    def side(host, identity, role, authority):
+        return dict(sip=dict(listen='0.0.0.0', advertise=host, port=GATEWAY_PORT, identity=identity,
+                             core_uri='sip:mcptt-server:5061;transport=tls', session_expires=90),
+                    media=dict(advertise=host, rtp_port=20000, floor_port=30000),
+                    tls=dict(ca_file=f'/config/tls/{authority}', cert_file=f'/config/tls/{role}.crt',
+                             key_file=f'/config/tls/{role}.key'))  # fmt: skip
+
+    entry = dict(host=f'sip-exchange.{partner}', service_uri=f'sip:mcptt-gateway@{partner}', internal_uri=partner_uri)
+    known = dict(host='mcptt-server', service_uri=server['mcptt']['service_uri'])
+    if spk:
+        entry['spk'], known['spk'] = spk, inside
+    save(config_path, dict(
+        side('mcptt-gateway', partner_uri, 'mcptt-gateway', 'ca.crt'),
+        external=side(f'sip-exchange.{domain}', own_uri, 'sip-exchange', 'ca-partners.crt'),
+        control_fifo='/run/mcx/control', status_file='/artifacts/mcptt-gateway/status.json',
+        gateway=dict(service_uri=own_uri, server=known, partners={partner: entry})))  # fmt: skip
+
+    # The server knows the partner by its gateway.
+    peer = dict(host='mcptt-gateway', service_uri=partner_uri)
+    if spk:
+        peer.update(spk=inside, kms_uri=f'https://kms.{partner}:8443')
+    server['mcptt']['interconnection'] = dict(partners={partner: peer})
+    save(lab / 'generated/mcptt-server.json', server)
+
+    # HTTP between the systems: the GMS through its own proxy and the partner's.
+    proxy = compose['services']['http-proxy']
+    proxy['networks'] = edge('http-proxy')
+    proxy['volumes'] += [*certificate('http-exchange'), bundle]
+    proxy['command'] += ['--partner-listen', ':9444', '--partner-tls-cert', '/config/tls/http-exchange.crt',
+                         '--partner-tls-key', '/config/tls/http-exchange.key',
+                         '--partner-ca-file', '/config/tls/ca-partners.crt']  # fmt: skip
+    proxy_config = load(lab / 'generated/http-proxy.json')
+    proxy_config['partners'] = [dict(domain=partner, proxy=f'https://http-exchange.{partner}:9444',
+                                     authorities=[f'gms.{partner}:8443'])]  # fmt: skip
+    save(lab / 'generated/http-proxy.json', proxy_config)
+    site = load(lab / 'generated/site.json')
+    site['partner_proxy'] = 'https://http-proxy:9443'
+    save(lab / 'generated/site.json', site)
+    save(path, compose)
+
+
+# ------------------------------------------------------------------------------
 def interconnect(directory, key, network, spk):
     """Put the shared services of one system on the common network and make its MCPTT server and GMS trust the partner's
     CA. spk: the SPK of the two MCPTT servers (TS 33.180 clause 5.5), or None."""
@@ -140,15 +255,9 @@ def interconnect(directory, key, network, spk):
         alias = dict(aliases=[f'{name}.{domain}'])
         compose['services'][name]['networks'] = {'mcx': dict(alias, gw_priority=1), 'interconnect': alias}
     compose['services']['kms']['networks'] = {'mcx': dict(aliases=[f'kms.{domain}'])}
-    # TS 33.180 clause 6.1.1 (TS 33.310): the CAs of both systems.
-    tls = lab / 'generated/tls'
-    bundle = tls / 'ca-partners.crt'
-    bundle.write_text(''.join((directory / name / 'generated/tls/ca.crt').read_text() for name in SYSTEMS))
-    bundle.chmod(0o644)
+    bundle = partner_bundle(directory, key)
     for name in ('mcptt-server', 'gms'):
-        compose['services'][name]['volumes'].append(
-            dict(type='bind', source=str(bundle), target='/config/tls/ca-partners.crt', read_only=True)
-        )
+        compose['services'][name]['volumes'].append(bundle)
     save(path, compose)
     config_path = lab / 'generated/mcptt-server.json'
     config = load(config_path)
@@ -165,13 +274,13 @@ def interconnect(directory, key, network, spk):
 
 
 # ------------------------------------------------------------------------------
-def prepare(directory, project, options):
+def prepare(directory, project, options, gateways=False):
     """Make both labs and connect them."""
     if directory.exists():
         raise SystemExit(f'refusing to overwrite existing fixture {directory}')
     directory.mkdir(parents=True, mode=0o700)
     for key, system in SYSTEMS.items():
-        save(directory / f'{key}.lab.json', lab_input(system))
+        save(directory / f'{key}.lab.json', lab_input(system, gateways))
         subprocess.run(
             [sys.executable, str(ROOT / 'tools/prepare-prearranged-test.py'), '--directory', str(directory / key),
              '--input', str(directory / f'{key}.lab.json'), '--project', f'{project}-{key}',
@@ -184,14 +293,12 @@ def prepare(directory, project, options):
     full_names(directory)
     shared_group(directory)
     partner_targets(directory)
-    spk = None
-    if '--protected' in options:
-        spk = dict(id=0x30000000 | secrets.randbits(28), key=secrets.token_hex(16), rand=secrets.token_hex(16))
+    spk = new_spk() if '--protected' in options else None
     network = f'{project}-interconnect'
     for key in SYSTEMS:
-        interconnect(directory, key, network, spk)
+        (gateways_of if gateways else interconnect)(directory, key, network, spk)
         subprocess.run([*compose_command(directory, project, key), 'config', '--quiet'], check=True)
-    save(directory / 'interconnect.json', dict(project=project, network=network))
+    save(directory / 'interconnect.json', dict(project=project, network=network, gateways=gateways))
 
 
 # ------------------------------------------------------------------------------
@@ -264,22 +371,26 @@ def smoke(directory, lab):
 
 # ------------------------------------------------------------------------------
 def reach(directory, lab):
-    """Each MCPTT server opens a mutual TLS connection to the other's SIP port, and none to a service not shared."""
+    """Each MCPTT server (or gateway) opens a mutual TLS connection to the other's SIP port, and none to a service not shared."""
+    # With gateways: the gateway servers, over the SIP exchange's names and certificates.
+    through = lab.get('gateways')
+    container, shown = ('mcptt-gateway', 'sip-exchange') if through else ('mcptt-server', 'mcptt-server')
+    hidden_names = ['sip-core', 'mcptt-server', 'gms'] if through else ['sip-core']
     for key, other in (('a', 'b'), ('b', 'a')):
         domain = SYSTEMS[other]['domain']
-        execute = [*compose_command(directory, lab['project'], key), 'exec', '-T', 'mcptt-server']
+        execute = [*compose_command(directory, lab['project'], key), 'exec', '-T', container]
         # curl speaks no SIP: a completed handshake is the point (exit status 0, or an error after the connection).
         result = subprocess.run(
             [*execute, 'curl', '--silent', '--show-error', '--verbose', '--max-time', '5', '--output', '/dev/null',
-             '--cacert', '/config/tls/ca-partners.crt', '--cert', '/config/tls/mcptt-server.crt',
-             '--key', '/config/tls/mcptt-server.key', f'https://mcptt-server.{domain}:5061/'],
+             '--cacert', '/config/tls/ca-partners.crt', '--cert', f'/config/tls/{shown}.crt',
+             '--key', f'/config/tls/{shown}.key', f'https://{shown}.{domain}:5061/'],
             capture_output=True, text=True)  # fmt: skip
         if 'SSL certificate verify ok' not in result.stderr and 'SSL certificate verified' not in result.stderr:
-            raise SystemExit(f'{key}: no TLS connection to mcptt-server.{domain}:\n{result.stderr}')
-        hidden = subprocess.run([*execute, 'getent', 'hosts', f'sip-core.{domain}'], capture_output=True)
-        if hidden.returncode == 0:
-            raise SystemExit(f'{key}: sip-core.{domain} is reachable')
-        print(f'{key}: mcptt-server.{domain} reached over mutual TLS; sip-core.{domain} is not reachable')
+            raise SystemExit(f'{key}: no TLS connection to {shown}.{domain}:\n{result.stderr}')
+        for name in hidden_names:
+            if subprocess.run([*execute, 'getent', 'hosts', f'{name}.{domain}'], capture_output=True).returncode == 0:
+                raise SystemExit(f'{key}: {name}.{domain} is reachable')
+        print(f'{key}: {shown}.{domain} reached over mutual TLS; not reachable: {", ".join(hidden_names)}')
 
 
 # ------------------------------------------------------------------------------
@@ -298,10 +409,11 @@ def main():
     parser.add_argument('command', choices=['prepare', 'up', 'down', 'smoke', 'reach', 'run'])
     parser.add_argument('--directory', type=Path, default=ROOT / 'artifacts/interconnect-lab')
     parser.add_argument('--project', default='openmcx-interconnect', help='prepare only')
+    parser.add_argument('--gateways', action='store_true', help='prepare only: interconnect through gateway servers')
     args, options = parser.parse_known_args()
     directory = args.directory.resolve()
     if args.command == 'prepare':
-        prepare(directory, args.project, options)
+        prepare(directory, args.project, options, args.gateways)
         return
     if args.command == 'run':
         run(directory, load(directory / 'interconnect.json'), options)

@@ -15,13 +15,17 @@ prepare makes two labs of tools/prepare-prearranged-test.py, DIR/a (domain a.tes
 DIR/b (domain b.test: bob, dave, frank, heidi), each with its own SIP core, servers, common services, KMS and CA, in
 its own Compose project (NAME-a, NAME-b) and network. The services of SHARED are also on the network
 NAME-interconnect, under the names <service>.<domain>; nothing else of one system can be reached from the other.
-A container on both networks finds a bare service name on its own system's network first (gw_priority). The GMS and
-the KMS are known by their full names (gms.<domain>, kms.<domain>): their URIs are key identities (TS 33.180), so the
-two systems' must differ. up gives each KMS the other's certificate before the other services start.
+A container on both networks finds a bare service name on its own system's network first (gw_priority). The GMS, the
+KMS and the IdMS are known by their full names (gms.<domain>, ...): their URIs are key identities (TS 33.180) and the
+issuer of the tokens, so the two systems' must differ. up gives each KMS the other's certificate before the other services start.
 
 With --gateways only the edges of the two systems meet: an MCPTT gateway server (mcptt-gateway, TS 24.379 clause 6.8) in
 each, known to the other as sip-exchange.<domain>, and the HTTP proxy, known as http-exchange.<domain>. The servers and
 the GMSs are then on their own system's network only, and trust their own system's CA only.
+
+With --migration alice may migrate from system a to system b (TS 24.379 clause 7A), where the account of client-d
+(heidi) is alice's; b has no client-d then. Her client is on both systems' own networks, and knows the servers of b as
+<service>.b.test. Not with --gateways.
 
 The options after prepare's own go to both labs, for example --images TAG --client-image IMAGE --private-call.
 """
@@ -46,6 +50,8 @@ SHARED = ['mcptt-server', 'gms', 'idms', 'crl']
 # With gateways: the service -> its name on the common network, where it has a certificate of that name.
 EXCHANGES = {'mcptt-gateway': 'sip-exchange', 'http-proxy': 'http-exchange'}
 GATEWAY_PORT = 5061
+# What a migrated user's client reaches of the partner system.
+ACCESS = ['sip-core', 'http-proxy', 'idms', 'kms', 'mcptt-server', 'crl']
 
 
 # ------------------------------------------------------------------------------
@@ -76,11 +82,11 @@ def lab_input(system, gateways):
 
 # ------------------------------------------------------------------------------
 def full_names(directory):
-    """Name each system's GMS and KMS by their full names, everywhere in its configuration."""
+    """Name each system's GMS, KMS and IdMS by their full names, everywhere in its configuration."""
     for key, system in SYSTEMS.items():
         for path in [directory / key / 'compose.json', *(directory / key / 'generated').glob('*.json')]:
             text = path.read_text()
-            for name in ('gms', 'kms'):
+            for name in ('gms', 'kms', 'idms'):
                 text = text.replace(f'https://{name}:', f'https://{name}.{system["domain"]}:')
             path.write_text(text)
 
@@ -165,7 +171,7 @@ def gateways_of(directory, key, network, spk):
         'mcx': dict(aliases=[f'crl.{domain}'], gw_priority=1),
         'interconnect': dict(aliases=[f'crl.{domain}']),
     }
-    for name in ('gms', 'kms'):
+    for name in ('gms', 'kms', 'idms'):
         compose['services'][name]['networks'] = {'mcx': dict(aliases=[f'{name}.{domain}'])}
     bundle = partner_bundle(directory, key)
 
@@ -274,7 +280,97 @@ def interconnect(directory, key, network, spk):
 
 
 # ------------------------------------------------------------------------------
-def prepare(directory, project, options, gateways=False):
+def migration(directory, network):
+    """alice of system a may migrate to system b (docs/DEVELOPER_GUIDE.md, "Migration")."""
+    labs = {key: directory / key for key in SYSTEMS}
+    sites = {key: load(labs[key] / 'generated/site.json') for key in SYSTEMS}
+    home, there = (SYSTEMS[key]['domain'] for key in ('a', 'b'))
+    clients = {key: load(labs[key] / f'generated/{role}.json') for key, role in (('a', 'client-a'), ('b', 'client-d'))}
+    primary, partner_id = (clients[key]['mcptt']['user_id'] for key in ('a', 'b'))
+
+    # System a: what alice's client learns of system b from the user profile.
+    entry = sites['a']['partner_systems'][0]
+    proxy = f'https://http-proxy.{there}:8443'
+    entry.update(issuer=sites['b']['issuer'], oauth_client_id=sites['b']['oauth_client_id'],
+                 service_uri=sites['b']['service_uri'],
+                 endpoints=dict(sites['b']['endpoints'], cms=f'{proxy}/cms', gms=f'{proxy}/gms'))  # fmt: skip
+    next(user for user in sites['a']['users'] if user['mcptt_id'] == primary)['migrate_to'] = [there]
+    # System b: the key of a's IdMS, and alice's account, which has no password.
+    sites['b']['partner_systems'][0].update(issuer=sites['a']['issuer'], idms_key_file='/config/partner-oidc-public.pem')
+    account = next(user for user in sites['b']['users'] if user['mcptt_id'] == partner_id)
+    account['primary_mcptt_id'] = primary
+    account.pop('password', None)
+    account['private_call'].update(callable=True)
+    # She stays a member of the groups of both systems.
+    shared = [f'sip:{name}@{domain}' for domain in (home, there) for name in ('shared', 'shared-chat')]
+    account['groups'] += shared
+    for site in sites.values():
+        for group in site['groups']:
+            if group['id'] in shared:
+                group['members'].append(partner_id)
+    for key, lab in labs.items():
+        save(lab / 'generated/site.json', sites[key])
+        server = load(lab / 'generated/mcptt-server.json')
+        if key == 'b':
+            server['peers'] = {user: f'client-a.{there}' if host == 'client-a' else host
+                               for user, host in server['peers'].items()}  # fmt: skip
+            server['peers'][partner_id] = f'client-a.{home}'
+        server['mcptt']['interconnection']['state_file'] = '/artifacts/mcptt-server/migration.json'
+        save(lab / 'generated/mcptt-server.json', server)
+
+    # Her client: what no document gives (partners.<domain>).
+    client, other = clients['a'], clients['b']
+    address = f'client-a.{home}'
+    core = other['sip']['core_uri'].replace('sip-core', f'sip-core.{there}')
+    client['tls']['ca_file'] = '/config/tls/ca-partners.crt'
+    client['partners'] = {there: dict(
+        sip=dict(core_uri=core, advertise=address, username=other['sip']['username'], password=other['sip']['password']),
+        media=dict(advertise=address), trusted_core=f'sip-core.{there}', server_address=f'mcptt-server.{there}',
+        tls=dict(cert_file='/config/tls/partner.crt', key_file='/config/tls/partner.key'),
+        mcptt=dict(group_id=other['mcptt']['group_id']))}  # fmt: skip
+    if 'security' in other:
+        client['partners'][there]['security'] = other['security']
+    save(labs['a'] / 'generated/client-a.json', client)
+
+    composes = {key: load(labs[key] / 'compose.json') for key in SYSTEMS}
+    composes['a']['networks']['partner'] = dict(name=network, external=True)
+    composes['b']['networks']['mcx'] = dict(name=network, external=True)
+    service = composes['a']['services']['client-a']
+    service['networks'] = {'mcx': dict(gw_priority=1), 'partner': dict(aliases=[address])}
+    tls = labs['b'] / 'generated/tls'
+    service['volumes'] += [partner_bundle(directory, 'a')] + [
+        dict(type='bind', source=str(tls / f'client-d.{end}'), target=f'/config/tls/partner.{end}', read_only=True)
+        for end in ('crt', 'key')]  # fmt: skip
+    services = composes['b']['services']
+    del services['client-d']
+    for name in ['client-a', *ACCESS]:
+        networks = services[name].setdefault('networks', {})
+        networks['mcx'] = dict(networks.get('mcx') or {}, aliases=[f'{name}.{there}'])
+    # b's own client-a shares its bare name with alice's.
+    own = load(labs['b'] / 'generated/client-a.json')
+    own['sip']['advertise'] = own['media']['advertise'] = f'client-a.{there}'
+    save(labs['b'] / 'generated/client-a.json', own)
+    key = labs['a'] / 'generated/oidc-public.pem'
+    for one in services.values():
+        if any(volume['target'] == '/config/site.json' for volume in one.get('volumes', [])):
+            one['volumes'].append(dict(type='bind', source=str(key), target='/config/partner-oidc-public.pem', read_only=True))
+    path = labs['b'] / 'generated/http-proxy.json'
+    config = load(path)
+    config['public_authorities'].append(f'http-proxy.{there}:8443')
+    save(path, config)
+    # The name by which b's SIP core records itself in the routes (RFC 3261 section 16.6 step 4): one that a client of
+    # both systems does not confuse.
+    path = labs['b'] / 'generated/kamailio.cfg'
+    text = path.read_text()
+    for before in ('advertise ', 'sip:', '@'):
+        text = text.replace(f'{before}sip-core:', f'{before}sip-core.{there}:')
+    path.write_text(text.replace(f'alias="{there}"', f'alias="{there}"\nalias="sip-core"\nalias="sip-core.{there}"', 1))
+    for name, compose in composes.items():
+        save(labs[name] / 'compose.json', compose)
+
+
+# ------------------------------------------------------------------------------
+def prepare(directory, project, options, gateways=False, migrating=False):
     """Make both labs and connect them."""
     if directory.exists():
         raise SystemExit(f'refusing to overwrite existing fixture {directory}')
@@ -297,8 +393,13 @@ def prepare(directory, project, options, gateways=False):
     network = f'{project}-interconnect'
     for key in SYSTEMS:
         (gateways_of if gateways else interconnect)(directory, key, network, spk)
+    lab = dict(project=project, network=network, gateways=gateways)
+    if migrating:
+        lab.update(migration=True, access=f'{project}-b-own')
+        migration(directory, lab['access'])
+    for key in SYSTEMS:
         subprocess.run([*compose_command(directory, project, key), 'config', '--quiet'], check=True)
-    save(directory / 'interconnect.json', dict(project=project, network=network, gateways=gateways))
+    save(directory / 'interconnect.json', lab)
 
 
 # ------------------------------------------------------------------------------
@@ -346,8 +447,9 @@ def exchange_kms_certificates(directory, lab):
 # ------------------------------------------------------------------------------
 def up(directory, lab):
     """Start both systems."""
-    if subprocess.run(['docker', 'network', 'inspect', lab['network']], capture_output=True).returncode:
-        subprocess.run(['docker', 'network', 'create', lab['network']], check=True, stdout=subprocess.DEVNULL)
+    for network in filter(None, (lab['network'], lab.get('access'))):
+        if subprocess.run(['docker', 'network', 'inspect', network], capture_output=True).returncode:
+            subprocess.run(['docker', 'network', 'create', network], check=True, stdout=subprocess.DEVNULL)
     if 'kms' in load(directory / 'a/generated/site.json')['partner_systems'][0]:
         exchange_kms_certificates(directory, lab)
     both(lambda key: [*compose_command(directory, lab['project'], key), 'up', '-d', '--wait'], 'start')
@@ -355,9 +457,10 @@ def up(directory, lab):
 
 # ------------------------------------------------------------------------------
 def down(directory, lab):
-    """Remove both systems with their volumes, and the common network."""
+    """Remove both systems with their volumes, and the common networks."""
     both(lambda key: [*compose_command(directory, lab['project'], key), 'down', '-v', '--remove-orphans'], 'removal')
-    subprocess.run(['docker', 'network', 'rm', lab['network']], capture_output=True)
+    for network in filter(None, (lab['network'], lab.get('access'))):
+        subprocess.run(['docker', 'network', 'rm', network], capture_output=True)
 
 
 # ------------------------------------------------------------------------------
@@ -410,10 +513,13 @@ def main():
     parser.add_argument('--directory', type=Path, default=ROOT / 'artifacts/interconnect-lab')
     parser.add_argument('--project', default='openmcx-interconnect', help='prepare only')
     parser.add_argument('--gateways', action='store_true', help='prepare only: interconnect through gateway servers')
+    parser.add_argument('--migration', action='store_true', help='prepare only: alice may migrate to system b')
     args, options = parser.parse_known_args()
+    if args.gateways and args.migration:
+        parser.error('--migration is not for a lab with --gateways')
     directory = args.directory.resolve()
     if args.command == 'prepare':
-        prepare(directory, args.project, options, args.gateways)
+        prepare(directory, args.project, options, args.gateways, args.migration)
         return
     if args.command == 'run':
         run(directory, load(directory / 'interconnect.json'), options)

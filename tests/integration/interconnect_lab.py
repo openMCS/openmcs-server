@@ -37,6 +37,9 @@ class InterconnectLab:
         self.edge = (dict(service='mcptt-gateway', name='sip-exchange', uri='sip:mcptt-gateway@')
                      if self.lab.get('gateways')
                      else dict(service='mcptt-server', name='mcptt-server', uri='sip:mcptt@'))  # fmt: skip
+        # A migration lab has no client for heidi's account: it is the one alice has in system b.
+        absent = {'heidi'} if self.lab.get('migration') else set()
+        self.users = [user for user in USERS if user not in absent]
         self.ids = {
             user: json.loads((self.directory / system / f'generated/{role}.json').read_text())['mcptt']['user_id']
             for user, (system, role) in USERS.items()
@@ -81,7 +84,7 @@ class InterconnectLab:
     # ------------------------------------------------------------------------------
     def snapshot(self):
         """What a failed check shows."""
-        clients = {user: {key: self.status(user).get(key) for key in SHOWN} for user in USERS}
+        clients = {user: {key: self.status(user).get(key) for key in SHOWN} for user in self.users}
         return dict(clients, sessions={system: self.sessions(system) for system in ('a', 'b')})
 
     # ------------------------------------------------------------------------------
@@ -114,15 +117,15 @@ class InterconnectLab:
     # ------------------------------------------------------------------------------
     def ready(self):
         """Every client of both systems is authorised and affiliated, and no call is going on."""
-        self.wait('eight clients authorized and affiliated in two systems',
+        self.wait(f'{len(self.users)} clients authorized and affiliated in two systems',
                   lambda: all(self.status(user).get('authorized') and self.status(user).get('affiliated')
-                              for user in USERS), 120)  # fmt: skip
+                              for user in self.users), 120)  # fmt: skip
         self.wait('no call at first', self.idle)
 
     # ------------------------------------------------------------------------------
     def idle(self):
         """No client is in a call and neither server controls one."""
-        return all(self.status(user).get('call_state') == 'idle' for user in USERS) and not (
+        return all(self.status(user).get('call_state') == 'idle' for user in self.users) and not (
             self.sessions('a') or self.sessions('b')
         )
 

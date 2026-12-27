@@ -34,6 +34,11 @@ struct ServicePeer {
   std::shared_ptr<ProtectedCall> spk;
   // TS 33.180 clauses 5.5 and 11.1.3: the SPK of the signalling bodies and XML exchanged with the peer (the XPK).
   std::optional<keying::KeyMessage> spk_key;
+  // The server of a partner MC system (parts/partners.hpp): the partner's domain, empty for a server of this system;
+  // this server's media address towards it, when configured; the KMS of its users, when configured (TS 33.180 clause
+  // 5.2.8); and what the partner's users may do here.
+  std::string domain, advertise, kms_uri;
+  Json user_policy = Json::object();
 };
 
 using PeerMap = std::map<std::string, ServicePeer>;

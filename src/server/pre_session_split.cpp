@@ -435,7 +435,7 @@ void McServer::pre_session_relay_reinvite(const SipMessage &message, const std::
   event("pre_session_call_reinvite", {{"user_id", session->user}, {"session_uri", session->uri}, {"relayed", true}});
   try {
     sip_.reinvite(
-        relay->peer_dialog, mirror(media, relay->local),
+        relay->peer_dialog, relay_media(media, *relay, true),
         with_calling_user(application_parts(parts_of(message)), session->user),
         [this, weak = std::weak_ptr<Relay>(relay), id = message.transaction_id, dialog = session->dialog](
             const SipResponse &answer) {

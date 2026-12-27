@@ -231,7 +231,8 @@ std::shared_ptr<McServer::Leg> McServer::make_leg(const std::string &id, const s
   auto leg = std::make_shared<Leg>();
   leg->user = id;
   leg->session = session;
-  leg->local = local_media(cfg_, offset);
+  const auto *served = by_id(id);
+  leg->local = peer_local_media(local_media(cfg_, offset), served ? served->peer : std::string{});
   leg->local.queueing = cfg_.at(svc_.name).value("floor_queue", false);
   // RFC 7714 section 8.4: the server's floor or transmission control SSRC towards a user is protected under that
   // user's CSK (or the peer's SPK) with every call, so it is one never issued under it before, and none negotiated

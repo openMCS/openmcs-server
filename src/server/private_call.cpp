@@ -17,7 +17,13 @@ namespace mcx {
 
 //------------------------------------------------------------------------------
 // TS 24.484: the active user profile of an MCPTT (or MCVideo) ID from the configuration management server.
+// A user of a partner system has its profile there, where its own rights are checked: here the partner's user_policy.
 Json McServer::user_profile(const std::string &id) {
+  if (const auto partner = partner_of(id); !partner.empty()) {
+    auto profile = peers_.at(partner).user_policy;
+    profile[svc_.id_claim] = id;
+    return profile;
+  }
   auto profile = internal("cms", std::string("/internal/user?") + svc_.id_claim + "=" + url_encode(id) +
                                      active_profile_query(served_by_id(users_, id, false), std::time(nullptr)));
   if (profile.value(svc_.id_claim, "") != id) throw std::runtime_error("user profile unavailable");
@@ -27,6 +33,7 @@ Json McServer::user_profile(const std::string &id) {
 //------------------------------------------------------------------------------
 // Whether the CMS has a user profile for the MC service ID (a user of this system that has not registered here).
 bool McServer::has_user_profile(const std::string &id) {
+  if (!partner_of(id).empty()) return false; // a user of a partner system
   try {
     (void)user_profile(id);
     return true;
@@ -100,9 +107,12 @@ std::string McServer::user_kms_uri(const std::string &id) const {
 std::optional<std::string> McServer::kms_redirect(const std::string &mikey, const std::string &callee) const {
   std::pair<std::string, std::string> receiver;
   std::string expected;
+  // A callee of a partner system: the partner's KMS when it is configured here, else the partner judges the message.
+  const auto partner = partner_of(callee);
+  if (!partner.empty() && peers_.at(partner).kms_uri.empty()) return std::nullopt;
   try {
     receiver = KeyClient::receiver(mikey);
-    expected = user_kms_uri(callee);
+    expected = partner.empty() ? user_kms_uri(callee) : peers_.at(partner).kms_uri;
   } catch (const std::exception &) {
     return std::nullopt;
   }
@@ -494,6 +504,9 @@ std::optional<SipResponse> McServer::private_invitee_check(const SipMessage &mes
   const auto reject = [&](int status, const std::string &warning = {}) {
     return private_call_rejected(response, user, status, warning);
   };
+  // TS 24.379 clause 11.1.1.4.1: a called user of a partner system is invited through the partner's server, which has
+  // its binding, its profile and its call forwarding (clause 11.1.1.3.2).
+  if (const auto partner = partner_of(target); !partner.empty()) (void)peer_served(target, partner);
   const auto *callee = by_id(target);
   const bool registered = callee && callee->expires > std::time(nullptr);
   Json callee_policy;

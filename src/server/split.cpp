@@ -114,6 +114,47 @@ void McServer::PartsGlue::peer_affiliation(const std::string &id, const std::str
 }
 
 //------------------------------------------------------------------------------
+// TS 23.280 clause 10.14: the partner systems of <service>.interconnection join the peers, by their domain. Only a
+// server with both functions takes them: a partner's request may be for either.
+void McServer::partners_setup(const Json &service, bool disable_tls) {
+  auto partners = configured_partners(service.value("interconnection", Json::object()), uri_domain(session_service_),
+                                      disable_tls, svc_.service == Service::mcvideo);
+  if (!partners.empty() && role_ != "both") throw std::runtime_error("interconnection needs the role both");
+  for (auto &[domain, partner] : partners)
+    if (!peers_.emplace(domain, std::move(partner)).second)
+      throw std::runtime_error("the server " + domain + " has the name of a partner system");
+}
+
+//------------------------------------------------------------------------------
+// Whether a request of a partner system's server is refused (partner_request_refusal), with 403 (Forbidden). A request
+// within a call or a subscription known here belongs to one accepted before.
+bool McServer::partner_request_refused(const SipMessage &message, const std::string &peer,
+                                       SipResponse &response) const {
+  if (message.method != "INVITE" && message.method != "MESSAGE" && message.method != "PUBLISH" &&
+      message.method != "SUBSCRIBE" && message.method != "REFER")
+    return false;
+  if (legs_.contains(message.dialog_id) || relays_.contains(message.dialog_id) ||
+      conference_relays_.contains(message.dialog_id) || !conference_subscriber(message.dialog_id).empty())
+    return false;
+  const auto refusal =
+      partner_request_refusal(peers_.at(peer), header_uri(asserted_identity(message)), message_info(message, svc_));
+  if (!refusal) return false;
+  response.status_code = 403;
+  event("partner_request_refused", {{"partner", peer}, {"method", message.method}, {"reason", *refusal}});
+  return true;
+}
+
+//------------------------------------------------------------------------------
+// Helper: this server's media description towards a peer: a partner system's network reaches this server at the address
+// of partner_media_address; the servers of this system at media.advertise.
+MediaDescription McServer::peer_local_media(MediaDescription local, const std::string &peer) const {
+  if (!is_partner(peer)) return local;
+  if (const auto address = partner_media_address(peers_.at(peer)); !address.empty())
+    local.address = local.floor_address = address;
+  return local;
+}
+
+//------------------------------------------------------------------------------
 // The entry of a user served by a peer, learned from the peer's affiliations and requests (TS 24.379 clauses
 // 9.2.2.3.3 and 6.3.2.1.3: the MC service ID from <mcptt-calling-user-id>) or configured (configured_peer_users):
 // keyed by its MC service ID. The requests this controlling server sends towards it go to that peer's PSI

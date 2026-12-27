@@ -712,6 +712,17 @@ then reads:
   `call_policy`, `private_call`, `adhoc_call`, `floor_ack`, `document_poll_ms`, `configuration_poll_ms`, and for
   MCVideo the `floor_*` timer settings and `reception_control`. A participating server without `controller`, or a
   controller that is not a configured peer, refuses to start.
+- `<service>.interconnection` (Interconnection, TS 23.280 clause 10.14; `src/server/parts/partners.hpp`):
+  `{"partners": {<domain>: {...}}}`, the partner MC systems by the domain of their MC service IDs. Each takes `host`,
+  `service_uri` (the partner server's PSI), `port`, `media_host` and `spk` as an entry of `servers`, and `advertise`
+  (this server's media address towards the partner; by default the local address of the route to it), `kms_uri` (the
+  KMS of its users) and `user_policy` (what its users may do here, in the form of a user profile; their own profile is
+  checked by their own system). A partner is a peer that controls its own system's calls. Its requests must assert its
+  PSI and name a calling user of its domain, or be of a group homed there (`partner_request_refusal`, otherwise 403).
+  A private call is controlled by the caller's system; the called user's system applies that user's profile
+  (`McServer::relay_incoming`). Only a server with the role `both` takes partners. `sip.advertise` must be a name the
+  partner resolves too. The common services name the same partners in `partner_systems` of `site.json`
+  (`[{"domain": ...}]`), whose users private call lists and groups may then hold.
 - `media.latching` (default `false`): symmetric RTP (RFC 4961) for clients behind a NAT. Each client leg keeps a
   `MediaLatch` (`include/mcx/latching.hpp`, set from every negotiated SDP by `McServer::reset_latch`): a packet from
   elsewhere than the SDP address is a candidate (`latch_check`) that latches its stream once it passed the checks the
@@ -929,6 +940,15 @@ generator and SIP core image, with `--client-image` as its Linux peer. `--androi
 `--android-jobs` pass its `--select`, `--scenarios` and `--jobs`; without `--all` or `--select` only the Android units
 run. Its summary is in `<output>/android/` and in `summary.json` (`android`) and `summary.md`; a failure there fails
 the run. `tools/regress.py --list --android CLIENT_TREE --android-select ...` lists its units without labs.
+
+**Two interconnected systems.** `tools/interconnect-lab.py` makes and runs two complete labs, `a.test` and `b.test`,
+each with its own SIP core, services, KMS and CA in its own Compose project, with only the MCPTT server, GMS, IdMS and
+CRL point also on a common network. Its scenarios are `tests/integration/interconnect_*_scenario.py`:
+
+    tools/interconnect-lab.py prepare --directory DIR --project NAME --images TAG --client-image IMAGE --private-call
+    tools/interconnect-lab.py up --directory DIR
+    tools/interconnect-lab.py run --directory DIR interconnect_private_scenario
+    tools/interconnect-lab.py down --directory DIR
 
 ### 9.3 Wire verifiers
 

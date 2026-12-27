@@ -1,0 +1,102 @@
+//
+// OpenMCS Licence Information : AGPL-3.0-or-later
+//
+
+// The partner MC systems of an MC server (src/server/parts/partners.hpp): the configuration, the partner of an ID, and
+// the requests a partner may send.
+//
+// Specifications: TS 23.280 V19.10.1 (Rel-19), TS 24.379 V19.7.0 (Rel-19), RFC 3261.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include "parts/partners.hpp"
+
+#include <cassert>
+#include <iostream>
+#include <stdexcept>
+using namespace mcx;
+
+namespace {
+//------------------------------------------------------------------------------
+// Helper: a partner table with b.test.
+PeerMap table() {
+  return configured_partners({{"partners",
+                               {{"B.test",
+                                 {{"host", "127.0.0.1"},
+                                  {"service_uri", "sip:mcptt@b.test"},
+                                  {"user_policy", {{"private_call", {{"emergency_any", true}}}}}}}}}},
+                             "a.test", false);
+}
+
+//------------------------------------------------------------------------------
+// Helper: whether the configuration is refused.
+bool refused(const Json &configuration) {
+  try {
+    (void)configured_partners(configuration, "a.test", false);
+  } catch (const std::exception &) {
+    return true;
+  }
+  return false;
+}
+
+//------------------------------------------------------------------------------
+// RFC 3261 sections 19.1.1 and 19.1.4: the host of a SIP URI, compared without case.
+void Section_19_1_UriDomain() {
+  assert(uri_domain("sip:bob@B.Test") == "b.test");
+  assert(uri_domain("sips:bob;x=a.test@b.test:5061;transport=tls") == "b.test");
+  assert(uri_domain("sip:b.test") == "b.test");
+  assert(uri_domain("tel:+123").empty() && uri_domain("").empty());
+}
+
+//------------------------------------------------------------------------------
+// TS 23.280 clause 10.14: the partners of the configuration, by domain.
+void Clause_10_14_Partners() {
+  const auto partners = table();
+  assert(partners.size() == 1 && partners.at("b.test").controlling && partners.at("b.test").domain == "b.test");
+  assert(partners.at("b.test").user_policy.at("private_call").at("emergency_any") == true);
+  assert(configured_partners(Json::object(), "a.test", false).empty());
+  assert(refused({{"partners", {{"a.test", {{"host", "x"}, {"service_uri", "sip:x@a.test"}}}}}}));
+  assert(refused({{"partners", Json::array({1})}}));
+  assert(partner_of(partners, "sip:bob@b.test") == "b.test");
+  assert(partner_of(partners, "sip:bob@sub.b.test").empty() && partner_of(partners, "sip:alice@a.test").empty());
+  PeerMap own;
+  own["b.test"].host = "127.0.0.1"; // a server of this system that is named as a domain is no partner
+  assert(partner_of(own, "sip:bob@b.test").empty());
+}
+
+//------------------------------------------------------------------------------
+// TS 23.280 clause 10.14: a partner asserts its server's PSI and speaks for its own users, or for the members of a
+// group homed there.
+void Clause_10_14_RequestRefusal() {
+  const auto partners = table();
+  const auto &partner = partners.at("b.test");
+  McpttInfo info;
+  info.calling_user = "sip:bob@b.test";
+  assert(!partner_request_refusal(partner, "sip:mcptt@b.test", info));
+  assert(partner_request_refusal(partner, "sip:mcptt@a.test", info));
+  assert(partner_request_refusal(partner, "", info));
+  info.calling_user = "sip:alice@a.test";
+  assert(partner_request_refusal(partner, "sip:mcptt@b.test", info));
+  info.calling_group = "sip:shared@a.test";
+  assert(partner_request_refusal(partner, "sip:mcptt@b.test", info));
+  info.calling_group = "sip:shared@b.test";
+  assert(!partner_request_refusal(partner, "sip:mcptt@b.test", info));
+}
+
+//------------------------------------------------------------------------------
+// The media address towards a partner: of the route to it, or the configured one.
+void MediaAddress() {
+  auto partner = table().at("b.test");
+  assert(partner_media_address(partner) == "127.0.0.1");
+  partner.advertise = "192.0.2.7";
+  assert(partner_media_address(partner) == "192.0.2.7");
+}
+} // namespace
+
+int main() {
+  Section_19_1_UriDomain();
+  Clause_10_14_Partners();
+  Clause_10_14_RequestRefusal();
+  MediaAddress();
+  std::cout << "partner system tests passed\n";
+}

@@ -39,6 +39,7 @@ SipResponse McServer::incoming(const SipMessage &message) {
       return response;
     }
     if (message.method == "OPTIONS") return response;
+    if (is_partner(peer) && partner_request_refused(message, peer, response)) return response;
     auto event_name = std::string(get_header(message.headers, "Event"));
     // TS 24.484 clause 6.3.13.2.3: a NOTIFY of this server's subscription to its service configuration document.
     if (message.method == "NOTIFY" && event_name == "xcap-diff")

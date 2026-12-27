@@ -975,6 +975,7 @@ McServer::McServer(const ServiceProfile &service, Json cfg, bool disable_tls)
   const auto servers = mcptt.value("servers", Json::object());
   for (const auto &[name, entry] : servers.items())
     peers_[name] = configured_peer(name, entry, disable_tls, svc_.service == Service::mcvideo);
+  partners_setup(mcptt, disable_tls);
   controller_ = mcptt.value("controller", "");
   if (const auto owner = mcptt.value("functional_alias_controller", std::string{});
       !owner.empty() && !peers_.contains(owner))

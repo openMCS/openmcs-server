@@ -111,6 +111,8 @@ type Config struct {
 	Organization string `json:"organization,omitempty"`
 	// The key management clients of the MC servers and the GMS (key_clients.go, TS 33.180 clause 5.3.3).
 	KeyClients []KeyClient `json:"key_clients,omitempty"`
+	// The partner MC systems this system is interconnected with (partner_systems.go).
+	PartnerSystems []PartnerSystem `json:"partner_systems,omitempty"`
 }
 
 // FunctionalAlias is the subset of the functional alias configuration used by the
@@ -758,6 +760,9 @@ func (cfg Config) Validate() error {
 	if _, err := cfg.NetworkEntityTransport(RoleContent, http.DefaultTransport); err != nil {
 		return err
 	}
+	if err := cfg.validatePartnerSystems(); err != nil {
+		return err
+	}
 	if err := cfg.validateKeyClients(); err != nil {
 		return err
 	}
@@ -804,8 +809,10 @@ func (cfg Config) Validate() error {
 		}
 		users[user.Username], mcpttIDs[user.MCPTTID] = true, true
 	}
-	// Identities a group or private-call list may name: the users.
+	// Identities a group or private-call list may name: the users, and those of partner systems (isKnown).
 	known := maps.Clone(mcpttIDs)
+	// A user of a partner system, whom only that system knows.
+	isKnown := func(id string) bool { return known[id] || cfg.partnerOf(id) != nil }
 	mcdataIDs := map[string]bool{}
 	for _, user := range cfg.Users {
 		if user.MCDataID == "" {
@@ -862,12 +869,12 @@ func (cfg Config) Validate() error {
 			continue
 		}
 		for _, target := range user.PrivateCall.Targets {
-			if !known[target] || target == user.MCPTTID {
+			if !isKnown(target) || target == user.MCPTTID {
 				return fmt.Errorf("user %q has invalid private call target %q", user.MCPTTID, target)
 			}
 		}
 		for _, recipient := range append(append([]string{}, user.PrivateCall.EmergencyRecipients...), user.PrivateCall.AlertRecipients...) {
-			if !known[recipient] || recipient == user.MCPTTID {
+			if !isKnown(recipient) || recipient == user.MCPTTID {
 				return fmt.Errorf("user %q has invalid emergency private call recipient %q", user.MCPTTID, recipient)
 			}
 		}
@@ -875,7 +882,7 @@ func (cfg Config) Validate() error {
 			return err
 		}
 		for _, caller := range user.PrivateCall.IncomingFrom {
-			if !known[caller] || caller == user.MCPTTID {
+			if !isKnown(caller) || caller == user.MCPTTID {
 				return fmt.Errorf("user %q has invalid incoming private call entry %q", user.MCPTTID, caller)
 			}
 		}
@@ -923,7 +930,7 @@ func (cfg Config) Validate() error {
 			}
 		}
 		for _, member := range group.Members {
-			if !known[member] {
+			if !isKnown(member) {
 				return fmt.Errorf("group %q has unknown member %q", group.ID, member)
 			}
 		}

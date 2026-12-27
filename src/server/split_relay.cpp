@@ -393,7 +393,7 @@ SipResponse McServer::relay_outgoing(const SipMessage &message, User &user, cons
       relay->peer = peer;
       relay->peer_remote.reset();
       relay->peer_dialog = sip_.invite(
-          uri, mirror(offer, relay->local), parts,
+          uri, relay_media(offer, *relay, true), parts,
           [this, weak](const SipResponse &answer) {
             schedule([this, weak, answer] {
               if (auto relay = weak.lock()) relay_answer(relay, answer, false);
@@ -407,7 +407,7 @@ SipResponse McServer::relay_outgoing(const SipMessage &message, User &user, cons
     };
   try {
     relay->peer_dialog = sip_.invite(
-        target, mirror(*message.remote_media, relay->local), parts,
+        target, relay_media(*message.remote_media, *relay, true), parts,
         [this, weak = std::weak_ptr<Relay>(relay)](const SipResponse &answer) {
           schedule([this, weak, answer] {
             if (auto relay = weak.lock()) relay_answer(relay, answer, false);
@@ -666,7 +666,7 @@ void McServer::relay_answer(const std::shared_ptr<Relay> &relay, const SipRespon
       answer.status_code = 500;
     } else {
       set_relay_remote(*relay, toward_peer, *media);
-      answer.local_media = mirror(*media, relay->local);
+      answer.local_media = relay_media(*media, *relay, toward_peer);
       // TS 24.379 and TS 24.281 clause 6.3.2.2.5.2 step 3A): after a 183 (Session Progress) with P-Answer-State
       // "Unconfirmed", the 200 (OK) to the controlling function has P-Answer-State "Confirmed".
       if (toward_peer && relay->sent_unconfirmed) {
@@ -952,7 +952,7 @@ SipResponse McServer::relay_reinvite(const SipMessage &message, const std::share
     // other side like any change: the SSRC is passed on (mirror) and is the one the other side sends floor control
     // with (TS 24.380 clause 4.3.3.1), which an answer given here would leave unchanged.
     set_relay_remote(*relay, !from_peer, offer);
-    response.local_media = mirror(*opposite, relay->local);
+    response.local_media = relay_media(*opposite, *relay, from_peer);
     if (from_peer) response.contact_uri = relay->alias; // as relayed_reinvite_answer
     return response;
   }
@@ -978,7 +978,7 @@ SipResponse McServer::relay_reinvite(const SipMessage &message, const std::share
   // relay's dialog, offering the session's media.
   try {
     sip_.reinvite(
-        other, mirror(offer, relay->local), parts,
+        other, relay_media(offer, *relay, !from_peer), parts,
         [this, weak = std::weak_ptr<Relay>(relay), id = message.transaction_id, from_peer,
          offer](const SipResponse &answer) {
           // TS 24.379 clause 6.3.3.1.8 steps 1) to 4): the controlling function's reliable 183 with its SDP answer to
@@ -1084,7 +1084,7 @@ SipResponse McServer::relayed_reinvite_answer(const SipResponse &answer, const s
   // (asserts_identity). 11.1.1.3.3 p4: a refusal is passed on above.
   set_relay_remote(*relay, !from_peer, offer);
   set_relay_remote(*relay, from_peer, *media);
-  reply.local_media = mirror(*media, relay->local);
+  reply.local_media = relay_media(*media, *relay, from_peer);
   reply.parts = application_parts(answer.parts);
   // TS 24.281 clauses 9.2.2.3.1.4 and 9.2.1.3.6 with 6.3.2.2.4.2 step 3 c) (TS 24.379 clauses 10.1.2.3.1.4 and
   // 10.1.1.3.6): the 200 (OK) to the controlling function's re-INVITE has the session identity this function maps to

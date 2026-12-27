@@ -54,6 +54,7 @@
 #include "parts/location_service.hpp"
 #include "parts/message_parts.hpp"
 #include "parts/peer_registration.hpp"
+#include "parts/partners.hpp"
 #include "parts/peers.hpp"
 #include "parts/program.hpp"
 #include "parts/served_users.hpp"
@@ -874,6 +875,20 @@ protected:
   // ---- Participating and controlling functions (split.cpp): MCPTT-3, TS 23.379 clause 7.5.2.4 ----
   std::string peer_at(const std::string &address) const { return mcx::peer_at(peers_, address); }
 
+  // The partner MC system an MC service ID or group ID belongs to by its domain (parts/partners.hpp), or empty; and
+  // whether a peer is a partner system's server.
+  std::string partner_of(const std::string &id) const { return mcx::partner_of(peers_, id); }
+
+  bool is_partner(const std::string &peer) const {
+    const auto found = peers_.find(peer);
+    return found != peers_.end() && !found->second.domain.empty();
+  }
+
+  void partners_setup(const Json &service, bool disable_tls);
+  bool partner_request_refused(const SipMessage &message, const std::string &peer, SipResponse &response) const;
+  // This server's media description for the peer: a partner system reaches it at another address (peer_local_media).
+  MediaDescription peer_local_media(MediaDescription local, const std::string &peer) const;
+
   static std::string address_of(const std::string &host) { return mcx::address_of(host); }
 
   static bool peer_media(const Peer &peer, const std::string &address) { return mcx::peer_media(peer, address); }
@@ -945,6 +960,10 @@ protected:
   std::shared_ptr<Relay> make_relay(const std::string &user, const std::string &peer);
 
   static MediaDescription mirror(MediaDescription media, const MediaDescription &local);
+  // The media of one side of a relay as the other side ([toward_peer]: the peer's) is given it.
+  MediaDescription relay_media(const MediaDescription &media, const Relay &relay, bool toward_peer) const {
+    return mirror(media, toward_peer ? peer_local_media(relay.local, relay.peer) : relay.local);
+  }
 
   static std::optional<MediaDescription> sdp_of(const std::vector<BodyPart> &parts);
 

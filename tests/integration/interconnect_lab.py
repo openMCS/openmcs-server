@@ -27,6 +27,9 @@ SHOWN = ('authorized', 'affiliated', 'group_id', 'call_state', 'call_type', 'cal
 class InterconnectLab:
     """The running lab and the checks made on it."""
 
+    # Whether alice's client is affiliated to all groups of its user profile, not only to the one selected.
+    all_groups = False
+
     def __init__(self, name, description):
         parser = argparse.ArgumentParser(description=description)
         parser.add_argument('--directory', type=Path, required=True)

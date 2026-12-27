@@ -393,7 +393,8 @@ def prepare(directory, project, options, gateways=False, migrating=False):
     network = f'{project}-interconnect'
     for key in SYSTEMS:
         (gateways_of if gateways else interconnect)(directory, key, network, spk)
-    lab = dict(project=project, network=network, gateways=gateways)
+    lab = dict(project=project, network=network, gateways=gateways, xml_protection='--xml-protection' in options,
+               tls='--debug-sip' not in options)  # fmt: skip
     if migrating:
         lab.update(migration=True, access=f'{project}-b-own')
         migration(directory, lab['access'])

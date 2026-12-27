@@ -74,6 +74,7 @@ MCDATA_SIX = [
     'mcdata_media_scenario',
 ]
 KEYS = ['--protected', '--key-parameters-iei', '0x79']
+XML = ['--xml-protection', '--integrity-protection']
 
 
 # ------------------------------------------------------------------------------
@@ -108,7 +109,7 @@ LABS = [
     interconnected('interconnect', [], ['interconnect_private_scenario', 'interconnect_group_scenario']),
     interconnected(
         'interconnect-protected',
-        KEYS + ['--priority'],
+        KEYS + XML + ['--priority'],
         ['interconnect_private_scenario', 'interconnect_group_scenario'],
         ['protected'],
     ),
@@ -119,14 +120,14 @@ LABS = [
     ),
     interconnected(
         'interconnect-gateways-protected',
-        ['--gateways'] + KEYS + ['--priority'],
+        ['--gateways'] + KEYS + XML + ['--priority'],
         ['interconnect_gateway_scenario', 'interconnect_private_scenario', 'interconnect_group_scenario'],
         ['protected'],
     ),
     interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario']),
     interconnected(
         'interconnect-migration-protected',
-        ['--migration'] + KEYS + ['--priority'],
+        ['--migration'] + KEYS + XML + ['--priority'],
         ['interconnect_migration_scenario'],
         ['protected'],
     ),

@@ -75,9 +75,14 @@ def migrate(lab, label):
              lambda: in_service(lab, 'alice', 'b.test'), 40)  # fmt: skip
     lab.wait(f'{label} system a knows that alice is authorised in b.test',
              lambda: migration(lab, 'a').get('away', {}).get(ALICE, {}).get('authorized'))  # fmt: skip
-    away = migration(lab, 'a')['away'][ALICE]
-    lab.check(f'{label} as {HEIDI}', away.get('partner') == 'b.test' and away.get('partner_id') == HEIDI)
-    lab.check(f'{label} system b has one visitor', migration(lab, 'b').get('visitors') == 1)
+    lab.wait(f'{label} as {HEIDI}', lambda: {'partner': 'b.test', 'partner_id': HEIDI}.items()
+             <= migration(lab, 'a').get('away', {}).get(ALICE, {}).items())  # fmt: skip
+    lab.wait(f'{label} system b has one visitor', lambda: migration(lab, 'b').get('visitors') == 1)
+    log = subprocess.run([*lab.compose('b'), 'logs', '--no-log-prefix', 'mcptt-server'], capture_output=True, text=True)
+    registers = [line for line in log.stdout.splitlines() if 'migration_register' in line and '"protected"' in line]
+    expected = str(bool(lab.lab.get('xml_protection'))).lower()
+    lab.check(f'{label} token, MCPTT ID and profile index of the REGISTER encrypted: {expected}',
+              registers and all(f'"protected":{expected}' in line.replace(' ', '') for line in registers))  # fmt: skip
 
 
 # ------------------------------------------------------------------------------
@@ -142,8 +147,9 @@ def during_call(lab):
     lab.command('carol', 'call')
     lab.wait('during a call: active', lambda: active(lab, ('alice', 'carol', 'bob')))
     migrate(lab, 'during a call:')
-    lab.check('during a call: it goes on without alice',
-              active(lab, ('carol', 'bob')) and lab.status('alice').get('call_state') == 'idle')  # fmt: skip
+    lab.check('during a call: it goes on', active(lab, ('carol', 'bob')))
+    if not lab.all_groups:
+        lab.check('during a call: without alice', lab.status('alice').get('call_state') == 'idle')
     select(lab, 'during a call:', ('alice',), SHARED)
     lab.wait('during a call: late entry of alice', lambda: active(lab, ('alice', 'carol', 'bob')))
     lab.speech('during a call:', 'carol', ['alice', 'bob'])

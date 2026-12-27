@@ -99,6 +99,10 @@ def body(lab):
     lab.wait('IPC-06 a user of a system that is no partner: 404', lab.rejected('carol', 404))
     lab.wait('IPC-06 no call left', lab.idle)
 
+    # A partner is known by its server's certificate: these checks are for a lab with SIP over TLS.
+    if not lab.lab['tls']:
+        print('IPC-07, IPC-08 not run: SIP without TLS (--debug-sip)', flush=True)
+        return
     psi, bob = lab.edge['uri'] + 'a.test', lab.ids['bob']
     status = raw_message(lab, 'mcptt-server', psi, 'sip:mallory.mcptt@b.test', bob)
     lab.check(f'IPC-07 a partner naming a user of another domain is refused ({status})', status == 403)

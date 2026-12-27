@@ -113,6 +113,9 @@ type Config struct {
 	KeyClients []KeyClient `json:"key_clients,omitempty"`
 	// The partner MC systems this system is interconnected with (partner_systems.go).
 	PartnerSystems []PartnerSystem `json:"partner_systems,omitempty"`
+	// TS 24.481 clause 6.2.5.1: this GMS's own public service identity for accessing documents, with which it names
+	// itself to a partner's GMS.
+	GMSServiceURI string `json:"gms_service_uri,omitempty"`
 }
 
 // FunctionalAlias is the subset of the functional alias configuration used by the

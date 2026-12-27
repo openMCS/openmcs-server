@@ -79,8 +79,10 @@ json kms_certcache(const json &request) {
 
 //------------------------------------------------------------------------------
 // TS 33.180 clause 5.7.2: one GKTP carrying the GMK of a group (the "group_id", "key_hex", "random_hex", "csb_id",
-// "valid_from" and "valid_to" of entry) to a recipient, MIKEY-SAKKE encrypted to the recipient under the Home KMS.
-Gktp gktp_of(const json &entry, const std::string &recipient, const PublicParameters &pub, const IdentityKeys &identity,
+// "valid_from" and "valid_to" of entry) to a recipient, MIKEY-SAKKE encrypted to the recipient under its KMS
+// (recipient_kms: the Home KMS, or a partner's, clause 11.1.2.2) and signed under the Home KMS (pub).
+Gktp gktp_of(const json &entry, const std::string &recipient, const PublicParameters &pub,
+             const PublicParameters &recipient_kms, const IdentityKeys &identity,
              const KeyParameterWireProfile &profile, std::uint64_t now) {
   KeyMessage message;
   const auto key = unhex(entry.at("key_hex").get<std::string>());
@@ -93,22 +95,22 @@ Gktp gktp_of(const json &entry, const std::string &recipient, const PublicParame
   message.csb_id = mcx::derive_guk_id(key, id, recipient);
   message.ntp_seconds = now;
   message.properties = KeyProperties{0, 1, entry.at("valid_from"), entry.at("valid_to"), "", {group}};
-  return {std::to_string(id), create_mikey(pub, pub, identity, recipient, message, &profile), now};
+  return {std::to_string(id), create_mikey(pub, recipient_kms, identity, recipient, message, &profile), now};
 }
 
 //------------------------------------------------------------------------------
 // TS 33.180 clause 5.7.2 and TS 24.481 clauses 7.7.2 and 7.7.8: writes the GKTP document ("gktp") of a group for a
 // recipient: the group's GMK in <GMK-GKTPs>, and the GMK of each temporary group the group is a constituent of
 // ("regrouped": TS 33.180 clause 7.3.3.2) in an <on-network-regrouped-GKTPs> naming it.
-json gktp_create(const json &request, const PublicParameters &pub, const IdentityKeys &identity,
-                 const KeyParameterWireProfile &profile, std::uint64_t now) {
+json gktp_create(const json &request, const PublicParameters &pub, const PublicParameters &recipient_kms,
+                 const IdentityKeys &identity, const KeyParameterWireProfile &profile, std::uint64_t now) {
   json result;
   const auto recipient = request.at("recipient").get<std::string>();
   const auto group = request.at("group_id").get<std::string>();
-  GktpSet gmks{{gktp_of(request, recipient, pub, identity, profile, now)}, {}};
+  GktpSet gmks{{gktp_of(request, recipient, pub, recipient_kms, identity, profile, now)}, {}};
   for (const auto &entry : request.value("regrouped", json::array()))
-    gmks.regrouped.push_back(
-        {entry.at("group_id").get<std::string>(), {gktp_of(entry, recipient, pub, identity, profile, now)}});
+    gmks.regrouped.push_back({entry.at("group_id").get<std::string>(),
+                              {gktp_of(entry, recipient, pub, recipient_kms, identity, profile, now)}});
   GktpDocument document;
   document.gmk = std::move(gmks);
   result["document"] = gktp_document_xml(group, document);
@@ -116,8 +118,50 @@ json gktp_create(const json &request, const PublicParameters &pub, const Identit
 }
 
 //------------------------------------------------------------------------------
-// TS 33.180 clause 5.7.2: the GMS's own KMS key material from the KMS responses, then a GKTP created ("gktp").
-json gktp(const json &request) {
+// TS 33.180 clause 5.2.8.1.1 and annex D.2.5: the public parameters of the partner's KMS kms_uri, from the
+// KmsCertCache of the GMS's Home KMS.
+PublicParameters partner_kms(const json &request, const PublicParameters &pub, const std::string &gms,
+                             const std::string &kms_uri, std::uint64_t now) {
+  for (auto &external : parse_kms_certcache(request.at("kms_certcache_xml").get<std::string>(), gms,
+                                            pub.period.kms_uri, request.at("certcache_request_uri").get<std::string>(),
+                                            now))
+    if (external.period.kms_uri == kms_uri) {
+      external.uid_form = pub.uid_form;
+      return external;
+    }
+  throw std::invalid_argument("no certificate of the partner's KMS");
+}
+
+//------------------------------------------------------------------------------
+// TS 33.180 clause 11.1.2.2: the GMK of a partner's group from the GKTP document its GMS ("sender", keyed by
+// "sender_kms_uri") made for this GMS ("gktp-open"): the I_MESSAGE decrypted with this GMS's keys, its signature
+// verified under the partner's KMS, and the GMK-ID recovered from the GUK-ID (NOTE 2: the GUK-ID is then dropped).
+json gktp_open(const json &request, const PublicParameters &pub, const IdentityKeys &identity,
+               const KeyParameterWireProfile &profile, std::uint64_t now) {
+  constexpr std::uint64_t ntp_unix_offset = 2208988800U;
+  const auto gms = request.at("gms_uri").get<std::string>();
+  const auto group = request.at("group_id").get<std::string>();
+  const auto signing = partner_kms(request, pub, gms, request.at("sender_kms_uri").get<std::string>(), now);
+  const KmsLookup lookup = [&](std::string_view uri) { return uri == signing.period.kms_uri ? &signing : nullptr; };
+  const auto message = open_mikey(pub, lookup, identity, request.at("sender").get<std::string>(),
+                                  parse_gktp_document(request.at("document").get<std::string>(), group), now,
+                                  default_mikey_clock_skew_s, &profile);
+  if ((message.csb_id >> 28) != 0 || !message.properties || message.properties->type != 0)
+    throw std::invalid_argument("the received key is not a GMK");
+  require_unexpired(message, group, now - ntp_unix_offset);
+  json result;
+  result["key"] = hex(message.key);
+  result["random"] = hex(message.random);
+  result["id"] = message.csb_id ^ mcx::derive_guk_id(message.key, 0, gms);
+  result["valid_from"] = message.properties->activation_unix_seconds;
+  result["valid_to"] = message.properties->expiry_unix_seconds;
+  return result;
+}
+
+//------------------------------------------------------------------------------
+// TS 33.180 clause 5.7.2: the GMS's own KMS key material from the KMS responses, then a GKTP created ("gktp"), for a
+// recipient of the Home KMS or of the partner's KMS "recipient_kms_uri", or a partner's opened ("gktp-open").
+json gktp(const std::string &op, const json &request) {
   const auto now = request.at("ntp_seconds").get<std::uint64_t>();
   const auto gms = request.at("gms_uri").get<std::string>();
   const auto pub =
@@ -129,7 +173,10 @@ json gktp(const json &request) {
   const KeyParameterWireProfile profile{profile_json.at("message_type"), profile_json.at("algorithm"),
                                         profile_json.at("key_parameters_iei"),
                                         profile_json.at("encrypted_payload_iei")};
-  return gktp_create(request, pub, identity, profile, now);
+  if (op == "gktp-open") return gktp_open(request, pub, identity, profile, now);
+  const auto kms = request.value("recipient_kms_uri", std::string{});
+  return gktp_create(request, pub, kms.empty() ? pub : partner_kms(request, pub, gms, kms, now), identity, profile,
+                     now);
 }
 
 //------------------------------------------------------------------------------
@@ -148,7 +195,7 @@ std::string read_input() {
 
 //------------------------------------------------------------------------------
 // TS 33.180 clauses 5.3 and 5.7: runs one key operation ("authority-generate", "kms-verify-request", "kms-init",
-// "kms-keyprov", "kms-certcache", "gktp" or "issue") and writes its JSON result to stdout.
+// "kms-keyprov", "kms-certcache", "gktp", "gktp-open" or "issue") and writes its JSON result to stdout.
 int main() {
   std::string op;
   try {
@@ -166,8 +213,8 @@ int main() {
       result = kms_response(op, request);
     } else if (op == "kms-certcache") {
       result = kms_certcache(request);
-    } else if (op == "gktp") {
-      result = gktp(request);
+    } else if (op == "gktp" || op == "gktp-open") {
+      result = gktp(op, request);
     } else if (op == "issue") {
       result = issue(request.at("authority").get<Authority>(), request.at("user_uri").get<std::string>(),
                      request.at("ntp_seconds").get<std::uint64_t>());

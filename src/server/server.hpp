@@ -1046,6 +1046,9 @@ protected:
 
   std::string check_service_mapping(const std::string &id, const SipMessage &message, const McpttInfo &info);
 
+  // split.cpp: a served user's priority request to a partner system, refused by the user's own profile.
+  bool partner_priority_refused(const User &user, const std::string &peer, const std::string &group,
+                                const McpttInfo &info, SipResponse &response);
   SipResponse relay_outgoing(const SipMessage &message, User &user, const std::string &peer, const std::string &target);
   // split_relay.cpp: the location in the call request to the controlling function (talking_location.hpp).
   std::vector<BodyPart> talking_location_parts(std::vector<BodyPart> parts, const User &user, const McpttInfo &info,

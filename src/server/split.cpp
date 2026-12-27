@@ -126,6 +126,53 @@ void McServer::partners_setup(const Json &service, bool disable_tls) {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.379 clauses 6.3.2.1.8.1 and 6.3.2.1.8.2: whether a served user's emergency, imminent peril or alert request for
+// a group of a partner system, or its cancellation, is refused with 403 by the user's own profile, which the partner's
+// controlling function cannot read; that one checks the group document. A client asks only for what its user profile
+// allows (clause 6.2.8.1), so a call with an unauthorised alert is refused whole. Requests to a server of this system
+// are left to that server.
+bool McServer::partner_priority_refused(const User &user, const std::string &peer, const std::string &group,
+                                        const McpttInfo &info, SipResponse &response) {
+  if (!is_partner(peer) || !(info.emergency || info.imminent_peril || info.alert)) return false;
+  Json rights = Json::object(), policy = Json::object();
+  bool private_alert = false, private_alert_cancel = false;
+  try {
+    const auto profile = user_profile(user.id);
+    rights = profile.value("group_call", Json::object());
+    const auto calls = profile.value("private_call", Json::object());
+    private_alert = calls.value("alert", false);
+    private_alert_cancel = calls.value("alert_cancel", false);
+    policy = group_profile(group).value("priority_policy", Json::object());
+  } catch (const std::exception &) { // no profile or no group document: nothing is authorised
+  }
+  const auto entry = [&](const char *key) {
+    const auto dedicated = rights.value(key, std::string{});
+    return dedicated.empty() || dedicated == group;
+  };
+  const char *refused = nullptr;
+  if (info.emergency == true && !(rights.value("emergency", false) && entry("emergency_group")))
+    refused = "emergency call";
+  else if (info.emergency == false && info.alert != false && !rights.value("emergency_cancel", false) &&
+           !priority_allowed(policy, "emergency_cancel_users", user.id))
+    refused = "emergency cancellation";
+  else if (info.imminent_peril == true && !(rights.value("imminent", false) && entry("imminent_group")))
+    refused = "imminent peril";
+  else if (info.imminent_peril == false && !rights.value("imminent_cancel", false))
+    refused = "imminent peril cancellation";
+  else if (info.alert == true && !((rights.value("alert", false) || private_alert) && entry("alert_group")))
+    refused = "emergency alert";
+  else if (info.alert == false && !info.emergency.value_or(false) && !rights.value("alert_cancel", false) &&
+           !private_alert_cancel)
+    refused = "emergency alert cancellation";
+  if (!refused) return false;
+  response.status_code = 403;
+  const auto reason = "user authorisation: " + std::string(refused) + " not authorized";
+  response.headers = {{"Warning", warning_value(warn(Warning::function_not_allowed, reason))}};
+  event("partner_priority_refused", {{"user_id", user.id}, {"group_id", group}, {"partner", peer}, {"reason", refused}});
+  return true;
+}
+
+//------------------------------------------------------------------------------
 // Whether a request of a partner system's server is refused (partner_request_refusal), with 403 (Forbidden). A request
 // within a call or a subscription known here belongs to one accepted before.
 bool McServer::partner_request_refused(const SipMessage &message, const std::string &peer,
@@ -219,6 +266,8 @@ std::string McServer::group_controller(const std::string &group) const {
     if (!(passing && groups.contains(group))) return held.controller;
   }
   if (groups.contains(group)) return groups.at(group).get<std::string>();
+  // TS 23.280 clause 10.14: a group of a partner's domain is defined, and controlled, in the partner's system.
+  if (const auto partner = partner_of(group); !partner.empty()) return partner;
   return role_ == "participating" ? controller_ : std::string{};
 }
 

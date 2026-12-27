@@ -188,7 +188,7 @@ func (svc *service) generateGroupKey(id string) {
 		return
 	}
 	group, ok := svc.group(id)
-	if !ok || !group.ProtectMedia {
+	if !ok || !group.ProtectMedia || svc.groupPartner(id) != nil {
 		return
 	}
 	group = svc.keyGroup(group)
@@ -259,7 +259,6 @@ func gktpDocumentID(own uint32, regrouped []map[string]any) uint32 {
 // TS 33.180 clause 5.7.2: the GMS provides the Group Key Transport Payload (TS 24.481 clause 7.4.2) of the current
 // GMK epoch for a member of a protected group, encrypted to the member under the KMS and signed by the GMS.
 func newGroupKeyHandler(svc *service, client *http.Client, lifetime time.Duration) http.HandlerFunc {
-	mu := &svc.groupKeyMu
 	// The KMS client, made at first use and kept (its connections are reused).
 	var kmsMu sync.Mutex
 	var kmsClient *http.Client
@@ -276,11 +275,14 @@ func newGroupKeyHandler(svc *service, client *http.Client, lifetime time.Duratio
 		return kmsClient, nil
 	}
 	return func(writer http.ResponseWriter, request *http.Request) {
-		if !svc.requireInternal(writer, request) {
+		// TS 33.180 clause 11.1.2.2: the GMS of a partner system asks for the key of a group with members there, as
+		// "another user within the group".
+		partner := svc.partnerGMS(request)
+		if partner == nil && !svc.requireInternal(writer, request) {
 			return
 		}
 		group, exists := svc.group(request.URL.Query().Get("group_id"))
-		if !exists {
+		if !exists || (partner != nil && svc.groupPartner(group.ID) != nil) {
 			writeJSON(writer, 404, map[string]string{"error": "group_not_found"})
 			return
 		}
@@ -290,6 +292,9 @@ func newGroupKeyHandler(svc *service, client *http.Client, lifetime time.Duratio
 		// An MCVideo server asks for its user's MCVideo ID, a member of the group's
 		// MCVideo members (TS 24.281 clause 4.7.1; TS 33.180 clause 5.7).
 		known, member := svc.groupKeyMember(group, user)
+		if partner != nil {
+			known, member = partner.KMS != "" && user == partner.gmsIdentity(), len(partner.members(group).Members) > 0
+		}
 		if !known || !member {
 			writeJSON(writer, 403, map[string]string{"error": "group_membership_required"})
 			return
@@ -302,11 +307,15 @@ func newGroupKeyHandler(svc *service, client *http.Client, lifetime time.Duratio
 			writeJSON(writer, 503, map[string]string{"error": "invalid_group_key_lifetime"})
 			return
 		}
+		mu := &svc.groupKeyMu
+		if svc.groupPartner(group.ID) != nil {
+			mu = &svc.partnerKeyMu
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		now := uint64(svc.now().Unix())
 		gmsURI := strings.TrimRight(svc.cfg.Endpoints.GMS, "/") + "/xcap-root/org.openmobilealliance.groups"
-		epoch, err := groupKeyEpoch(svc.dataDir, group, now, lifetime)
+		epoch, err := svc.currentGroupKey(request.Context(), group, now, lifetime, kmsClientOnce)
 		if err != nil {
 			code := "group_key_state_unavailable"
 			if errors.Is(err, errGroupKeyPermissions) {
@@ -319,7 +328,7 @@ func newGroupKeyHandler(svc *service, client *http.Client, lifetime time.Duratio
 		// temporary group with protected media (its <on-network-regrouped>), the temporary group's GMK, for this member
 		// of it, in an <on-network-regrouped-GKTPs> of <GMK-GKTPs>.
 		var regrouped []map[string]any
-		if group.RegroupedBy != nil {
+		if group.RegroupedBy != nil && partner == nil {
 			if temporary, ok := svc.group(group.RegroupedBy.TGI); ok && temporary.ProtectMedia && slices.Contains(temporary.TemporaryConstituents, group.ID) {
 				temporary = svc.keyGroup(temporary)
 				if _, in := svc.groupKeyMember(temporary, user); in {
@@ -361,6 +370,9 @@ func newGroupKeyHandler(svc *service, client *http.Client, lifetime time.Duratio
 		if len(regrouped) > 0 {
 			input["regrouped"] = regrouped
 		}
+		if partner != nil {
+			input["recipient_kms_uri"] = partner.KMS
+		}
 		if code := svc.gmsKeyDocuments(request.Context(), kms, input); code != "" {
 			writeJSON(writer, 503, map[string]string{"error": code})
 			return
@@ -401,7 +413,12 @@ func (svc *service) gmsKeyDocuments(ctx context.Context, client *http.Client, in
 		return "key_client_token_unavailable"
 	}
 	base := strings.TrimRight(svc.cfg.Endpoints.KMS, "/") + "/keymanagement/identity/v1/"
-	for _, op := range []string{"init", "keyprov"} {
+	operations := []string{"init", "keyprov"}
+	// TS 33.180 clause 5.2.8.1.1 and annex D.2.5: the certificate of a partner's KMS.
+	if input["recipient_kms_uri"] != nil || input["sender_kms_uri"] != nil {
+		operations = append(operations, "certcache")
+	}
+	for _, op := range operations {
 		target := base + op
 		if op == "keyprov" {
 			// TS 33.180 annex D.2.4: the key provisioning request names the identity.

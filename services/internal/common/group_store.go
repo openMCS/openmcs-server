@@ -92,6 +92,9 @@ func (svc *service) loadGroupStore() error {
 // ------------------------------------------------------------------------------
 // Helper: group is the effective group: a stored document, else the configured group.
 func (svc *service) group(id string) (Group, bool) {
+	if partner := svc.groupPartner(id); partner != nil {
+		return svc.partnerGroup(partner, id)
+	}
 	if svc.groupDocs == nil {
 		return svc.cfg.groupByID(id)
 	}
@@ -130,6 +133,9 @@ func (svc *service) groupVersion(id string) int64 {
 // TS 24.481 clause 7.2.10.2: documentOf returns a group's complete document with its owner and name, the
 // configured group rendered on first use.
 func (svc *service) documentOf(id string) (*storedGroupDocument, bool) {
+	if partner := svc.groupPartner(id); partner != nil {
+		return svc.partnerDocument(partner, id)
+	}
 	svc.groupDocs.mu.Lock()
 	defer svc.groupDocs.mu.Unlock()
 	if doc := svc.groupDocs.groups[id]; doc != nil {

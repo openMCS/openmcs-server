@@ -83,8 +83,13 @@ type service struct {
 	serviceClient *http.Client
 	// Serialises the changes of <on-network-regrouped> elements (TS 24.481 clause 6.3.14).
 	temporaryMu sync.Mutex
+	// The group documents of partner systems (partner_groups.go).
+	partnerDocs partnerDocuments
 	// Serialises the group key epochs of the GMS.
 	groupKeyMu sync.Mutex
+	// Serialises the group keys taken from partner systems. It is apart from groupKeyMu: two GMSs that ask each other
+	// at the same time must each still answer.
+	partnerKeyMu sync.Mutex
 	// The GMS's client towards its KMS; replaced in tests.
 	gmsKMSClient *http.Client
 	// The GMS's access token for the KMS (key_clients.go).

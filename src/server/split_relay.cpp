@@ -934,6 +934,14 @@ SipResponse McServer::relay_reinvite(const SipMessage &message, const std::share
       response.status_code = 488;
       return response;
     }
+    // A re-INVITE without service information (a session refresh) asks for no priority.
+    const auto *user = by_id(relay->user);
+    const auto bodies = application_parts(message.parts);
+    if (user && !relay->group.empty() && is_partner(relay->peer) &&
+        std::any_of(bodies.begin(), bodies.end(),
+                    [this](const BodyPart &part) { return part.content_type == svc_.info_mime; }) &&
+        partner_priority_refused(*user, relay->peer, relay->group, message_info(message, svc_), response))
+      return response;
   }
   const auto &offer = *message.remote_media;
   const auto &own = from_peer ? relay->peer_remote : relay->client_remote;

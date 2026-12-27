@@ -1617,6 +1617,7 @@ bool McServer::message_to_controller(const SipMessage &message, User &user, cons
       too_many_affiliations(response, user);
       return true;
     }
+    if (partner_priority_refused(user, controller, info.request_uri, info, response)) return true;
     const auto implicit = call_service ? std::string{} : begin_implicit_affiliation(user, info, true);
     // TS 24.281 clauses 9.2.4.3.1 step 13, 9.2.5.3.1.1 step 13 and 20.4.2.2.2 step 14 (TS 24.379 likewise): the
     // service's ICSI in the P-Asserted-Service, where the client's request (P-Preferred-Service) has none.
@@ -1938,6 +1939,7 @@ bool McServer::invite_to_controller(const SipMessage &message, User &user, const
       }
       target = peers_.at(controller).service_uri;
     }
+    if (partner_priority_refused(user, controller, info.request_uri, info, response)) return true;
     response = relay_outgoing(message, user, controller, target);
     return true;
   }

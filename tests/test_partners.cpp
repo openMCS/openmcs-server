@@ -24,7 +24,7 @@ PeerMap table() {
                                {{"B.test",
                                  {{"host", "127.0.0.1"},
                                   {"service_uri", "sip:mcptt@b.test"},
-                                  {"user_policy", {{"private_call", {{"emergency_any", true}}}}}}}}}},
+                                  {"user_policy", {{"private_call", {{"emergency_any", true}}}, {"group_call", {{"alert", false}}}}}}}}}},
                              "a.test", false);
 }
 
@@ -53,7 +53,10 @@ void Section_19_1_UriDomain() {
 void Clause_10_14_Partners() {
   const auto partners = table();
   assert(partners.size() == 1 && partners.at("b.test").controlling && partners.at("b.test").domain == "b.test");
-  assert(partners.at("b.test").user_policy.at("private_call").at("emergency_any") == true);
+  const auto &policy = partners.at("b.test").user_policy;
+  assert(policy.at("private_call").at("emergency_any") == true);
+  // In a group call the group document decides, unless the partner's policy says less.
+  assert(policy.at("group_call").at("emergency") == true && policy.at("group_call").at("alert") == false);
   assert(configured_partners(Json::object(), "a.test", false).empty());
   assert(refused({{"partners", {{"a.test", {{"host", "x"}, {"service_uri", "sip:x@a.test"}}}}}}));
   assert(refused({{"partners", Json::array({1})}}));

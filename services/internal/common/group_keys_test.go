@@ -366,7 +366,7 @@ var testGMSKeyClient = KeyClient{ClientID: "gms-key", Secret: "gms-secret", Iden
 
 // ------------------------------------------------------------------------------
 // Helper: an HTTPS server that is the IdMS (its discovery document and the client credentials grant of
-// testGMSKeyClient) and the KMS (annex D.2 init and keyprov of the GMS URI with that token); it counts the KMS
+// testGMSKeyClient) and the KMS (annex D.2 init, certcache and keyprov of the GMS URI with that token); it counts the KMS
 // requests when count is not nil.
 func testKeyServer(test *testing.T, count *atomic.Int32) *httptest.Server {
 	var server *httptest.Server
@@ -390,7 +390,7 @@ func testKeyServer(test *testing.T, count *atomic.Int32) *httptest.Server {
 		}
 		gms := "/keymanagement/identity/v1/keyprov/" + url.PathEscape(testGMSKeyClient.Identity)
 		if request.Header.Get("Authorization") != "Bearer gms-token" || request.Method != "POST" ||
-			(request.URL.Path != "/keymanagement/identity/v1/init" && request.URL.EscapedPath() != gms) {
+			(request.URL.Path != "/keymanagement/identity/v1/init" && request.URL.Path != "/keymanagement/identity/v1/certcache" && request.URL.EscapedPath() != gms) {
 			test.Errorf("invalid KMS access %s %s", request.Method, request.URL.EscapedPath())
 			writer.WriteHeader(401)
 			return

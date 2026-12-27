@@ -55,8 +55,18 @@ PeerMap configured_partners(const Json &interconnection, const std::string &own_
     partner.domain = domain;
     partner.advertise = entry.value("advertise", std::string{});
     partner.kms_uri = entry.value("kms_uri", std::string{});
-    partner.user_policy = entry.value("user_policy", Json::object());
-    if (!partner.user_policy.is_object()) throw std::runtime_error("the user_policy of partner " + name + " is an object");
+    // The partner has checked its user's profile (TS 24.379 clauses 6.3.2.1.8.1 and 6.3.2.1.8.2): in a group call the
+    // group document decides, unless user_policy says less.
+    partner.user_policy = {{"group_call",
+                            {{"emergency", true},
+                             {"emergency_cancel", true},
+                             {"imminent", true},
+                             {"imminent_cancel", true},
+                             {"alert", true},
+                             {"alert_cancel", true}}}};
+    const auto policy = entry.value("user_policy", Json::object());
+    if (!policy.is_object()) throw std::runtime_error("the user_policy of partner " + name + " is an object");
+    partner.user_policy.merge_patch(policy);
     partners[domain] = std::move(partner);
   }
   return partners;

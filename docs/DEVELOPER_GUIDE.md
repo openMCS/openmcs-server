@@ -717,12 +717,24 @@ then reads:
   `service_uri` (the partner server's PSI), `port`, `media_host` and `spk` as an entry of `servers`, and `advertise`
   (this server's media address towards the partner; by default the local address of the route to it), `kms_uri` (the
   KMS of its users) and `user_policy` (what its users may do here, in the form of a user profile; their own profile is
-  checked by their own system). A partner is a peer that controls its own system's calls. Its requests must assert its
+  checked by their own system, `McServer::partner_priority_refused` for group calls, where by default the group
+  document alone decides here). A partner is a peer that controls its own system's calls. Its requests must assert its
   PSI and name a calling user of its domain, or be of a group homed there (`partner_request_refusal`, otherwise 403).
   A private call is controlled by the caller's system; the called user's system applies that user's profile
   (`McServer::relay_incoming`). Only a server with the role `both` takes partners. `sip.advertise` must be a name the
-  partner resolves too. The common services name the same partners in `partner_systems` of `site.json`
-  (`[{"domain": ...}]`), whose users private call lists and groups may then hold.
+  partner resolves too. The common services name the same partners in `partner_systems` of `site.json`, whose users
+  private call lists and groups may then hold: `domain`, and for shared groups `gms` (the partner GMS's address),
+  `gms_service_uri`, `secret` (HTTP Basic between the two GMSs, the user name being the sender's domain), `ca_file` and,
+  for protected groups, `kms`; the site's own `gms_service_uri` names it to the partners.
+  - A group belongs to the system of its domain, whose server controls its calls (`McServer::group_controller`). The
+    partner's GMS takes the group document over HTTPS with its own users as the only members
+    (`services/internal/common/partner_groups.go`, TS 23.280 clause 10.2.7.3), stores it and confirms it with its
+    entity tag when it is asked for and the copy is older than two seconds. There is no SIP subscription between the
+    GMSs (clause 10.2.7.4).
+  - The GMK goes to the partner's GMS as to a member, encrypted under the partner's KMS; that GMS opens it (`gktp-open`
+    of `mcx-keytool`) and distributes the same GMK to its own members (TS 33.180 clause 11.1.2.2). Each KMS therefore
+    needs the other's certificate in `security.external_kms_certificates`, and the GMS and KMS addresses of the two
+    systems must differ, being key identities.
 - `media.latching` (default `false`): symmetric RTP (RFC 4961) for clients behind a NAT. Each client leg keeps a
   `MediaLatch` (`include/mcx/latching.hpp`, set from every negotiated SDP by `McServer::reset_latch`): a packet from
   elsewhere than the SDP address is a candidate (`latch_check`) that latches its stream once it passed the checks the

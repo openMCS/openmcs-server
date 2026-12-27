@@ -322,6 +322,10 @@ func (svc *service) postUsersTree(writer http.ResponseWriter, request *http.Requ
 // reduced by the authorization policy of TS 24.481 clause 7.2.12.1; an MCS server of the authorized MCS server list
 // reads all of it.
 func (svc *service) serveGroupDocument(writer http.ResponseWriter, request *http.Request, id string, withList bool) {
+	if partner := svc.partnerGMS(request); partner != nil {
+		svc.servePartnerGMS(writer, request, partner, id, withList)
+		return
+	}
 	claims, server, ok := svc.groupReader(writer, request)
 	if !ok {
 		return

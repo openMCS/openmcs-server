@@ -22,9 +22,9 @@ std::string uri_domain(const std::string &uri);
 
 //------------------------------------------------------------------------------
 // The partners of "interconnection": {"partners": {domain: {"host", "service_uri", "port", "media_host", "spk" (as a
-// peer's), "advertise": this server's media address towards the partner, "kms_uri": the KMS of its users, "user_policy": what the partner's users may
-// do here, in the form of a user profile}}}, keyed by the partner's domain in lower case. own_domain: this system's,
-// which no partner has.
+// peer's), "advertise": this server's media address towards the partner, "kms_uri": the KMS of its users,
+// "user_policy": what the partner's users may do here, in the form of a user profile}}}, keyed by the partner's domain
+// in lower case. own_domain: this system's, which no partner has.
 PeerMap configured_partners(const Json &interconnection, const std::string &own_domain, bool disable_tls,
                             bool mcvideo = false);
 

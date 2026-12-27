@@ -100,9 +100,10 @@ void Gateway::setup_side(Side side, const Json &cfg) {
   end.cfg = {{"sip", cfg.at("sip")}, {"tls", cfg.at("tls")}, {"media", cfg.at("media")}};
   auto &sip = end.cfg.at("sip");
   end.host = sip.at("advertise");
-  if (!sip.contains("listen")) sip["listen"] = "0.0.0.0";
-  if (sip.at("listen") == "0.0.0.0") sip["listen"] = resolve_ipv4(end.host);
-  if (!end.cfg.at("media").contains("bind")) end.cfg["media"]["bind"] = resolve_ipv4(end.cfg.at("media").at("advertise"));
+  const auto listen = sip.value("listen", "0.0.0.0");
+  sip["listen"] = resolve_ipv4(listen == "0.0.0.0" ? end.host : listen);
+  auto &media = end.cfg.at("media");
+  media["bind"] = resolve_ipv4(media.value("bind", media.at("advertise").get<std::string>()));
   auto config = sip_config(end.cfg, clear_);
   config.service = &mcptt_service;
   config.asserts_service = true;

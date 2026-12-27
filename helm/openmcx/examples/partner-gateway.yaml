@@ -1,0 +1,9 @@
+# The MCPTT gateway server to partner MC systems, with the tutorial's hostPort exposure for the phones (README.md,
+# "Partner systems").
+
+externalAddress: ""   # the address of the node the edge pods run on
+
+mcptt:
+  gateway:
+    enabled: true
+    secretName: openmcx-gateway

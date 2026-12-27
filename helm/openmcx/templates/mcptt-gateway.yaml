@@ -1,0 +1,104 @@
+{{- /*
+The MCPTT gateway server (TS 24.379 clause 6.8) between this system and its partner systems, off by default. Its
+configuration, certificates and keys come from a Secret of the operator's: the setup Job knows no partner.
+*/ -}}
+{{- $g := .Values.mcptt.gateway -}}
+{{- if $g.enabled }}
+{{- $media := concat (include "openmcx.mediaPorts" (dict "base" $g.rtpPort "count" $g.mediaPorts) | fromYamlArray) (include "openmcx.mediaPorts" (dict "base" $g.floorPort "count" $g.mediaPorts) | fromYamlArray) -}}
+{{ include "openmcx.service" (dict "root" . "name" "mcptt-gateway" "notReady" true "ports" (list (dict "name" "sips" "port" 5061))) }}
+{{- if ne $g.service.type "none" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcptt-gateway-external
+  labels:
+    {{- include "openmcx.componentLabels" (dict "root" . "name" "mcptt-gateway") | nindent 4 }}
+  {{- include "openmcx.annotations" $g.service.annotations | nindent 2 }}
+spec:
+  type: {{ $g.service.type }}
+  # A partner is known by its address, which has to reach the gateway unchanged.
+  externalTrafficPolicy: Local
+  selector:
+    {{- include "openmcx.selector" (dict "root" . "name" "mcptt-gateway") | nindent 4 }}
+  ports:
+    - name: sips
+      port: {{ $g.sipPort }}
+      targetPort: ext-sips
+      protocol: TCP
+      {{- if eq $g.service.type "NodePort" }}
+      nodePort: {{ $g.sipPort }}
+      {{- end }}
+    {{- range $media }}
+    - name: {{ .name }}
+      port: {{ .containerPort }}
+      targetPort: {{ .name }}
+      protocol: UDP
+      {{- if eq $g.service.type "NodePort" }}
+      nodePort: {{ .containerPort }}
+      {{- end }}
+    {{- end }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcptt-gateway
+  labels:
+    {{- include "openmcx.componentLabels" (dict "root" . "name" "mcptt-gateway") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "openmcx.selector" (dict "root" . "name" "mcptt-gateway") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "openmcx.componentLabels" (dict "root" . "name" "mcptt-gateway") | nindent 8 }}
+    spec:
+      {{- include "openmcx.podSpec" (dict "root" . "name" "mcptt-gateway") | nindent 6 }}
+      shareProcessNamespace: true
+      initContainers:
+        {{- include "openmcx.waitFor" (dict "root" .) | nindent 8 }}
+      containers:
+        - name: mcptt-gateway
+          image: {{ include "openmcx.image" (dict "root" . "program" "openmcx-mcptt-gateway") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: [/usr/local/bin/openmcx-mcptt-gateway]
+          args: [--config, /config/mcptt-gateway.json]
+          ports:
+            - {name: sips, containerPort: 5061, protocol: TCP}
+            - {name: ext-sips, containerPort: {{ $g.sipPort }}, protocol: TCP}
+            {{- range $media }}
+            - {name: {{ .name }}, containerPort: {{ .containerPort }}, protocol: UDP}
+            {{- end }}
+          readinessProbe:
+            exec:
+              command: [python3, /healthcheck.py, /artifacts/mcptt-gateway/status.json, ready]
+            periodSeconds: 3
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: 5061
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: artifacts, mountPath: /artifacts/mcptt-gateway}
+            - {name: run, mountPath: /run/mcx}
+          {{- include "openmcx.containerExtras" (dict "root" . "name" "mcptt-gateway") | nindent 10 }}
+      volumes:
+        # mcptt-gateway.json and the files its "tls" and "external.tls" name, under /config.
+        - name: config
+          secret:
+            secretName: {{ required "mcptt.gateway.secretName is required: the Secret with mcptt-gateway.json, certificates and keys" $g.secretName }}
+            defaultMode: 0444
+        - name: artifacts
+          emptyDir: {}
+        - name: run
+          emptyDir: {medium: Memory}
+{{- end }}

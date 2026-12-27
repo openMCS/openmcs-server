@@ -32,6 +32,7 @@ type=exec.cachemount` empties it.
 | Target | Program(s) |
 |---|---|
 | `openmcx-mcptt-server` | `openmcx-mcptt-server` |
+| `openmcx-mcptt-gateway` | `openmcx-mcptt-gateway` |
 | `openmcx-mcvideo-server` | `openmcx-mcvideo-server` |
 | `openmcx-mcdata-server` | `openmcx-mcdata-server` |
 | `openmcx-common` | `mcx-common` (one common service per container, `--role`) and `mcx-keytool` |

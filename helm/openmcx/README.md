@@ -22,6 +22,7 @@ reach it on one address, `externalAddress`, the tutorial's `HOST_IP`.
 | `crl` | `openmcx-common` | 8081/tcp (CRL distribution point, http; 8080 in the cluster) |
 | `mcx-user-db` | `openmcx-user-db` | |
 | `mcptt-server` | `openmcx-mcptt-server` | 4000-4099/udp (speech), 5000-5099/udp (floor control) |
+| `mcptt-gateway` (`mcptt.gateway.enabled`) | `openmcx-mcptt-gateway` | |
 | `mcdata-server` (`mcdata.enabled`) | `openmcx-mcdata-server` | |
 | `mcvideo-server` (`mcvideo.enabled`) | `openmcx-mcvideo-server` | 7000-7099, 7200-7299, 7400-7499/udp |
 | `mcxadmin` | `openmcx-admin` | 8446/tcp (console and activation) |
@@ -170,6 +171,24 @@ helm install openmcx helm/openmcx -n openmcx \
     -f helm/openmcx/examples/openshift-metallb.yaml --set externalAddress=<address from the MetalLB pool>
 ```
 
+## Partner systems
+
+`mcptt.gateway.enabled` adds an MCPTT gateway server between this system and its partner MC systems (interconnection,
+TS 23.280 clause 10.14). The setup Job knows no partner, so you write the configuration
+([DEVELOPER_GUIDE.md](../../docs/DEVELOPER_GUIDE.md), "Interconnection"):
+
+- a Secret (`mcptt.gateway.secretName`) with `mcptt-gateway.json` and the certificates and keys it names under
+  `/config`. Both sides run in one pod, so their ports differ. The side of this system has `sip.advertise` and
+  `media.advertise` `mcptt-gateway`, and SIP port 5061. `external` has the name partners resolve as `advertise`,
+  `mcptt-gateway` as `sip.listen` and `media.bind`, and the ports of `mcptt.gateway`. `status_file` is
+  `/artifacts/mcptt-gateway/status.json`, `control_fifo` `/run/mcx/control`;
+- in the configuration Secret, `mcptt.interconnection` of `mcptt-server.json` and `partner_systems` of `site.json`;
+- in MCX Admin, the partners' domains (Users, "Partner systems").
+
+The gateway knows a partner by its address: the partner's traffic must arrive with it, and this pod's leave with the
+one the partner resolves. The chart has no Service for HTTP between the systems (shared groups, migration). The
+template is rendered and checked against the Kubernetes schemas; it has not run on a cluster yet.
+
 ## Values
 
 | Value | Default | |
@@ -188,6 +207,7 @@ helm install openmcx helm/openmcx -n openmcx \
 | `expose.media.*` | 4000/5000, 7000/7200/7400 | First port of each media range; `portsPerBase` 100. |
 | `sipCore.tlsKeylog` | `false` | Troubleshooting only: the SIP core writes its TLS secrets to `/tmp/kamailio-tls-keylog.txt`, for Wireshark to decrypt a capture; tutorial 7, step 7. Never in production. |
 | `mcptt.pcf` | `{}` | The MCPTT server's N5 block (`pcf` of `mcptt-server.json`, [POLICY.md](../../docs/POLICY.md)), written by the setup Job; tutorial 7 sets it. |
+| `mcptt.gateway.*` | disabled | The gateway server to partner systems: `enabled`, `secretName`, `sipPort`, `rtpPort`, `floorPort`, `mediaPorts`, `service.type`, `service.annotations`. |
 | `mcdata.enabled`, `mcvideo.enabled` | `true` | The MCData and MCVideo servers. |
 | `persistence.*` | enabled, RWO | `storageClass`, `accessMode`, `sharedAccessMode`, `keep`, `sizes.<volume>`. |
 | `openshift.enabled`, `openshift.scc.create` | `false`, `true` | The chart's SecurityContextConstraints. |

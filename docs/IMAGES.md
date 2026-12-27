@@ -7,6 +7,7 @@ Which image runs which program, and which lab container runs it. How to build th
 | Image | Program | Base | Size (2026-12-20) |
 |---|---|---|---|
 | `openmcx-mcptt-server` | `openmcx-mcptt-server`: MCPTT server (TS 24.379, TS 24.380) | Ubuntu 26.04 slim | 278 MB |
+| `openmcx-mcptt-gateway` | `openmcx-mcptt-gateway`: MCPTT gateway server to partner systems (TS 24.379 clause 6.8) | Ubuntu 26.04 slim | |
 | `openmcx-mcvideo-server` | `openmcx-mcvideo-server`: MCVideo server (TS 24.281, TS 24.581) | Ubuntu 26.04 slim | 279 MB |
 | `openmcx-mcdata-server` | `openmcx-mcdata-server`: MCData server (TS 24.282, TS 24.582) | Ubuntu 26.04 slim | 274 MB |
 | `openmcx-common` | `mcx-common` (IdMS, GMS, CMS, KMS, LMS, message store, content and notification servers, Credential Service) and `mcx-keytool` | Ubuntu 26.04 slim | 276 MB |

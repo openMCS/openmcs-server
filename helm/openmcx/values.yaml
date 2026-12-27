@@ -94,6 +94,20 @@ mcptt:
   # as in tutorial 1. Tutorial 7 sets it (tutorials/end-to-end/07-mcx-over-oai-5g-kubernetes/openmcx-values.yaml).
   # Like the rest of the configuration it is written once, with the Secret.
   pcf: {}
+  # The MCPTT gateway server (TS 24.379 clause 6.8) to partner MC systems. README.md, "Partner systems".
+  gateway:
+    enabled: false
+    # Your Secret with mcptt-gateway.json and the certificates and keys it names; mounted on /config.
+    secretName: ""
+    # The side of the partners: external.sip.port, and external.media.rtp_port and floor_port with the number of ports
+    # used from each (two per call).
+    sipPort: 5071
+    rtpPort: 21000
+    floorPort: 22000
+    mediaPorts: 100
+    service:
+      type: LoadBalancer   # or NodePort (every port above in the cluster's range), or none
+      annotations: {}
 
 # Optional services.
 mcdata:
@@ -145,5 +159,5 @@ podSecurityContext: {}
 securityContext: {}
 
 # Resources per component, by name: sip-db, sip-core, idms, gms, cms, kms, lms, credentials, content-server,
-# message-store, notification-server, http-proxy, mcx-user-db, mcptt-server, mcdata-server, mcvideo-server, mcxadmin.
+# message-store, notification-server, http-proxy, mcx-user-db, mcptt-server, mcptt-gateway, mcdata-server, mcvideo-server, mcxadmin.
 resources: {}

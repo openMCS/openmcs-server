@@ -752,7 +752,8 @@ then reads:
     default `host`; a partner is known by its address, that name and its asserted URI), `outgoing` and `incoming`
     (`true`, `false` or `{"session_types": [...]}`; a refusal is 403 with warning 179 or 180) and `remove` (names of
     XML elements that do not leave this system, clause 6.8.4).
-  - Each side listens on the address its `advertise` name has, unless `sip.listen` and `media.bind` say otherwise.
+  - Each side listens on the address its `advertise` name has, unless `sip.listen` and `media.bind` (an address or a
+    name) say otherwise.
     `media.calls` bounds the calls at a time (default 200).
 - HTTP between the systems with gateways (TS 33.180 clause 11.1.3): `partner_proxy` in `site.json` sends the GMS's
   requests for a partner to this system's `mcx-http-proxy` (the listener for trusted entities), which takes them to the

@@ -36,8 +36,8 @@ OpenMCS is not a validated test system, so a passing run is a self-check of the 
 ## What you need
 
 - **A Linux computer** with Docker and Docker Compose v2 (2.24 or later), about 4 CPU cores free.
-- **IPsec in the kernel** (`xfrm_user`, `esp4`, `authenc`, `gcm`, loaded on common distributions; else
-  `sudo modprobe -a xfrm_user esp4 authenc gcm`).
+- **IPsec in the kernel** (`xfrm_user`, `esp4`, `authenc`, `gcm`, `echainiv`, loaded on common distributions; else
+  `sudo modprobe -a xfrm_user esp4 authenc gcm echainiv`).
 - OpenMCS's **`develop` images** from Docker Hub. Nothing needs to be built, and no port is published on the computer:
   all services run on the tutorial's own Docker network `172.31.109.0/24`.
 

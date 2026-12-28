@@ -23,7 +23,7 @@ This tutorial runs in tutorial 3's folder. It starts tutorial 3's services with 
 - **A Linux computer** with Docker and Docker Compose v2 (2.24 or later), about 8 CPU cores free (the rfsimulator's gNB
   and UE keep several cores busy) and **sudo** (step 3).
 - **Tutorial 3's system stopped**, and tutorial 1's: this tutorial runs the same services and ports.
-- **IPsec in the kernel**: the modules `xfrm_user`, `esp4`, `authenc` and `gcm`, with the HMAC-SHA-1 and AES-CBC
+- **IPsec in the kernel**: the modules `xfrm_user`, `esp4`, `authenc`, `gcm` and `echainiv`, with the HMAC-SHA-1 and AES-CBC
   algorithms, as in the kernels of the common Linux distributions. Step 3 loads them.
 - Nothing to compile. The tutorial uses **prebuilt images from Docker Hub**: OpenMCS's `develop` images (IMS AKA needs
   a version after 1.0.0) and tutorial 3's OAI images. No phones, no radio hardware.

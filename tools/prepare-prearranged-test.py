@@ -2694,7 +2694,7 @@ def add_pcscf(compose, args, roles):
     """IMS AKA (TS 33.203 clauses 6 and 7, TS 24.229 clause 5.2.2): the P-CSCF pcscf (docker/pcscf.cfg, the SIP
     core's Kamailio image) in front of the SIP core, and the clients of roles, which register through it. The
     P-CSCF and those clients set up IPsec security associations in their own network namespaces, so they need
-    NET_ADMIN; the host must provide the xfrm_user, esp4, authenc, hmac(sha1) and cbc(aes) kernel modules. The
+    NET_ADMIN; the host must provide the xfrm_user, esp4, authenc, hmac(sha1), cbc(aes) and echainiv kernel modules. The
     P-CSCF binds the associations to its container address (PCSCF_IP)."""
     core = compose['services']['sip-core']
     generated = ROOT / 'config/generated'

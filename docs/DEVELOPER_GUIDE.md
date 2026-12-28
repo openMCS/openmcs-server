@@ -297,7 +297,7 @@ that peer, then `message_from` or `media_invite_from` as for a served user) or `
 function: sent on to the user's client, the answer passed back). A participating server passes its users' requests on
 once its own checks are done (`relay_message`, `relay_invite`, with its PSI asserted) and keeps the two dialogs of a
 media plane communication paired (`DialogRelay`). It also carries the MSRP: `relay_media_offer` and `relay_media_answer`
-(`src/mcdata/split_media.cpp`) put its address and MSRP URI into the SDP, and `MediaRelay` (`src/mcdata/media_relay.cpp`) passes
+(`src/mcdata/split_media.cpp`) put its address and MSRP URI into the SDP, and `MediaRelay` (`src/server/parts/media_relay.cpp`) passes
 the SENDs and their responses on between its two endpoints.
 The controlling server sends to a user served by a peer at the peer's PSI (`request_target`, `request_headers`).
 
@@ -780,8 +780,8 @@ then reads:
     partner here and `spk` the SPK of the server and its gateway; `media.video_port` of the gateway is its first port for
     video. Each service has a gateway of its own. Several partners may have one gateway: they share its
     address, and are told apart by the asserted URI (`peer_at` with the P-Asserted-Identity).
-- `openmcx-gateway` (TS 24.379 clause 6.8, TS 24.281 clause 6.9; `src/gateway/`), the exit and entry point of the system for one
-  service, `gateway.service` (`mcptt`, the default, or `mcvideo`): a back-to-back user agent with one SIP engine per side
+- `openmcx-gateway` (TS 24.379 clause 6.8, TS 24.281 clause 6.9, TS 24.282 clause 6.8; `src/gateway/`), the exit and entry point of the system for one
+  service, `gateway.service` (`mcptt`, the default, `mcvideo` or `mcdata`): a back-to-back user agent with one SIP engine per side
   and a relay of RTP (video and its audio too) and floor or transmission control. The servers do not know
   about it. Nothing of one side reaches the other but the service: new dialogs, addresses, ports and SDP, the asserted
   identity and the Request-URI replaced, session identities replaced by aliases, also inside the XML bodies
@@ -798,11 +798,18 @@ then reads:
   - Each side listens on the address its `advertise` name has, unless `sip.listen` and `media.bind` (an address or a
     name) say otherwise.
     `media.calls` bounds the calls at a time (default 200).
+  - With `mcdata` the media are MSRP over TCP or TLS and the UDP tunnels of IP connectivity (`src/gateway/data_media.cpp`):
+    `media.msrp_port` and `media.tunnel_port` are the first of `media.calls` ports each, any free port without them;
+    `media.max_message` (default 16 MiB) bounds an SDS message. A file passes chunk by chunk, and the faster side waits for
+    the slower. MSRP ends on both sides, so neither system sees the paths of the other. MCData signalling payloads are
+    re-protected from one SPK to the other, data payloads pass as they are. The link of a file names the gateway's host
+    on the side it goes to; the receiving system's content server takes only the file's identifier from it.
 - HTTP between the systems with gateways (TS 33.180 clause 11.1.3): `partner_proxy` in `site.json` sends the GMS's
   requests for a partner to this system's `mcx-http-proxy` (the listener for trusted entities), which takes them to the
   partner's proxy: `partners` in its configuration (`domain`, `proxy`, `certificate_name`, `authorities`) and the
   options `--partner-listen`, `--partner-tls-cert`, `--partner-tls-key`, `--partner-ca-file`. The entry lets in only
-  the group documents, the marks of a temporary group, the group key and the IdMS's keys, with the partner's certificate
+  the group documents, the marks of a temporary group, the group key, the files of the content server and the IdMS's keys,
+  with the partner's certificate
   (`services/cmd/mcx-http-proxy/partners.go`).
 - Labs: `tools/interconnect-lab.py prepare --gateways`, scenario `interconnect_gateway_scenario`.
 - Migration (TS 24.379 and TS 24.281 clause 7A, TS 23.280 clause 10.6.3; `src/server/migration.cpp`): a user of a partner system who

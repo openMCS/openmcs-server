@@ -157,7 +157,6 @@ static void Clause_21_3_1_MediaPlaneFileCopy() {
   assert(attachment_disposition("plan.txt") == "form-data; name=\"attachments\"; filename=\"plan.txt\"");
   assert(attachment_disposition("a\"b\\c\r\nd") == "form-data; name=\"attachments\"; filename=\"abcd\"");
   assert(store_copy_fits(0) && store_copy_fits(max_store_copy_bytes) && !store_copy_fits(max_store_copy_bytes + 1));
-  assert(std::string_view(store_copy_mime) != "application/vnd.3gpp.mcdata-info+xml");
 }
 
 //------------------------------------------------------------------------------

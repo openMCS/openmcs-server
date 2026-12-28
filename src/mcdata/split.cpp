@@ -214,7 +214,7 @@ SipResponse DataServer::peer_request(const SipMessage &request, const std::strin
   // TS 24.282 clause 21.3.1: the copy of a communication over the media plane the controlling function hands over for
   // a user served here (message_store.cpp).
   if (request.method == "MESSAGE")
-    if (const auto *copy = part(request, store_copy_mime)) return peer_store_copy(request, peer, *copy);
+    if (const auto *copy = part(request, mcdata::store_copy_mime)) return peer_store_copy(request, peer, *copy);
   // A participating function only terminates; a controlling one only originates; a combined one with peers terminates
   // what names a user it serves in <mcdata-request-uri>.
   // A partner's one-to-one communication is controlled there: it can only be for a user of this system.

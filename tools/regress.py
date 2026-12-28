@@ -222,6 +222,18 @@ LABS = [
         DATA,
         ['mcdata', 'protected'],
     ),
+    interconnected(
+        'interconnect-data-gateways',
+        ['--mcdata', '--mcdata-pre-established', '--gateways'],
+        [*DATA, 'interconnect_data_gateway_scenario'],
+        ['mcdata'],
+    ),
+    interconnected(
+        'interconnect-data-gateways-protected',
+        ['--mcdata', '--mcdata-pre-established', '--sign-payloads', '--mcdata-adhoc-security', '--gateways'] + KEYS + XML,
+        [*DATA, 'interconnect_data_gateway_scenario'],
+        ['mcdata', 'protected'],
+    ),
     interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario']),
     interconnected('interconnect-migration-gateways', ['--migration', '--gateways'], ['interconnect_migration_scenario']),
     interconnected(

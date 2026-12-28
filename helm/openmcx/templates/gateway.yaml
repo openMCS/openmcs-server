@@ -1,16 +1,16 @@
 {{- /*
-The gateway servers between this system and its partner systems, one of MCPTT (TS 24.379 clause 6.8) and one of MCVideo
-(TS 24.281 clause 6.9), off by default. Their configurations, certificates and keys come from Secrets of the operator's:
+The gateway servers between this system and its partner systems, one each of MCPTT (TS 24.379 clause 6.8), MCVideo (TS
+24.281 clause 6.9) and MCData (TS 24.282 clause 6.8), off by default. Their configurations, certificates and keys come from Secrets of the operator's:
 the setup Job knows no partner.
 */ -}}
 {{- $root := . -}}
-{{- range $service := list "mcptt" "mcvideo" }}
+{{- range $service := list "mcptt" "mcvideo" "mcdata" }}
 {{- $g := (index $root.Values $service).gateway -}}
 {{- $name := printf "%s-gateway" $service -}}
 {{- if $g.enabled }}
-{{- $media := concat (include "openmcx.mediaPorts" (dict "base" $g.rtpPort "count" $g.mediaPorts) | fromYamlArray) (include "openmcx.mediaPorts" (dict "base" $g.floorPort "count" $g.mediaPorts) | fromYamlArray) -}}
-{{- if $g.videoPort }}
-{{- $media = concat $media (include "openmcx.mediaPorts" (dict "base" $g.videoPort "count" $g.mediaPorts) | fromYamlArray) -}}
+{{- $media := list -}}
+{{- range $base := compact (list $g.rtpPort $g.floorPort $g.videoPort $g.msrpPort $g.tunnelPort) }}
+{{- $media = concat $media (include "openmcx.mediaPorts" (dict "base" $base "count" $g.mediaPorts "protocol" (ternary "TCP" "UDP" (eq $base $g.msrpPort))) | fromYamlArray) -}}
 {{- end }}
 ---
 {{ include "openmcx.service" (dict "root" $root "name" $name "notReady" true "ports" (list (dict "name" "sips" "port" 5061))) }}
@@ -41,7 +41,7 @@ spec:
     - name: {{ .name }}
       port: {{ .containerPort }}
       targetPort: {{ .name }}
-      protocol: UDP
+      protocol: {{ .protocol }}
       {{- if eq $g.service.type "NodePort" }}
       nodePort: {{ .containerPort }}
       {{- end }}
@@ -80,7 +80,7 @@ spec:
             - {name: sips, containerPort: 5061, protocol: TCP}
             - {name: ext-sips, containerPort: {{ $g.sipPort }}, protocol: TCP}
             {{- range $media }}
-            - {name: {{ .name }}, containerPort: {{ .containerPort }}, protocol: UDP}
+            - {name: {{ .name }}, containerPort: {{ .containerPort }}, protocol: {{ .protocol }}}
             {{- end }}
           readinessProbe:
             exec:

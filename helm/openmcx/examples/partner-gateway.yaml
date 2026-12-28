@@ -1,4 +1,4 @@
-# The gateway servers of MCPTT and MCVideo to partner MC systems, with the tutorial's hostPort exposure for the phones (README.md,
+# The gateway servers of MCPTT, MCVideo and MCData to partner MC systems, with the tutorial's hostPort exposure for the phones (README.md,
 # "Partner systems").
 
 externalAddress: ""   # the address of the node the edge pods run on
@@ -12,3 +12,8 @@ mcvideo:
   gateway:
     enabled: true
     secretName: openmcx-video-gateway
+
+mcdata:
+  gateway:
+    enabled: true
+    secretName: openmcx-data-gateway

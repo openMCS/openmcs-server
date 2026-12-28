@@ -250,7 +250,7 @@ one external Service can carry them all; with expose.type hostPort also bound on
 {{- $ports := list -}}
 {{- range $i := until (int .count) -}}
 {{- $port := add $.base $i -}}
-{{- $ports = append $ports (dict "name" (printf "m%d" (int $port)) "containerPort" $port "external" $port "protocol" "UDP") -}}
+{{- $ports = append $ports (dict "name" (printf "m%d" (int $port)) "containerPort" $port "external" $port "protocol" ($.protocol | default "UDP")) -}}
 {{- end -}}
 {{- toYaml $ports -}}
 {{- end }}

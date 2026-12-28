@@ -95,6 +95,24 @@ func TestPartnerProxies(test *testing.T) {
 			test.Errorf("%s %s as %s: %d, want 403", tc.method, tc.target, tc.user, got.Code)
 		}
 	}
+	// Reference point MCData-FD-6: only the partners' path of the content server.
+	files, err := entering.entry(map[string]string{"content": gms.URL}, gms.Client().Transport)
+	if err != nil {
+		test.Fatal(err)
+	}
+	entry = files
+	for _, tc := range []struct {
+		method, target string
+		status         int
+	}{
+		{"GET", "/partner/files/x/payload", 200}, {"DELETE", "/partner/files/x", 200},
+		{"GET", "/mcdata/files/x/plan.txt", 403}, {"POST", "/partner/files/x", 403}, {"GET", document, 403},
+	} {
+		if got := ask(tc.method, tc.target, "a.test"); got.Code != tc.status {
+			test.Errorf("%s %s of the content server: %d, want %d", tc.method, tc.target, got.Code, tc.status)
+		}
+	}
+	entry, _ = entering.entry(map[string]string{"gms": gms.URL}, gms.Client().Transport)
 	other := &x509.Certificate{DNSNames: []string{"proxy.c.test"}}
 	for name, one := range map[string]*tls.ConnectionState{
 		"another certificate": {PeerCertificates: []*x509.Certificate{other}, VerifiedChains: [][]*x509.Certificate{{other}}},

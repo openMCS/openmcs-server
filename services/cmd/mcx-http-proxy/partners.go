@@ -60,6 +60,24 @@ var partnerResources = map[string][]partnerResource{
 	},
 	// TS 33.180 annex B.7: what a partner's IdMS needs to verify this IdMS's security tokens.
 	"idms": {{[]string{http.MethodGet}, []string{"/.well-known/openid-configuration", "/jwks"}}},
+	// Reference point MCData-FD-6 (TS 23.282 clause 6.6.3.1.4), between the content servers.
+	"content": {{[]string{http.MethodGet, http.MethodDelete}, []string{partnerFiles}}},
+}
+
+// The path of the content server's files for partners, and how long the transfer of one may take, in place of the
+// timeouts of other requests.
+const (
+	partnerFiles       = "/partner/files/"
+	partnerFileTimeout = 5 * time.Minute
+)
+
+// ------------------------------------------------------------------------------
+// Helper: gives the transfer of a file its time.
+func fileDeadline(writer http.ResponseWriter, request *http.Request) {
+	if strings.HasPrefix(request.URL.Path, partnerFiles) {
+		control := http.NewResponseController(writer)
+		_ = control.SetWriteDeadline(time.Now().Add(partnerFileTimeout))
+	}
 }
 
 // ------------------------------------------------------------------------------
@@ -194,6 +212,7 @@ func (proxies *partnerProxies) entry(endpoints map[string]string, transport http
 			return
 		}
 		request.Body = http.MaxBytesReader(writer, request.Body, 64<<10)
+		fileDeadline(writer, request)
 		target.handler.ServeHTTP(writer, request)
 	}), nil
 }

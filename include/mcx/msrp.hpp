@@ -151,8 +151,9 @@ public:
   Endpoint(const Endpoint &) = delete;
   Endpoint &operator=(const Endpoint &) = delete;
 
-  // RFC 6135: listens on any free port of the given address and returns the local MSRP URI.
-  Uri listen(const std::string &advertise, Callbacks callbacks, const TlsConfig *tls = nullptr);
+  // RFC 6135: listens on the port given, or any free one, of the given address and returns the local MSRP URI.
+  Uri listen(const std::string &advertise, Callbacks callbacks, const TlsConfig *tls = nullptr,
+             std::uint16_t port = 0);
   // RFC 6135: connects to the peer named in the SDP answer, from an already listening or a fresh endpoint, and binds
   // the connection with an empty SEND. A peer with an "msrps" URI is connected over TLS, which needs tls.
   void connect(const Uri &peer, const Uri &local, Callbacks callbacks, const TlsConfig *tls = nullptr);
@@ -203,6 +204,8 @@ public:
   bool secure() const;    // the connection runs over TLS and its handshake completed
   std::uint16_t port() const;
   const Uri &local() const;
+  // The sockets whose input poll() reads, for the wait of a run loop.
+  std::vector<int> sockets() const;
 
 private:
   struct State;

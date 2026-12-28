@@ -16,7 +16,7 @@
 // The media plane (TS 24.582 clause 12): the client connects to the session's MSRP media at this function, as it does
 // on a combined server; this function connects to the controlling function's MSRP media of the communication (its offer
 // "a=setup:active", built on the session's and the entry's SDP, clause 9.2.5.1.1 step 8) and passes the SEND requests
-// on between the two connections, each answered with the other side's response (media_relay.hpp).
+// on between the two connections, each answered with the other side's response (parts/media_relay.hpp).
 //
 // An ad hoc group communication the client starts over the session (clause 24.3.2.2.1): the same INVITE (steps 11 to 15)
 // with the ad hoc group list, criteria or identity, or to the MCData session identity for a rejoin (clause 24.3.4.2.1);

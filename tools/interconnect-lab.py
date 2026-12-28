@@ -19,7 +19,7 @@ A container on both networks finds a bare service name on its own system's netwo
 KMS and the IdMS are known by their full names (gms.<domain>, ...): their URIs are key identities (TS 33.180) and the
 issuer of the tokens, so the two systems' must differ. up gives each KMS the other's certificate before the other services start.
 
-With --gateways only the edges of the two systems meet: a gateway server (mcptt-gateway, TS 24.379 clause 6.8) in
+With --gateways only the edges of the two systems meet: a gateway server of each service (mcptt-gateway, TS 24.379 clause 6.8) in
 each, known to the other as sip-exchange.<domain>, and the HTTP proxy, known as http-exchange.<domain>. The servers and
 the GMSs are then on their own system's network only, and trust their own system's CA only.
 
@@ -56,7 +56,8 @@ SHARED = ['mcptt-server', 'gms', 'idms', 'crl']
 # The MC service servers of a system that have partners: the service -> its server; the others with --mcvideo and --mcdata.
 SERVERS = {'mcptt': 'mcptt-server', 'mcvideo': 'mcvideo-server', 'mcdata': 'mcdata-server'}
 # With gateways: the service -> its name on the common network, where it has a certificate of that name.
-EXCHANGES = {'mcptt-gateway': 'sip-exchange', 'mcvideo-gateway': 'video-exchange', 'http-proxy': 'http-exchange'}
+EXCHANGES = {'mcptt-gateway': 'sip-exchange', 'mcvideo-gateway': 'video-exchange', 'mcdata-gateway': 'data-exchange',
+             'http-proxy': 'http-exchange'}  # fmt: skip
 GATEWAY_PORT = 5061
 # What a migrated user's client reaches of the partner system.
 ACCESS = ['sip-core', 'http-proxy', 'idms', 'kms', 'mcptt-server', 'crl']
@@ -79,7 +80,7 @@ def lab_input(system, gateways):
     """The lab.json of one system: config/lab.json with its domain, users, CA name and CRL host."""
     source = load(ROOT / 'config/lab.json')
     if gateways:
-        source['extra_roles'] = ['mcptt-gateway', 'mcvideo-gateway', *EXCHANGES.values()]
+        source['extra_roles'] = ['mcptt-gateway', 'mcvideo-gateway', 'mcdata-gateway', *EXCHANGES.values()]
     domain, users = system['domain'], system['users']
     source.update(domain=domain, ca_name=f'OpenMCS lab CA of {domain}', crl_host=f'crl.{domain}')
     for user, name, other in zip(source['users'], users[:2], reversed(users[:2]), strict=True):
@@ -439,7 +440,8 @@ def gateways_of(directory, key, network, spks):
         'mcx': dict(aliases=[f'crl.{domain}'], gw_priority=1),
         'interconnect': dict(aliases=[f'crl.{domain}']),
     }
-    for name in ('gms', 'kms', 'idms'):
+    files = ['content-server'] if 'mcdata' in spks else []
+    for name in ('gms', 'kms', 'idms', *files):
         compose['services'][name]['networks'] = {'mcx': dict(aliases=[f'{name}.{domain}'])}
     bundle = partner_bundle(directory, key)
 
@@ -480,7 +482,11 @@ def gateways_of(directory, key, network, spks):
         own_uri, partner_uri = f'sip:{name}@{domain}', f'sip:partner-{partner}@{domain}'
 
         def side(host, identity, role, authority):
-            media = dict(advertise=host, rtp_port=20000, floor_port=30000)
+            media = dict(advertise=host)
+            if service == 'mcdata':
+                media.update(msrp_port=20000, tunnel_port=30000)
+            else:
+                media.update(rtp_port=20000, floor_port=30000)
             if service == 'mcvideo':
                 media['video_port'] = 25000
             return dict(sip=dict(listen='0.0.0.0', advertise=host, port=GATEWAY_PORT, identity=identity,
@@ -493,8 +499,11 @@ def gateways_of(directory, key, network, spks):
         known = dict(host=f'{service}-server', service_uri=server[service]['service_uri'])
         if spk:
             entry['spk'], known['spk'] = spk, inside
+        # The wire profile of the protected MCData signalling is that of the server.
+        security = {'key_parameter_profile': server['security']['key_parameter_profile']} if 'security' in server else None
         save(config_path, dict(
-            side(name, partner_uri, name, 'ca.crt'),
+            {'security': security} if service == 'mcdata' and security else {},
+            **side(name, partner_uri, name, 'ca.crt'),
             external=side(f'{exchange}.{domain}', own_uri, exchange, 'ca-partners.crt'),
             control_fifo='/run/mcx/control', status_file=f'/artifacts/{name}/status.json',
             gateway=dict(service=service, service_uri=own_uri, server=known, partners={partner: entry})))  # fmt: skip
@@ -518,9 +527,15 @@ def gateways_of(directory, key, network, spks):
                          '--partner-ca-file', '/config/tls/ca-partners.crt']  # fmt: skip
     proxy_config = load(lab / 'generated/http-proxy.json')
     proxy_config['partners'] = [dict(domain=partner, proxy=f'https://http-exchange.{partner}:9444',
-                                     authorities=[f'gms.{partner}:8443'])]  # fmt: skip
-    save(lab / 'generated/http-proxy.json', proxy_config)
+                                     authorities=[f'{name}.{partner}:8443' for name in ('gms', *files)])]  # fmt: skip
     site = load(lab / 'generated/site.json')
+    if files:  # one name for it: the partner's, so in full
+        content = f'https://content-server.{domain}:8443'
+        proxy_config['endpoints']['content'] = site['endpoints']['content_internal'] = content
+        server = load(lab / 'generated/mcdata-server.json')
+        server['mcdata']['fd']['content_server_internal'] = content
+        save(lab / 'generated/mcdata-server.json', server)
+    save(lab / 'generated/http-proxy.json', proxy_config)
     site['partner_proxy'] = 'https://http-proxy:9443'
     save(lab / 'generated/site.json', site)
     save(path, compose)
@@ -672,8 +687,8 @@ def prepare(directory, project, options, gateways=False, migrating=False):
     """Make both labs and connect them."""
     if migrating and '--pre-established' not in options:
         options = [*options, '--pre-established']  # the user also leaves a call over such a session to migrate
-    if '--mcdata' in options and (gateways or migrating):
-        raise SystemExit('--mcdata does not go with --gateways or --migration yet')
+    if '--mcdata' in options and migrating:
+        raise SystemExit('--mcdata does not go with --migration yet')
     if directory.exists():
         raise SystemExit(f'refusing to overwrite existing fixture {directory}')
     directory.mkdir(parents=True, mode=0o700)

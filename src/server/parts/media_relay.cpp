@@ -2,11 +2,11 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
 
-// The MSRP media of a separate participating MCData function (media_relay.hpp).
+// The MSRP media passed on between two sides (media_relay.hpp).
 //
 // Specifications: TS 24.582 V19.0.0 (Rel-19), TS 24.282 V19.7.0 (Rel-19), RFC 4975, RFC 4145.
 
-#include "media_relay.hpp"
+#include "parts/media_relay.hpp"
 
 #include "mcx/mcdata.hpp"
 
@@ -17,7 +17,7 @@ namespace mcx {
 
 namespace {
 
-constexpr unsigned ok = 200, timed_out = 408;
+constexpr unsigned ok = 200, timed_out = 408, too_large = 413;
 constexpr std::uint64_t response_ms = 30000; // RFC 4975 section 7.1.1: the sender waits 30 s for a response
 // The chunks of the controlling function taken ahead of the client before their 200 (OK) waits: a file is not held here
 // as a whole.
@@ -32,7 +32,7 @@ bool sds_content(const std::string &type) {
 } // namespace
 
 //------------------------------------------------------------------------------
-std::string relay_sdp(std::string_view received, const MsrpMedia &own) {
+std::string relay_sdp(std::string_view received, const MsrpMedia &own, bool hiding) {
   std::string out;
   bool media = false;
   while (!received.empty()) {
@@ -52,7 +52,9 @@ std::string relay_sdp(std::string_view received, const MsrpMedia &own) {
       if (!own.fingerprint.empty()) out += "\r\na=fingerprint:" + own.fingerprint;
       media = true;
     } else if (media && line.starts_with("a=path:")) {
-      out += "a=path:" + own.path + " " + std::string(line.substr(7));
+      out += "a=path:" + own.path + (hiding ? std::string{} : " " + std::string(line.substr(7)));
+    } else if (hiding && line.starts_with("o=")) {
+      out += std::string(line.substr(0, line.rfind(' ') + 1)) + own.address;
     } else {
       out += line;
     }
@@ -101,6 +103,10 @@ void MediaRelay::received(bool from_client, const msrp::Message &chunk) {
 void MediaRelay::received_sds(bool from_client, const msrp::Message &chunk) {
   auto &partial = (from_client ? from_client_ : from_controller_).partial;
   auto held = partial.find(chunk.message_id);
+  if ((held == partial.end() ? 0 : held->second.body.size()) + chunk.body.size() > hooks_.max_message) {
+    if (held != partial.end()) partial.erase(held);
+    return source(from_client).respond(chunk, too_large, "Message Too Large");
+  }
   if (!chunk.complete) {
     if (held == partial.end())
       partial.emplace(chunk.message_id, chunk);
@@ -133,12 +139,16 @@ void MediaRelay::received_sds(bool from_client, const msrp::Message &chunk) {
 
 //------------------------------------------------------------------------------
 // Passes on a chunk (whole: a message) to the other side and sees to the answer of the chunk received: from the client,
-// the controlling function's; to the controlling function, 200 (OK) at once, unless the client is far behind.
-void MediaRelay::forward(bool from_client, const msrp::Message &message, const msrp::Message &chunk, bool whole) {
+// the controlling function's; to the controlling function, 200 (OK) at once, unless the client is far behind. Between
+// systems both sides get the other's answer.
+void MediaRelay::forward(bool from_client, const msrp::Message &received, const msrp::Message &chunk, bool whole) {
+  auto message = received;
+  if (hooks_.between_systems) message.from_path.clear();
+  const bool awaits = from_client || hooks_.between_systems;
   const auto size = whole ? message.body.size() : chunk.range_end.value_or(chunk.body.size());
   msrp::Endpoint::Answered answered;
-  if (from_client) {
-    awaited_.push_back({chunk, size, now_ + response_ms});
+  if (awaits) {
+    awaited_.push_back({from_client, chunk, size, now_ + response_ms});
     answered = [weak = weak_from_this(), id = chunk.transaction](unsigned status, const std::string &comment) {
       const auto held = weak.lock();
       if (!held) return;
@@ -147,7 +157,7 @@ void MediaRelay::forward(bool from_client, const msrp::Message &message, const m
       if (found == held->awaited_.end()) return; // answered 408 already
       const auto entry = std::move(*found);
       held->awaited_.erase(found);
-      held->answer(entry.chunk, true, entry.size, {status, comment});
+      held->answer(entry.chunk, entry.from_client, entry.size, {status, comment});
     };
   } else {
     answered = [weak = weak_from_this(), id = message.message_id,
@@ -173,7 +183,7 @@ void MediaRelay::forward(bool from_client, const msrp::Message &message, const m
   else
     way.held.push_back(std::move(send));
   if (message.complete) hooks_.report("sent", from_client, 0, std::to_string(size));
-  if (from_client) return;
+  if (awaits) return;
   if (backlog() > ahead)
     unanswered_.push_back(chunk);
   else
@@ -186,7 +196,8 @@ void MediaRelay::answer(const msrp::Message &chunk, bool from_client, std::uint6
   auto &to = source(from_client);
   to.respond(chunk, status.first, status.second);
   if (status.first == ok && chunk.complete) to.report_success(chunk, size);
-  if (status.first != ok && from_client) hooks_.report("refused", true, status.first, status.second);
+  if (status.first != ok && (from_client || hooks_.between_systems))
+    hooks_.report("refused", from_client, status.first, status.second);
 }
 
 //------------------------------------------------------------------------------
@@ -215,7 +226,7 @@ void MediaRelay::tick(std::uint64_t now_ms) {
   while (!awaited_.empty() && now_ >= awaited_.front().deadline) {
     const auto entry = std::move(awaited_.front());
     awaited_.pop_front();
-    answer(entry.chunk, true, entry.size, {timed_out, "Request Timeout"});
+    answer(entry.chunk, entry.from_client, entry.size, {timed_out, "Request Timeout"});
   }
   // One side's connection ended: the other's ends once it has what was sent to it.
   if (client_lost_ && !hooks_.client_stays && (controller_lost_ || controller_->queued() == 0)) {

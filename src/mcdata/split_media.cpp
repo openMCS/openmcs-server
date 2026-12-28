@@ -5,7 +5,7 @@
 // Separate MCData servers: the MSRP media of a communication at the participating function (member functions of
 // DataServer), between the client and the controlling function: its own address and MSRP URI in the SDP it passes on,
 // the connections with both sides, the protection of the MCData signalling towards each, and the QoS of the client's
-// media. The relay itself: media_relay.hpp.
+// media. The relay itself: parts/media_relay.hpp.
 //
 // Specifications: TS 24.282 V19.7.0 (Rel-19), TS 24.582 V19.0.0 (Rel-19), TS 33.180 V19.5.0 (Rel-19).
 

@@ -128,6 +128,7 @@ func trustedHandlerWith(endpoints map[string]string, public []string, transport 
 			forwarded := request.Clone(request.Context())
 			forwarded.URL, forwarded.Host, forwarded.RequestURI = target, authority, ""
 			forwarded.Body = http.MaxBytesReader(writer, request.Body, options.limit)
+			fileDeadline(writer, forwarded)
 			options.partners.routes[authority].ServeHTTP(writer, forwarded)
 			return
 		}

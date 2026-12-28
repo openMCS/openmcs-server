@@ -51,7 +51,7 @@ std::optional<SipResponse> DataServer::partner_refused(const SipMessage &request
     // no single identity: refused below
   }
   // The copy for the message store of a user served here may be of that user's own message (clause 21.3.1).
-  const auto calling = part(request, store_copy_mime) ? std::string{} : info.calling_user;
+  const auto calling = part(request, mcdata::store_copy_mime) ? std::string{} : info.calling_user;
   const auto refusal = partner_request_refusal(peers_.at(peer), asserted, calling, info.calling_group,
                                                part(request, features::regroup_mime) != nullptr);
   if (!refusal) return std::nullopt;

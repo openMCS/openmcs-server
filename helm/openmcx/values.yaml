@@ -112,6 +112,19 @@ mcptt:
 # Optional services.
 mcdata:
   enabled: true
+  # The gateway server of MCData (TS 24.282 clause 6.8), as mcptt.gateway; its Secret has mcdata-gateway.json.
+  gateway:
+    enabled: false
+    secretName: ""
+    # external.sip.port, and external.media.msrp_port (TCP) and tunnel_port (UDP, IP connectivity), one port of each
+    # per communication: external.media.calls is mediaPorts.
+    sipPort: 5073
+    msrpPort: 26000
+    tunnelPort: 27000
+    mediaPorts: 100
+    service:
+      type: LoadBalancer
+      annotations: {}
 mcvideo:
   enabled: true
   # The gateway server of MCVideo (TS 24.281 clause 6.9), as mcptt.gateway; its Secret has mcvideo-gateway.json.
@@ -172,5 +185,5 @@ podSecurityContext: {}
 securityContext: {}
 
 # Resources per component, by name: sip-db, sip-core, idms, gms, cms, kms, lms, credentials, content-server,
-# message-store, notification-server, http-proxy, mcx-user-db, mcptt-server, mcptt-gateway, mcdata-server, mcvideo-server, mcvideo-gateway, mcxadmin.
+# message-store, notification-server, http-proxy, mcx-user-db, mcptt-server, mcptt-gateway, mcdata-server, mcdata-gateway, mcvideo-server, mcvideo-gateway, mcxadmin.
 resources: {}

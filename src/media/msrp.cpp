@@ -1068,17 +1068,23 @@ Endpoint::~Endpoint() = default;
 //------------------------------------------------------------------------------
 // RFC 6135: the passive endpoint listens on an ephemeral TCP port and returns its MSRP URI (msrps with TLS) for
 // the SDP; the peer connects and binds the connection.
-Uri Endpoint::listen(const std::string &advertise, Callbacks callbacks, const TlsConfig *tls) {
+Uri Endpoint::listen(const std::string &advertise, Callbacks callbacks, const TlsConfig *tls, std::uint16_t port) {
   state_->callbacks = std::move(callbacks);
-  if (tls) state_->configure(*tls);
   state_->listener = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
   if (state_->listener < 0) throw std::runtime_error("MSRP socket failure");
   sockaddr_in local{};
   local.sin_family = AF_INET;
   local.sin_addr.s_addr = htonl(INADDR_ANY);
+  local.sin_port = htons(port);
+  // A given port may still have connections in TIME_WAIT; one that is listened on stays taken.
+  if (const int on = 1; port) setsockopt(state_->listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
   if (::bind(state_->listener, reinterpret_cast<sockaddr *>(&local), sizeof(local)) < 0 ||
-      ::listen(state_->listener, 1) < 0)
-    throw std::runtime_error("MSRP listen failed: " + std::string(std::strerror(errno)));
+      ::listen(state_->listener, 1) < 0) {
+    const std::string reason = std::strerror(errno);
+    ::close(std::exchange(state_->listener, -1));
+    throw std::runtime_error("MSRP listen failed: " + reason);
+  }
+  if (tls) state_->configure(*tls);
   socklen_t length = sizeof(local);
   if (getsockname(state_->listener, reinterpret_cast<sockaddr *>(&local), &length) < 0)
     throw std::runtime_error("MSRP port lookup failed");
@@ -1321,6 +1327,14 @@ bool Endpoint::secure() const { return state_->session && state_->handshaken; }
 
 //------------------------------------------------------------------------------
 // Helper: the local port of this endpoint.
+std::vector<int> Endpoint::sockets() const {
+  std::vector<int> out;
+  for (const int socket : {state_->connection, state_->connection < 0 ? state_->listener : -1})
+    if (socket >= 0) out.push_back(socket);
+  return out;
+}
+
+//------------------------------------------------------------------------------
 std::uint16_t Endpoint::port() const { return state_->local.port; }
 
 //------------------------------------------------------------------------------

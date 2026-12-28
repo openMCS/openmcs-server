@@ -9,6 +9,8 @@
 #include "parts/peer_protection.hpp"
 
 #include "mcx/http.hpp"
+#include "mcx/mcdata.hpp"
+#include "mcx/protocol.hpp"
 
 #include <algorithm>
 #include <ctime>
@@ -164,6 +166,60 @@ std::vector<BodyPart> unprotect_from_peer(std::vector<BodyPart> parts, const Ser
     ++counts.opened;
   }
   return parts;
+}
+
+//------------------------------------------------------------------------------
+// TS 33.180 clause 8.5.4.1 (table 8.5.4.1-1): the wire profile of the MCData Protected Payload message.
+keying::KeyParameterWireProfile mcdata_payload_profile(const Json &cfg) {
+  // The local values of the Protected Payload message (algorithm 1, ciphertext IEI
+  // 0x78), unless the security configuration names others.
+  if (!cfg.contains("security")) return {10, 1, 0x79, 0x78};
+  const auto &wire = cfg.at("security").at("key_parameter_profile");
+  keying::KeyParameterWireProfile profile{
+      wire.at("message_type").get<std::uint8_t>(), wire.at("algorithm").get<std::uint8_t>(),
+      wire.at("key_parameters_iei").get<std::uint8_t>(), wire.at("encrypted_payload_iei").get<std::uint8_t>()};
+  // TS 33.180 table 8.5.4.2-2: the agreed profile's code of DP_AES_256_GCM, if it names one (no default: TS 33.180
+  // assigns no code).
+  if (wire.contains("algorithm_256")) profile.algorithm_256 = wire.at("algorithm_256").get<std::uint8_t>();
+  return profile;
+}
+
+//------------------------------------------------------------------------------
+// TS 33.180 clause 9.3.2 and TS 24.282 clause 6.5.1.1: the elements and the URI attributes of the XML bodies that
+// are confidentiality protected.
+const xmlsec::Profile &mcdata_xml_profile() {
+  static const xmlsec::Profile profile{
+      {"mcdata-access-token", "mcdata-request-uri", "mcdata-calling-user-id", "mcdata-called-party-id",
+       "mcdata-calling-group-id", "alert-ind", "originated-by", "mcdata-client-id", "functional-alias-URI",
+       "called-functional-alias-URI",
+       // TS 24.282 annex D.4: the location reported, when confidentiality protection is required.
+       "CurrentServingEcgi", "NeighbouringEcgi", "MbmsSaId", "MbsfnArea", "CL_5GMbsfsaArea", "CurrentServingNcgi",
+       "CL_NeighbouringNcgi", "CL_BearingAndSpeed", "longitude", "latitude", "altitude", "horizontalaccuracy",
+       "verticalaccuracy"},
+      {{"entry", "uri"}, {"presence", "entity"}, {"affiliation", "group"}, {"functionalAlias", "functionalAliasID"}}};
+  return profile;
+}
+
+//------------------------------------------------------------------------------
+// Helper: whether a MIME body is one of the XML bodies that carry protected content.
+bool mcdata_protected_xml(std::string_view type) {
+  return type == mcdata::info_mime || type == resource_lists_mime || type == "application/pidf+xml" ||
+         type == mcdata::location_mime;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.282 clauses 4.6, 6.5.2.1, 6.5.3.1 and 6.6.3.3 between MCData servers: the same XML content as with clients
+// (mcdata_protected_xml, mcdata_xml_profile), every XML MIME body signed, and the MCData Data signalling payloads
+// protected under the SPK as the DPPK (TS 33.180 clauses 8.5.4 and 9.5.1), in the wire profile of the client's payloads.
+PeerProtectionRules mcdata_protection_rules(const Json &cfg) {
+  PeerProtectionRules rules;
+  rules.protected_xml = mcdata_protected_xml;
+  rules.profile = &mcdata_xml_profile();
+  rules.signed_mime = "application/vnd.3gpp.mcptt-signed+xml";
+  rules.signed_namespace = "urn:3gpp:ns:mcpttSignedDoc:1.0";
+  rules.signalling_mime = mcdata::signalling_mime;
+  rules.signalling_profile = mcdata_payload_profile(cfg);
+  return rules;
 }
 
 } // namespace mcx

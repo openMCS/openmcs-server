@@ -371,7 +371,7 @@ void DataServer::hand_over_copy(const std::string &user, const std::string &peer
   if (outgoing) copy.called_party = partner;
   std::vector<BodyPart> bodies{
       {mcdata::info_mime, mcdata::info_xml(copy)},
-      {store_copy_mime,
+      {mcdata::store_copy_mime,
        Json{{"direction", outgoing ? "Out" : "In"}, {"file_name", file_name}, {"file_type", file_type}}.dump()}};
   for (const auto &body : parts)
     bodies.push_back(

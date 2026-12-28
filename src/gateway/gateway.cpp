@@ -5,7 +5,7 @@
 // The gateway server (gateway.hpp): its configuration, whom it admits, the protection of each side, and what of a
 // message is passed to the other side.
 //
-// Specifications: TS 24.379 V19.7.0 (Rel-19) clause 6.8, TS 33.180 V19.4.0 (Rel-19) clauses 9.3 and 11.1.3, RFC 3261.
+// Specifications: TS 24.379 V19.7.0 (Rel-19) clause 6.8, TS 24.282 V19.7.0 (Rel-19) clause 6.8, TS 33.180 V19.4.0 (Rel-19) clauses 9.3 and 11.1.3, RFC 3261.
 
 #include "gateway.hpp"
 
@@ -21,27 +21,75 @@
 
 namespace mcx::gateway {
 namespace {
-constexpr const char *signed_mime = "application/vnd.3gpp.mcptt-signed+xml";
-constexpr const char *signed_namespace = "urn:3gpp:ns:mcpttSignedDoc:1.0";
 constexpr std::uint64_t status_interval_ms = 1000;
+// The session identities of a partner known at a time (Topology).
+constexpr std::size_t session_limit = 4096;
 
 //------------------------------------------------------------------------------
-// Helper: the service of the gateway, "gateway.service": MCPTT unless it says "mcvideo".
+// Helper: the service of the gateway, "gateway.service": MCPTT unless it says "mcvideo" or "mcdata".
 const ServiceProfile &service_of(const Json &cfg) {
   const auto name = cfg.at("gateway").value("service", std::string(mcptt_service.name));
   if (name == mcptt_service.name) return mcptt_service;
   if (name == mcvideo_service.name) return mcvideo_service;
-  throw std::runtime_error("gateway.service is mcptt or mcvideo");
+  if (name == mcdata_service.name) return mcdata_service;
+  throw std::runtime_error("gateway.service is mcptt, mcvideo or mcdata");
 }
 
 //------------------------------------------------------------------------------
-// Helper: the service information of a message, empty when it has none that can be read.
-McpttInfo service_info(const SipMessage &message, const ServiceProfile &service) {
+// Helper: what the service information of a message says of the request: nothing when there is none that can be read.
+struct RequestInfo {
+  std::string session_type, calling_user, calling_group;
+};
+
+RequestInfo service_info(const SipMessage &message, const ServiceProfile &service) {
   try {
-    return message_info(message, service);
+    if (service.service != Service::mcdata) {
+      const auto info = message_info(message, service);
+      return {info.session_type, info.calling_user, info.calling_group};
+    }
+    RequestInfo out;
+    bool copy = false;
+    for (const auto &part : message.parts) {
+      if (part.content_type == mcdata::info_mime) {
+        const auto info = mcdata::parse_info(part.body);
+        out = {info.request_type, info.calling_user, info.calling_group};
+      }
+      copy = copy || part.content_type == mcdata::store_copy_mime;
+    }
+    // The copy for the message store of a user of the other system may be of that user's own message.
+    if (copy) out.calling_user.clear();
+    return out;
   } catch (const std::exception &) {
     return {};
   }
+}
+
+//------------------------------------------------------------------------------
+// Helper: an MCData Data signalling payload with the link to a file (TS 24.282 clause 15.2.13, content type FILEURL) naming
+// `host` in place of the content server; the other system's content server takes from it the identifier and the name of
+// the file only.
+std::string with_file_host(const std::string &payload, const std::string &host) {
+  const auto named = [&host](const std::string &url) {
+    const auto start = url.find("://");
+    const auto path = start == url.npos ? url.npos : url.find('/', start + 3);
+    return path == url.npos ? url : url.substr(0, start + 3) + host + url.substr(path);
+  };
+  try {
+    if (const auto type = mcdata::message_type(payload); type == mcdata::MessageType::FdSignalling) {
+      auto fd = mcdata::decode_fd_signalling(payload);
+      if (fd.file_url.empty()) return payload;
+      fd.file_url = named(fd.file_url);
+      return mcdata::encode(fd);
+    } else if (type == mcdata::MessageType::FdHttpTermination) {
+      auto termination = mcdata::decode_fd_http_termination(payload);
+      if (termination.file_url.empty()) return payload;
+      termination.file_url = named(termination.file_url);
+      return mcdata::encode(termination);
+    }
+  } catch (const std::exception &) {
+    // Not readable: the server it is for refuses it.
+  }
+  return payload;
 }
 
 //------------------------------------------------------------------------------
@@ -79,14 +127,16 @@ bool DirectionPolicy::permits(const SipMessage &message, const ServiceProfile &s
 // the partners, "server": {"host", "service_uri", "port", "spk"}, "partners": {domain: ...}} (setup_partner).
 Gateway::Gateway(Json cfg, bool disable_tls)
     : cfg_(std::move(cfg)), service_(service_of(cfg_)), clear_(disable_tls), control_(cfg_.at("control_fifo")) {
-  rules_.protected_xml = [this](std::string_view type) {
-    // TS 24.379 clause 6.6.2.4.1, as McServer::mcptt_xml_part.
-    return type == service_.info_mime || type == resource_lists_mime || type == "application/pidf+xml" ||
-           type == service_.location_mime || type == "application/conference-info+xml";
-  };
-  rules_.profile = &xmlsec::signalling_profile(service_.info_prefix);
-  rules_.signed_mime = signed_mime;
-  rules_.signed_namespace = signed_namespace;
+  rules_ = mcdata_protection_rules(cfg_);
+  if (service_.service != Service::mcdata) {
+    rules_.protected_xml = [this](std::string_view type) {
+      // TS 24.379 clause 6.6.2.4.1, as McServer::mcptt_xml_part.
+      return type == service_.info_mime || type == resource_lists_mime || type == "application/pidf+xml" ||
+             type == service_.location_mime || type == "application/conference-info+xml";
+    };
+    rules_.profile = &xmlsec::signalling_profile(service_.info_prefix);
+    rules_.signalling_profile.reset();
+  }
   const auto &gateway = cfg_.at("gateway");
   server_ = configured_peer("server", gateway.at("server"), disable_tls, service_.service == Service::mcvideo);
   for (const auto &[domain, entry] : gateway.at("partners").items()) setup_partner(domain, entry);
@@ -156,8 +206,9 @@ void Gateway::setup_partner(const std::string &domain, const Json &entry) {
   if (peer.spk.operator bool() != server_.spk.operator bool())
     throw std::runtime_error("partner " + domain + ": an SPK is needed on both sides of the gateway, or on none");
   partners_[domain] = std::make_unique<Partner>(Partner{
-      domain, entry.value("certificate_name", peer.host), peer, Topology(names), policy_of(entry, "outgoing"),
-      policy_of(entry, "incoming"), entry.value("remove", std::set<std::string>{})});
+      domain, entry.value("certificate_name", peer.host), peer,
+      Topology(names, session_limit, service_.service == Service::mcdata ? ";mcdata-session=" : ";mcptt-session="),
+      policy_of(entry, "outgoing"), policy_of(entry, "incoming"), entry.value("remove", std::set<std::string>{})});
 }
 
 //------------------------------------------------------------------------------
@@ -306,7 +357,8 @@ std::vector<SipHeader> Gateway::request_headers_for(Side from, Partner &partner,
 
 //------------------------------------------------------------------------------
 // The bodies of a message for the other side but the SDP, which is written anew: the addresses in the XML documents
-// replaced, and in those that leave this system the elements local policy keeps here removed (clause 6.8.4).
+// replaced, those in the links to files too, and in what leaves this system the elements local policy keeps here removed
+// (clause 6.8.4).
 std::vector<BodyPart> Gateway::parts_for(Side from, Partner &partner, const std::vector<BodyPart> &parts) {
   std::vector<BodyPart> passed;
   for (auto part : parts) {
@@ -314,6 +366,8 @@ std::vector<BodyPart> Gateway::parts_for(Side from, Partner &partner, const std:
     if (xmlsec::is_xml_mime(part.content_type)) {
       if (from == Side::internal && !partner.removed.empty()) part.body = without_elements(part.body, partner.removed);
       part.body = partner.topology.rewrite(from, part.body);
+    } else if (part.content_type == rules_.signalling_mime && !part.body.empty()) {
+      part.body = with_file_host(part.body, sides_[at(opposite(from))].host);
     }
     passed.push_back(std::move(part));
   }
@@ -354,10 +408,17 @@ SipResponse Gateway::response_for(Side from, Partner &partner, const SipResponse
 // Helper: the media sockets of every call, which end the wait of the run loop.
 std::vector<int> Gateway::media_sockets() const {
   std::vector<int> sockets;
-  for (const auto &[dialog, call] : calls_[at(Side::internal)])
+  for (const auto &[dialog, call] : calls_[at(Side::internal)]) {
     for (const auto &end : call->ends)
       for (const auto &socket : end.sockets)
         if (socket) sockets.push_back(socket->fd());
+    if (!call->data) continue;
+    for (const auto &socket : call->data->tunnel)
+      if (socket) sockets.push_back(socket->fd());
+    for (const auto &endpoint : call->data->endpoints)
+      if (endpoint)
+        for (const int socket : endpoint->sockets()) sockets.push_back(socket);
+  }
   return sockets;
 }
 
@@ -393,7 +454,9 @@ void Gateway::tick() {
                       {"xml_decrypted", protection_.decrypted},
                       {"xml_encrypted", protection_.encrypted},
                       {"xml_verified", protection_.verified},
-                      {"xml_signed", protection_.signed_bodies}});
+                      {"xml_signed", protection_.signed_bodies},
+                      {"signalling_opened", protection_.opened},
+                      {"signalling_sealed", protection_.sealed}});
 }
 
 //------------------------------------------------------------------------------
@@ -407,7 +470,7 @@ void Gateway::run() {
     pending_.run();
     std::vector<CallPtr> calls;
     for (const auto &[dialog, call] : calls_[at(Side::internal)]) calls.push_back(call);
-    for (const auto &call : calls) relay(*call);
+    for (const auto &call : calls) call->data ? relay_data(*call) : relay(*call);
     tick();
   };
   while (!stopping) {

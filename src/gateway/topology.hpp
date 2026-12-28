@@ -36,11 +36,11 @@ struct Names {
 };
 
 //------------------------------------------------------------------------------
-// The translation of URIs between the sides. A session identity (a URI with ";mcptt-session=") gets an alias of the
+// The translation of URIs between the sides. A session identity (a URI with the service's session_marker) gets an alias of the
 // gateway's on the other side, which is translated back when that side uses it.
 class Topology {
 public:
-  explicit Topology(Names names, std::size_t limit = 4096);
+  explicit Topology(Names names, std::size_t limit = 4096, std::string session_marker = ";mcptt-session=");
 
   [[nodiscard]] const Names &names() const { return names_; }
 
@@ -63,6 +63,7 @@ private:
 
   Names names_;
   std::size_t limit_;
+  std::string session_marker_;
   // By the side that sees the alias: alias -> the other side's URI, and back.
   std::map<std::string, std::string> real_[2], alias_[2];
   std::deque<Alias> order_[2];

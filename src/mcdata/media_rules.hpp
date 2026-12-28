@@ -130,9 +130,8 @@ inline std::map<std::string, std::string> one_to_one_called_alias(const std::str
 // is not handed over.
 constexpr std::uint64_t max_store_copy_bytes = 4U * 1024U * 1024U;
 
-// The OpenMCS body that marks that SIP MESSAGE request as a copy to store, not a request to deliver: a JSON object
-// with the "direction" of the copy ("In" or "Out") and the "file_name" and "file_type" of its file.
-inline constexpr const char *store_copy_mime = "application/vnd.openmcx.mcdata-msgstore-copy+json";
+// The OpenMCS body (store_copy_mime) that marks that SIP MESSAGE request as a copy to store, not a request to deliver: a
+// JSON object with the "direction" of the copy ("In" or "Out") and the "file_name" and "file_type" of its file.
 
 inline bool store_copy_fits(std::uint64_t bytes) { return bytes <= max_store_copy_bytes; }
 

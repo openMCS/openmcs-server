@@ -338,6 +338,11 @@ struct SdsNotification {
 };
 
 //------------------------------------------------------------------------------
+// The body of a MESSAGE request between two MCData functions with a copy for the message store of the addressed user
+// (TS 24.282 clause 21.3.1; the format is this product's own).
+inline constexpr const char *store_copy_mime = "application/vnd.openmcx.mcdata-msgstore-copy+json";
+
+//------------------------------------------------------------------------------
 // TS 24.282 clause 15.2.2: the Message type of a message. Here and below, the binary encodings of TS 24.282
 // clause 15.1.1 and TS 24.379 annex I (std::string used as a byte container). Decoders reject truncated, reserved,
 // protected and duplicated content; an IE the message does not define is skipped (TS 24.379 annex I.2.2.7, I.2.2.8).

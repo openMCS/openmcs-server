@@ -21,7 +21,7 @@
 // TS 24.379 V19.7.0 (Rel-19), RFC 4975.
 #pragma once
 
-#include "media_relay.hpp"
+#include "parts/media_relay.hpp"
 #include "mcx/af.hpp"
 #include "mcx/diameter.hpp"
 #include "mcx/http.hpp"
@@ -139,7 +139,7 @@ class DataServer {
 
   bool protect_signalling() const { return keys_ && cfg_.at("mcdata").value("protect_signalling", false); }
 
-  keying::KeyParameterWireProfile payload_profile() const;
+  keying::KeyParameterWireProfile payload_profile() const { return mcdata_payload_profile(cfg_); }
 
   const keying::KeyMessage *signalling_key(const std::string &sip) const;
 
@@ -165,9 +165,9 @@ class DataServer {
   std::optional<xmlsec::Key> xml_key(const std::string &sip) const;
   std::optional<xmlsec::Key> receiving_xml_key(const std::string &sip) const;
 
-  static const xmlsec::Profile &xml_profile();
+  static const xmlsec::Profile &xml_profile() { return mcdata_xml_profile(); }
 
-  static bool xml_part(std::string_view type);
+  static bool xml_part(std::string_view type) { return mcdata_protected_xml(type); }
 
   std::vector<BodyPart> encrypt_xml(const std::optional<xmlsec::Key> &key, std::vector<BodyPart> parts);
 
@@ -193,7 +193,7 @@ class DataServer {
   PeerProtectionCounts peer_protection_counts_;
   unsigned peer_refused_ = 0;
 
-  PeerProtectionRules peer_protection_rules() const;
+  PeerProtectionRules peer_protection_rules() const { return mcdata_protection_rules(cfg_); }
 
   // TS 24.282 clauses 6.5.2.3.2 and 6.5.3.3.2: <allow-signalling-protection>, "true" when absent; nothing until the
   // service configuration document has been read.

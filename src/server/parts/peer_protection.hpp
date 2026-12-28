@@ -38,6 +38,16 @@ struct PeerProtectionRules {
 };
 
 //------------------------------------------------------------------------------
+// The rules of MCData, for its servers and its gateway server. TS 24.282 clause 4.6: the XML bodies with content that is
+// confidentiality protected, and which content it is.
+bool mcdata_protected_xml(std::string_view type);
+const xmlsec::Profile &mcdata_xml_profile();
+// TS 33.180 clause 8.5.4.1 (table 8.5.4.1-1): the wire profile of the MCData Protected Payload message, from
+// "security.key_parameter_profile" of the configuration.
+keying::KeyParameterWireProfile mcdata_payload_profile(const Json &cfg);
+PeerProtectionRules mcdata_protection_rules(const Json &cfg);
+
+//------------------------------------------------------------------------------
 // The protection applied and removed towards the peers, as the status reports it.
 struct PeerProtectionCounts {
   std::uint64_t encrypted = 0, decrypted = 0, signed_bodies = 0, verified = 0, sealed = 0, opened = 0;

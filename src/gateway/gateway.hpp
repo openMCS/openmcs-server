@@ -2,21 +2,24 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
 
-// The gateway server of a service, MCPTT or MCVideo ("gateway.service"): the exit and entry point of this MC system
-// towards its partner systems (TS 24.379 clauses 5.5 and 6.8, TS 24.281 clauses 5.5 and 6.9). A back-to-back user agent
-// with a SIP engine on each side, and a relay of the RTP media and the floor or transmission control, so that neither
-// side sees an address, a host name or a dialog identifier of the other. As the IS proxy of TS 33.180 clause 11.1.3 it
-// takes the protection off under the SPK of one side and applies that of the other; speech and video are protected end
-// to end and pass as they are.
+// The gateway server of a service, MCPTT, MCVideo or MCData ("gateway.service"): the exit and entry point of this MC
+// system towards its partner systems (TS 24.379 clauses 5.5 and 6.8, TS 24.281 clauses 5.5 and 6.9, TS 24.282 clauses 5.5
+// and 6.8). A back-to-back user agent with a SIP engine on each side, and a relay of the media: RTP and the floor or
+// transmission control, for MCData MSRP and the tunnels of IP connectivity. Neither side sees an address, a host name or
+// a dialog identifier of the other. As the IS proxy of TS 33.180 clause 11.1.3 it takes the protection off under the SPK
+// of one side and applies that of the other; speech, video and the payloads of MCData are protected end to end and pass
+// as they are.
 //
 // Specifications: TS 24.379 V19.7.0 (Rel-19), TS 24.380 V19.4.0 (Rel-19), TS 24.281 V19.6.0 (Rel-19), TS 24.581 V19.2.0
-// (Rel-19), TS 33.180 V19.4.0 (Rel-19), RFC 3261.
+// (Rel-19), TS 24.282 V19.7.0 (Rel-19), TS 24.582 V19.0.0 (Rel-19), TS 33.180 V19.4.0 (Rel-19), RFC 3261, RFC 4975.
 #pragma once
 
 #include "topology.hpp"
 
+#include "mcx/ipconn.hpp"
 #include "mcx/runtime.hpp"
 #include "mcx/sip.hpp"
+#include "parts/media_relay.hpp"
 #include "parts/peer_protection.hpp"
 #include "parts/peers.hpp"
 #include "parts/task_queue.hpp"
@@ -29,6 +32,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -54,6 +58,23 @@ struct Partner {
 };
 
 //------------------------------------------------------------------------------
+// The calls at a time, each with ports of its own on each side ("media"), unless "media.calls" says otherwise.
+constexpr unsigned default_calls = 200;
+
+//------------------------------------------------------------------------------
+// No port of the configured ones is free for a call.
+struct NoPorts : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+//------------------------------------------------------------------------------
+// The SDP offer of a change of a call: what is read of it, or the text in an MCData gateway.
+struct Offer {
+  std::optional<MediaDescription> media;
+  std::string sdp;
+};
+
+//------------------------------------------------------------------------------
 // The media streams of a call: speech, the media plane control (floor or, in MCVideo, transmission control), and video.
 enum Stream : std::size_t { audio, control, video, streams };
 
@@ -71,10 +92,27 @@ struct CallEnd {
 };
 
 //------------------------------------------------------------------------------
+// The media of an MCData communication, by side: MSRP, the relay's "client" being the internal side, or the tunnel of IP
+// connectivity (TS 24.582 clause 13).
+struct DataMedia {
+  std::string received[2]; // the last SDP of each side
+  std::shared_ptr<msrp::Endpoint> endpoints[2];
+  std::shared_ptr<MediaRelay> relay;
+  MsrpMedia remote[2];
+  std::unique_ptr<UdpSocket> tunnel[2];
+  ipconn::TunnelMedia tunnel_remote[2];
+  std::string tunnel_sdp[2]; // this gateway's end, as the side sees it
+  bool answered = false;
+
+  MsrpMedia &own(Side side) const { return side == Side::internal ? relay->client_own : relay->controller_own; }
+};
+
+//------------------------------------------------------------------------------
 // A call through the gateway.
 struct Call {
   Partner *partner = nullptr;
   CallEnd ends[2];
+  std::unique_ptr<DataMedia> data; // in an MCData gateway, in place of the media of `ends`
   bool ended = false;
   // RFC 3262: the SDP answer went to the calling side in a reliable provisional response; its PRACK came; the UPDATE
   // of the answering side that waits for it.
@@ -174,11 +212,12 @@ private:
   CallPtr make_call(Partner &partner);
   SipResponse start_call(Side side, const SipMessage &message, Partner &partner, const std::string &target);
   void answered(const CallPtr &call, Side by, const SipResponse &response);
-  void early_answered(const CallPtr &call, Side by, const MediaDescription &media, SipResponse &answer);
+  bool take_answer(const CallPtr &call, Side by, const SipResponse &response, SipResponse &answer);
+  void early_answered(const CallPtr &call, SipResponse &answer);
   SipResponse call_request(Side side, const SipMessage &message, const CallPtr &call);
   SipResponse call_released(Side side, const SipMessage &message, const CallPtr &call);
   SipResponse call_changed(Side side, const SipMessage &message, const CallPtr &call);
-  SipResponse change_answered(const CallPtr &call, Side by, const SipResponse &response, const MediaDescription &offer);
+  SipResponse change_answered(const CallPtr &call, Side by, const SipResponse &response, const Offer &offer);
   void answer_bye(const std::string &transaction);
   void end_call(const CallPtr &call);
   SipResponse pass_request(Side side, const SipMessage &message, const CallPtr &call);
@@ -186,5 +225,15 @@ private:
   bool media_protected_alike(const Partner &partner, const MediaDescription &media) const;
   void relay(Call &call);
   void relay_packet(Call &call, Side from, Stream stream, const Datagram &datagram);
+
+  // data_media.cpp: the media of MCData.
+  std::string data_offer(const CallPtr &call, Side from, const std::string &sdp);
+  std::string data_answer(const CallPtr &call, Side from, const std::string &sdp);
+  std::string data_again(const Call &call, Side from, const std::string &sdp) const;
+  MsrpMedia listen_on(const CallPtr &call, Side side, bool secure);
+  std::optional<msrp::TlsConfig> msrp_tls(Side side, const MsrpMedia &remote) const;
+  MediaRelay::Status data_signalling(Partner &partner, Side from, MediaRelay::Bodies &bodies);
+  void relay_data(Call &call);
+  void relay_tunnel(Call &call, Side from);
 };
 } // namespace mcx::gateway

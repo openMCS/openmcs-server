@@ -58,8 +58,8 @@ if(BUILD_TESTING)
     add_executable(test_media_rules tests/test_media_rules.cpp)
     target_include_directories(test_media_rules PRIVATE src/mcdata)
     add_test(NAME media_rules COMMAND test_media_rules)
-    add_executable(test_media_relay tests/test_media_relay.cpp src/mcdata/media_relay.cpp)
-    target_include_directories(test_media_relay PRIVATE src/mcdata)
+    add_executable(test_media_relay tests/test_media_relay.cpp src/server/parts/media_relay.cpp)
+    target_include_directories(test_media_relay PRIVATE src/server)
     target_link_libraries(test_media_relay PRIVATE mcx_core)
     add_test(NAME media_relay COMMAND test_media_relay)
     # The MCData controlling function's priority indications (src/mcdata/priority_rules.hpp, header only).
@@ -222,6 +222,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         src/server/parts/common_services.cpp
         src/server/parts/group_document_subscriber.cpp
         src/server/parts/location_service.cpp
+        src/server/parts/media_relay.cpp
         src/server/parts/peer_protection.cpp
         src/server/parts/partners.cpp
         src/server/parts/migration.cpp
@@ -297,6 +298,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
     # service parts, without the servers' core.
     add_executable(openmcx-gateway
         src/gateway/calls.cpp
+        src/gateway/data_media.cpp
         src/gateway/gateway.cpp
         src/gateway/main.cpp
         src/gateway/requests.cpp
@@ -341,7 +343,6 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         src/mcdata/location.cpp
         src/mcdata/main.cpp
         src/mcdata/media_delivery.cpp
-        src/mcdata/media_relay.cpp
         src/mcdata/media_session.cpp
         src/mcdata/partner_files.cpp
         src/mcdata/partners.cpp

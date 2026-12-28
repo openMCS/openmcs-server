@@ -2,7 +2,8 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
 
-// The gateway server (gateway.hpp): the calls, their changes and release, and the relay of their media.
+// The gateway server (gateway.hpp): the calls, their changes and release, and the relay of their media (that of MCData:
+// data_media.cpp).
 //
 // Specifications: TS 24.379 V19.7.0 (Rel-19) clause 6.8, TS 24.380 V19.4.0 (Rel-19), TS 33.180 V19.4.0 (Rel-19) clauses
 // 9.4 and 11.1.3, RFC 3261, RFC 3262, RFC 3264, RFC 3311.
@@ -16,9 +17,6 @@ namespace {
 // How long a BYE waits for the other side's answer before it is answered all the same, before its sender gives up
 // (RFC 3261 section 17.1.2.2, 64*T1).
 constexpr std::uint64_t bye_wait_ms = 5000;
-// The calls at a time, each with a pair of ports for RTP and one for the media plane control on each
-// side, in MCVideo another pair for the video, unless "media.calls" says otherwise.
-constexpr unsigned default_calls = 200;
 constexpr std::size_t early_control_limit = 8;
 constexpr std::size_t held_requests_limit = 8;
 
@@ -32,6 +30,21 @@ std::optional<MediaDescription> sdp_of(const SipResponse &response) {
         return std::nullopt;
       }
   return std::nullopt;
+}
+
+//------------------------------------------------------------------------------
+// Helper: the SDP among the bodies of a request or response, as text; empty without one.
+template <typename Message> std::string sdp_text(const Message &message) {
+  for (const auto &part : message.parts)
+    if (part.content_type.starts_with("application/sdp")) return part.body;
+  return message.content_type.starts_with("application/sdp") ? message.body : std::string{};
+}
+
+//------------------------------------------------------------------------------
+// Helper: an SDP without its origin, whose version may differ in a session refresh (RFC 4028 section 7.4).
+std::string without_origin(const std::string &sdp) {
+  const auto start = sdp.find("\no=");
+  return start == sdp.npos ? sdp : sdp.substr(0, start) + sdp.substr(sdp.find('\n', start + 1));
 }
 
 //------------------------------------------------------------------------------
@@ -56,10 +69,16 @@ bool reliable(const SipResponse &response) {
 } // namespace
 
 //------------------------------------------------------------------------------
-// Helper: a call with its sockets on both sides, on the first ports free there.
+// Helper: a call with its sockets on both sides, on the first ports free there: a pair for RTP and one for the media plane
+// control, in MCVideo another pair for the video. Those of MCData come with its offer (data_offer).
 Gateway::CallPtr Gateway::make_call(Partner &partner) {
   auto call = std::make_shared<Call>();
   call->partner = &partner;
+  if (service_.service == Service::mcdata) {
+    call->data = std::make_unique<DataMedia>();
+    const auto limit = cfg_.at("media").value("calls", default_calls);
+    return calls_[at(Side::internal)].size() < limit ? call : nullptr;
+  }
   for (const auto side : {Side::internal, Side::external}) {
     const auto &cfg = sides_[at(side)].cfg;
     const auto &media = cfg.at("media");
@@ -98,16 +117,27 @@ bool Gateway::media_protected_alike(const Partner &partner, const MediaDescripti
 //------------------------------------------------------------------------------
 // An initial INVITE: one towards the other side, with the gateway's media there; the answer follows (answered).
 SipResponse Gateway::start_call(Side side, const SipMessage &message, Partner &partner, const std::string &target) {
-  if (!message.remote_media) return refuse(side, message, 488, "no SDP offer");
-  if (!media_protected_alike(partner, *message.remote_media))
+  const auto sdp = sdp_text(message);
+  if (service_.service == Service::mcdata ? sdp.empty() : !message.remote_media)
+    return refuse(side, message, 488, "no SDP offer");
+  if (message.remote_media && !media_protected_alike(partner, *message.remote_media))
     return refuse(side, message, 488, "protected media without an SPK");
-  const auto call = make_call(partner);
-  if (!call) {
+  const auto busy = [&] {
     // RFC 3261 section 21.5.4: for now.
-    auto busy = refuse(side, message, 503, "no media ports free");
-    busy.headers.push_back({"Retry-After", "5"});
-    return busy;
-  }
+    auto response = refuse(side, message, 503, "no media ports free");
+    response.headers.push_back({"Retry-After", "5"});
+    return response;
+  };
+  const auto call = make_call(partner);
+  if (!call) return busy();
+  std::string offer;
+  if (call->data) try {
+      offer = data_offer(call, side, sdp);
+    } catch (const NoPorts &) {
+      return busy();
+    } catch (const std::exception &error) {
+      return refuse(side, message, 488, error.what());
+    }
   const auto other = opposite(side);
   auto &from = call->ends[at(side)], &to = call->ends[at(other)];
   from.dialog = message.dialog_id;
@@ -122,14 +152,14 @@ SipResponse Gateway::start_call(Side side, const SipMessage &message, Partner &p
     else if (!tags.empty())
       headers.push_back({"Contact", tags});
   }
-  to.dialog = sip(other).invite(
-      target, mirror(*from.remote, to.local), parts_for(side, partner, message.parts),
-      [this, other, weak = std::weak_ptr(call)](const SipResponse &answer) {
-        schedule([this, other, weak, answer] {
-          if (const auto held = weak.lock()) answered(held, other, answer);
-        });
-      },
-      headers);
+  const auto parts = parts_for(side, partner, message.parts);
+  const auto on_answer = [this, other, weak = std::weak_ptr(call)](const SipResponse &answer) {
+    schedule([this, other, weak, answer] {
+      if (const auto held = weak.lock()) answered(held, other, answer);
+    });
+  };
+  to.dialog = call->data ? sip(other).invite_sdp(target, offer, parts, on_answer, headers)
+                         : sip(other).invite(target, mirror(*from.remote, to.local), parts, on_answer, headers);
   for (const auto one : {Side::internal, Side::external}) calls_[at(one)][call->ends[at(one)].dialog] = call;
   // The BYE of either side is answered once the other side has answered it (call_released).
   sip(other).answer_bye_later(to.dialog);
@@ -147,12 +177,36 @@ SipResponse Gateway::start_call(Side side, const SipMessage &message, Partner &p
 }
 
 //------------------------------------------------------------------------------
+// The SDP answer of the called side in a response, or the one of its reliable provisional response before (RFC 3262
+// section 5: not sent again), with this gateway's media in the answer that goes on; false when there is none to use.
+bool Gateway::take_answer(const CallPtr &call, Side by, const SipResponse &response, SipResponse &answer) {
+  auto &far = call->ends[at(by)];
+  if (call->data) {
+    auto sdp = sdp_text(response);
+    if (sdp.empty() && call->early_answer) sdp = call->data->received[at(by)];
+    if (sdp.empty()) return false;
+    try {
+      answer.local_sdp = data_answer(call, by, sdp);
+      return true;
+    } catch (const std::exception &error) {
+      event("media_refused", {{"partner", call->partner->domain}, {"reason", error.what()}});
+      return false;
+    }
+  }
+  if (const auto media = sdp_of(response)) {
+    if (!media_protected_alike(*call->partner, *media)) return false;
+    far.remote = media;
+  } else if (!call->early_answer || !far.remote) {
+    return false;
+  }
+  answer.local_media = mirror(*far.remote, call->ends[at(opposite(by))].local);
+  return true;
+}
+
+//------------------------------------------------------------------------------
 // RFC 3262: the SDP answer in a reliable provisional response goes on reliably; the UPDATE that follows it (TS 24.379
 // clause 6.3.3.1.8) waits for its PRACK (call_changed).
-void Gateway::early_answered(const CallPtr &call, Side by, const MediaDescription &media, SipResponse &answer) {
-  const auto to = opposite(by);
-  call->ends[at(by)].remote = media;
-  answer.local_media = mirror(media, call->ends[at(to)].local);
+void Gateway::early_answered(const CallPtr &call, SipResponse &answer) {
   answer.reliable = true;
   call->early_answer = true;
   call->acknowledged = false;
@@ -169,22 +223,15 @@ void Gateway::early_answered(const CallPtr &call, Side by, const MediaDescriptio
 void Gateway::answered(const CallPtr &call, Side by, const SipResponse &response) {
   if (call->ended || response.status_code <= 100) return;
   const auto to = opposite(by);
-  auto &far = call->ends[at(by)], &near = call->ends[at(to)];
+  const auto &near = call->ends[at(to)];
   auto answer = response_for(by, *call->partner, response);
-  const auto media = sdp_of(response);
   if (response.status_code < 200) {
-    if (media && reliable(response) && !call->early_answer) early_answered(call, by, *media, answer);
-  } else if (response.status_code < 300) {
-    if (media && media_protected_alike(*call->partner, *media)) {
-      far.remote = media;
-      answer.local_media = mirror(*media, near.local);
-    } else if (!media && call->early_answer && far.remote) {
-      answer.local_media = mirror(*far.remote, near.local); // RFC 3262 section 5: not sent again
-    } else {
-      event("call_answer_rejected", {{"partner", call->partner->domain}});
-      answer = {};
-      answer.status_code = 500;
-    }
+    if (reliable(response) && !call->early_answer && take_answer(call, by, response, answer))
+      early_answered(call, answer);
+  } else if (response.status_code < 300 && !take_answer(call, by, response, answer)) {
+    event("call_answer_rejected", {{"partner", call->partner->domain}});
+    answer = {};
+    answer.status_code = 500;
   }
   try {
     sip(to).answer(near.dialog, answer);
@@ -289,18 +336,25 @@ SipResponse Gateway::call_changed(Side side, const SipMessage &message, const Ca
   SipResponse response;
   const auto other = opposite(side);
   auto &own = call->ends[at(side)], &far = call->ends[at(other)];
-  if (!message.remote_media || !far.remote || !own.remote ||
-      !media_protected_alike(*call->partner, *message.remote_media)) {
+  const Offer offer{message.remote_media, sdp_text(message)};
+  if (call->data ? offer.sdp.empty() || !call->data->answered
+                 : !offer.media || !far.remote || !own.remote || !media_protected_alike(*call->partner, *offer.media)) {
     response.status_code = 488;
     return response;
   }
-  const auto offer = *message.remote_media;
   const auto parts = parts_for(side, *call->partner, message.parts);
   const bool invite = message.method == "INVITE";
-  if (invite && parts.empty() && own.remote->floor_ssrc == offer.floor_ssrc &&
-      own.remote->direction == offer.direction &&
-      (own.remote->video ? own.remote->video->direction : "") == (offer.video ? offer.video->direction : "")) {
-    own.remote = offer;
+  if (call->data && invite && parts.empty() &&
+      without_origin(offer.sdp) == without_origin(call->data->received[at(side)])) {
+    response.status_code = 200;
+    response.local_sdp = data_again(*call, other, call->data->received[at(other)]);
+    return response;
+  }
+  if (!call->data && invite && parts.empty() && own.remote->floor_ssrc == offer.media->floor_ssrc &&
+      own.remote->direction == offer.media->direction &&
+      (own.remote->video ? own.remote->video->direction : "") ==
+          (offer.media->video ? offer.media->video->direction : "")) {
+    own.remote = offer.media;
     response.status_code = 200;
     response.local_media = mirror(*far.remote, own.local);
     return response;
@@ -314,15 +368,18 @@ SipResponse Gateway::call_changed(Side side, const SipMessage &message, const Ca
   };
   response.deferred = true;
   if (!invite) {
-    auto send = [this, other, weak = std::weak_ptr(call), offer, headers, final_answer] {
+    auto send = [this, side, other, weak = std::weak_ptr(call), offer, headers, final_answer] {
       const auto held = weak.lock();
       if (!held || held->ended) return;
       try {
-        sip(other).update(held->ends[at(other)].dialog, mirror(offer, held->ends[at(other)].local),
-                          [final_answer](const SipResponse &answer) {
-                            if (answer.status_code >= 200) final_answer(answer);
-                          },
-                          headers);
+        const auto &to = held->ends[at(other)];
+        const auto on_answer = [final_answer](const SipResponse &answer) {
+          if (answer.status_code >= 200) final_answer(answer);
+        };
+        if (held->data)
+          sip(other).update_sdp(to.dialog, data_again(*held, side, offer.sdp), on_answer, headers);
+        else
+          sip(other).update(to.dialog, mirror(*offer.media, to.local), on_answer, headers);
       } catch (const std::exception &) {
         SipResponse pending;
         pending.status_code = 491;
@@ -336,23 +393,24 @@ SipResponse Gateway::call_changed(Side side, const SipMessage &message, const Ca
     return response;
   }
   call->early_answer = false;
+  const auto on_answer = [this, side, other, weak = std::weak_ptr(call), id = message.transaction_id,
+                          final_answer](const SipResponse &answer) {
+    if (answer.status_code >= 200) return final_answer(answer);
+    if (answer.status_code <= 100 || !reliable(answer)) return;
+    schedule([this, side, other, weak, id, answer] {
+      const auto held = weak.lock();
+      if (!held || held->ended || held->early_answer) return;
+      auto progress = response_for(other, *held->partner, answer);
+      if (!take_answer(held, other, answer, progress)) return;
+      early_answered(held, progress);
+      sip(side).respond(id, progress);
+    });
+  };
   try {
-    sip(other).reinvite(
-        far.dialog, mirror(offer, far.local), parts,
-        [this, side, other, weak = std::weak_ptr(call), id = message.transaction_id,
-         final_answer](const SipResponse &answer) {
-          if (answer.status_code >= 200) return final_answer(answer);
-          const auto media = sdp_of(answer);
-          if (answer.status_code <= 100 || !media || !reliable(answer)) return;
-          schedule([this, side, other, weak, id, answer, media] {
-            const auto held = weak.lock();
-            if (!held || held->ended || held->early_answer) return;
-            auto progress = response_for(other, *held->partner, answer);
-            early_answered(held, other, *media, progress);
-            sip(side).respond(id, progress);
-          });
-        },
-        headers);
+    if (call->data)
+      sip(other).reinvite_sdp(far.dialog, data_again(*call, side, offer.sdp), parts, on_answer, headers);
+    else
+      sip(other).reinvite(far.dialog, mirror(*offer.media, far.local), parts, on_answer, headers);
   } catch (const std::exception &) {
     response = {};
     response.status_code = 491; // RFC 3261 section 14.1: another change is under way
@@ -362,8 +420,7 @@ SipResponse Gateway::call_changed(Side side, const SipMessage &message, const Ca
 
 //------------------------------------------------------------------------------
 // The answer to a change passed on: a refusal leaves the session as it was (RFC 3261 section 14.2).
-SipResponse Gateway::change_answered(const CallPtr &call, Side by, const SipResponse &response,
-                                     const MediaDescription &offer) {
+SipResponse Gateway::change_answered(const CallPtr &call, Side by, const SipResponse &response, const Offer &offer) {
   SipResponse failure;
   if (!call || call->ended) {
     failure.status_code = 481;
@@ -376,16 +433,14 @@ SipResponse Gateway::change_answered(const CallPtr &call, Side by, const SipResp
     if (!answer.parts.empty()) std::tie(answer.content_type, answer.body) = message_body(answer.parts, "mcx-gateway-part");
     return answer;
   }
-  auto &far = call->ends[at(by)], &near = call->ends[at(to)];
-  const auto media = sdp_of(response);
-  if (media && media_protected_alike(*call->partner, *media))
-    far.remote = media;
-  else if (media || !call->early_answer) {
+  if (!take_answer(call, by, response, answer)) {
     failure.status_code = 500;
     return failure;
   }
-  near.remote = offer;
-  answer.local_media = mirror(*far.remote, near.local);
+  if (call->data)
+    call->data->received[at(to)] = offer.sdp;
+  else
+    call->ends[at(to)].remote = offer.media;
   return answer;
 }
 
@@ -428,6 +483,10 @@ void Gateway::end_call(const CallPtr &call) {
         event("call_release_failed", {{"reason", error.what()}});
       }
     end.sockets = {};
+  }
+  if (call->data) {
+    if (call->data->relay) call->data->relay->close();
+    for (auto &socket : call->data->tunnel) socket.reset();
   }
   event("call_ended", {{"partner", call->partner->domain}});
 }

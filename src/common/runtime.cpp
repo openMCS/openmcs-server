@@ -72,8 +72,8 @@ Json load_config(const std::string &path, bool disable_tls) {
   unsigned sipport = sip.at("port");
   if (!sipport || sipport > 65535) throw std::runtime_error("invalid SIP port");
 
-  // The MCData server has no RTP media plane in its signalling-plane profile.
-  if (!cfg.contains("media")) return cfg;
+  // MCData has no RTP: its server has no "media", its gateway one with ports for MSRP and tunnels.
+  if (!cfg.contains("media") || cfg.value("gateway", Json::object()).value("service", "") == "mcdata") return cfg;
   auto &media = cfg.at("media");
   unsigned audio = media.at("rtp_port"), floor = media.at("floor_port");
   if (!audio || audio >= 65400 || !floor || floor >= 65400 || floor == audio || floor == audio + 1)

@@ -20,7 +20,7 @@ from interconnect_private_scenario import active, raw_message
 
 # Host names of a system that only its own servers use.
 HOSTS = ['sip-core', 'mcptt-server', 'mcptt-gateway:', 'mcptt-gateway.', 'mcvideo-server', 'mcvideo-gateway:',
-         'mcvideo-gateway.', 'http-proxy', 'idms', 'cms', 'mcx-user-db']  # fmt: skip
+         'mcvideo-gateway.', 'mcdata-server', 'mcdata-gateway:', 'mcdata-gateway.', 'content-server', 'http-proxy', 'idms', 'cms', 'mcx-user-db']  # fmt: skip
 
 
 # ------------------------------------------------------------------------------
@@ -107,8 +107,9 @@ def refused(lab, label, code, warning):
 
 
 # ------------------------------------------------------------------------------
-def checks(lab, prefix, call, refused):
-    """The checks of a service's gateways in order: call makes its private calls both ways, refused a refused one."""
+def checks(lab, prefix, call, refused, further=()):
+    """The checks of a service's gateways in order: call makes its private calls both ways, refused a refused one. further:
+    more identifiers that differ on the two sides, and the pattern of each."""
     clear = '--disable-tls' in json.loads((lab.directory / 'a/compose.json').read_text())['services'][
         f'{lab.service}-gateway']['command']  # fmt: skip
 
@@ -124,8 +125,8 @@ def checks(lab, prefix, call, refused):
             continue
         identifiers = {
             what: [set(re.findall(pattern, text)) for text in (internal, external)]
-            for what, pattern in (('Call-ID', r'(?m)^Call-ID: (\S+)'), ('session identity', r';mcptt-session=([\w-]+)'),
-                                  ('tag', r';tag=(\w+)'), ('branch', r';branch=([\w.-]+)'))}  # fmt: skip
+            for what, pattern in (('Call-ID', r'(?m)^Call-ID: (\S+)'), ('session identity', r';mc(?:ptt|data)-session=([\w-]+)'),
+                                  ('tag', r';tag=(\w+)'), ('branch', r';branch=([\w.-]+)'), *further)}  # fmt: skip
         for what, (here, there) in identifiers.items():
             lab.check(f'{prefix}-03 {system}: no {what} in common ({len(here)}, {len(there)})',
                       here and there and not here & there)  # fmt: skip

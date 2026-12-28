@@ -2,12 +2,12 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
 
-// The MSRP media at a separate participating MCData function (src/mcdata/media_relay.hpp): two MSRP ends with the relay
+// The MSRP media at a separate participating MCData function (src/server/parts/media_relay.hpp): two MSRP ends with the relay
 // between them, on the loopback interface.
 //
 // Specifications: TS 24.582 V19.0.0 (Rel-19) clauses 6.2, 7.2 and 10.3.3, TS 24.282 V19.7.0 (Rel-19) clause 9.2.3.3.
 
-#include "media_relay.hpp"
+#include "parts/media_relay.hpp"
 
 #include "mcx/mcdata.hpp"
 
@@ -52,8 +52,10 @@ struct Path {
             [&refused](unsigned status, std::string_view) { refused.push_back(status); }};
   }
 
-  Path() {
+  explicit Path(bool between_systems = false) {
     MediaRelay::Hooks hooks;
+    hooks.between_systems = between_systems;
+    if (between_systems) hooks.max_message = 10000;
     hooks.pass = [this](bool from_client, MediaRelay::Bodies &bodies) {
       if (pass_says.first == 200)
         if (const auto found = bodies.find(signalling); found != bodies.end())
@@ -179,6 +181,30 @@ void files() {
 }
 
 //------------------------------------------------------------------------------
+// At a gateway server (TS 24.282 clause 6.8): each side is answered as the other answers, and sees no MSRP URI of it.
+void between_systems() {
+  Path path(true);
+  path.poll_client = false;
+  path.controller.send_parts({{signalling, "sig"}, {payload, "text"}});
+  for (int count = 0; count < 200; ++count) path.step();
+  check(path.controller_sent == 0, "no answer before the other side's");
+  path.poll_client = true;
+  path.until([&] { return path.controller_sent == 1 && path.at_client.size() == 1; }, "then its answer");
+  check(path.at_client[0].from_path.size() == 1 && path.at_client[0].from_path[0].port == path.near->port(),
+        "the From-Path has the gateway only");
+  path.client_says = {403, "Forbidden"};
+  path.controller.send_parts({{signalling, "sig"}, {payload, "text"}});
+  path.until([&] { return path.controller_refused.size() == 1; }, "a refusal goes back this way too");
+  check(path.controller_refused[0] == 403, "with its status");
+  path.client.send_parts({{signalling, "sig"}, {payload, std::string(20000, 'x')}});
+  path.until([&] { return path.client_refused.size() == 1; }, "a message too large to hold is refused");
+  check(path.client_refused[0] == 413 && path.at_controller.empty(), "with 413, and does not go on");
+  path.client.send(file, std::string(20000, 'x'));
+  path.until([&] { return path.client_sent == 1; }, "a file of that size goes on");
+  check(path.at_controller.size() == 1 && path.at_controller[0].from_path.size() == 1, "without the sender's URI");
+}
+
+//------------------------------------------------------------------------------
 // TS 24.282 clauses 9.2.3.3.1 and 9.2.3.3.2: the SDP passed on.
 void sdp() {
   mcx::MsrpMedia own;
@@ -197,6 +223,9 @@ void sdp() {
     check(out.find(line) != std::string::npos, std::string("the SDP passed on has ") + line);
   check(out.find("setup:active") == std::string::npos && out.find("c=IN IP4 10.0.0.1") == std::string::npos,
         "and not the other side's role and address");
+  const auto hidden = mcx::relay_sdp(received, own, true);
+  check(hidden.find("10.0.0.1:") == std::string::npos && hidden.find("10.0.0.1\r") == std::string::npos,
+        "between systems nothing of the other side's addresses");
 }
 
 } // namespace
@@ -207,6 +236,7 @@ int main() try {
   answer_awaited();
   sds_to_client();
   files();
+  between_systems();
   std::cout << "media relay: all passed\n";
 } catch (const std::exception &error) {
   std::cerr << "FAILED: " << error.what() << '\n';

@@ -2,7 +2,7 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
 
-// The topology hiding of the MCPTT gateway server (topology.hpp).
+// The topology hiding of the gateway server (topology.hpp).
 //
 // Specifications: TS 24.379 V19.7.0 (Rel-19) clause 6.8, TS 33.180 V19.4.0 (Rel-19) clause 11.1.3, RFC 3261.
 
@@ -21,8 +21,6 @@
 
 namespace mcx::gateway {
 namespace {
-constexpr std::string_view session_marker = ";mcptt-session=";
-
 //------------------------------------------------------------------------------
 // Helper: whether a character continues a host name or a port, so that a URI does not end before it.
 bool continues_host(char character) {
@@ -42,7 +40,8 @@ std::string base_of(const std::string &uri) { return uri.substr(0, uri.find(';')
 } // namespace
 
 //------------------------------------------------------------------------------
-Topology::Topology(Names names, std::size_t limit) : names_(std::move(names)), limit_(limit) {
+Topology::Topology(Names names, std::size_t limit, std::string session_marker)
+    : names_(std::move(names)), limit_(limit), session_marker_(std::move(session_marker)) {
   const std::array uris{names_.server, names_.partner_inside, names_.own_outside, names_.partner_outside};
   for (const auto &uri : uris)
     if (!(uri.starts_with("sip:") || uri.starts_with("sips:")) || uri.find_first_of(";?<> \t\r\n") != uri.npos)
@@ -56,7 +55,7 @@ Topology::Topology(Names names, std::size_t limit) : names_(std::move(names)), l
 std::string Topology::alias(Side visible, const std::string &base, const std::string &real) {
   auto &aliases = alias_[at(visible)];
   if (const auto found = aliases.find(real); found != aliases.end()) return found->second;
-  auto created = base + std::string(session_marker) + random_id();
+  auto created = base + session_marker_ + random_id();
   aliases[real] = created;
   real_[at(visible)][created] = real;
   auto &order = order_[at(visible)];
@@ -80,7 +79,7 @@ std::string Topology::translate(Side from, const std::string &uri) {
                                    inside ? names_.partner_outside : names_.partner_inside}};
   for (const auto &[seen, other] : pairs) {
     if (base != seen) continue;
-    return uri.find(session_marker) == uri.npos ? other : alias(opposite(from), other, uri);
+    return uri.find(session_marker_) == uri.npos ? other : alias(opposite(from), other, uri);
   }
   return uri;
 }
@@ -89,7 +88,7 @@ std::string Topology::translate(Side from, const std::string &uri) {
 std::optional<std::string> Topology::target(Side from, const std::string &request_uri) const {
   if (const auto found = real_[at(from)].find(request_uri); found != real_[at(from)].end()) return found->second;
   const bool inside = from == Side::internal;
-  if (request_uri.find(session_marker) != request_uri.npos ||
+  if (request_uri.find(session_marker_) != request_uri.npos ||
       base_of(request_uri) != (inside ? names_.partner_inside : names_.own_outside))
     return std::nullopt;
   return inside ? names_.partner_outside : names_.server;
@@ -118,8 +117,8 @@ std::string Topology::rewrite(Side from, std::string_view text) {
     if (!found) break;
     result += text.substr(position, next - position);
     auto end = next + found->size();
-    if (text.substr(end).starts_with(session_marker)) {
-      end += session_marker.size();
+    if (text.substr(end).starts_with(session_marker_)) {
+      end += session_marker_.size();
       while (end < text.size() && session_character(text[end])) ++end;
     }
     result += translate(from, std::string(text.substr(next, end - next)));

@@ -167,6 +167,16 @@ type mcvideoOnNetworkExtXML struct {
 	IncomingList *privateCallList `xml:"IncomingPrivateCallList,omitempty"`
 	// <FunctionalAliasList>: the functional aliases the user may activate (TS 24.484 clause 9.3.2.1).
 	FunctionalAliasList *profileEntryList `xml:"FunctionalAliasList,omitempty"`
+	// The partner MCVideo systems the user may migrate to (TS 24.281 clause 7A.6.1 step 1).
+	MigratablePartners []mcvideoMigratablePartnerXML `xml:"MigratablePartnerMCVideoSystemInfo,omitempty"`
+}
+
+// ------------------------------------------------------------------------------
+// TS 24.484 clause 9.3.2.3: a partner MCVideo system the user may migrate to
+// (MigratablePartnerMCVideoSystemInfoEntryType), as migratablePartnerXML.
+type mcvideoMigratablePartnerXML struct {
+	SystemID string `xml:"PartnerMCVideoSystemId"`
+	UE       ueInitConfigXML
 }
 
 // ------------------------------------------------------------------------------
@@ -385,6 +395,12 @@ func (svc *service) mcvideoProfileXML(user User) (mcvideoProfileXML, error) {
 			on.AnyExt = &mcvideoOnNetworkExtXML{}
 		}
 		on.AnyExt.FunctionalAliasList = aliases
+	}
+	if partners := svc.cfg.mcvideoMigratablePartners(user); len(partners) > 0 {
+		if on.AnyExt == nil {
+			on.AnyExt = &mcvideoOnNetworkExtXML{}
+		}
+		on.AnyExt.MigratablePartners = partners
 	}
 	on.ImplicitAffiliations = newProfileEntryList(rights.ImplicitAffiliations)
 	if len(on.GroupInfo) > 0 || on.MaxAffiliationsN2 > 0 || on.MaxVideoStreams > 0 || on.RemoteSelection != nil || on.AnyExt != nil ||

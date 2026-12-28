@@ -144,8 +144,7 @@ func applyProfile(user User, doc profileXML) User {
 		}
 		if on.AnyExt != nil {
 			for _, partner := range on.AnyExt.MigratablePartners {
-				system := strings.TrimSpace(partner.SystemID)
-				user.MigrateTo = append(user.MigrateTo, strings.ToLower(system[strings.Index(system, ":")+1:]))
+				user.MigrateTo = append(user.MigrateTo, partnerSystemDomain(partner.SystemID))
 			}
 		}
 		if on.GroupInfo != nil {
@@ -326,6 +325,32 @@ func (svc *service) mcdataRegroup(user User, selected *int) bool {
 	}
 	var doc mcdataProfileXML
 	return !record.Deleted && xml.Unmarshal(record.XML, &doc) == nil && doc.Ruleset.granted(mcdataProfileNS, mcdataProfileNS)["allow-regroup"]
+}
+
+// ------------------------------------------------------------------------------
+// TS 24.484 clause 9.3.2.1: mcvideoMigrateTo is the partner systems the user may migrate to with MCVideo: of the active
+// MCVideo user profile document an administrator stored or deleted, else as configured.
+func (svc *service) mcvideoMigrateTo(user User, selected *int) []string {
+	var doc mcvideoProfileXML
+	if raw, _ := svc.activeProfile(mcvideoProfileAUID, user, selected); raw != nil {
+		if xml.Unmarshal(raw, &doc) != nil {
+			return nil
+		}
+	} else if svc.mcvideoProfileDeleted(user) {
+		return nil
+	} else if stored, ok := svc.storedMCVideoProfile(user); ok {
+		doc = stored
+	} else {
+		return svc.cfg.mcvideoMigrateTo(user)
+	}
+	if doc.OnNetwork == nil || doc.OnNetwork.AnyExt == nil {
+		return nil
+	}
+	var out []string
+	for _, partner := range doc.OnNetwork.AnyExt.MigratablePartners {
+		out = append(out, partnerSystemDomain(partner.SystemID))
+	}
+	return out
 }
 
 // ------------------------------------------------------------------------------

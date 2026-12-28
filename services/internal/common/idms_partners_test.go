@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,11 +41,12 @@ func partnerConfigs(test *testing.T) (home, away Config, homeKey, awayKey *rsa.P
 	}
 	home, away = testConfig(), testConfig()
 	home.PartnerSystems = []PartnerSystem{{Domain: "other.test", Issuer: "https://idms.other.test", OAuthClientID: "other-client",
-		ServiceURI: "sip:mcptt@other.test", UEInitConfig: &UEInitConfig{PLMN: "001-02"},
+		ServiceURI: "sip:mcptt@other.test", MCVideoService: MCVideoServiceConfig{ServiceURI: "sip:mcvideo@other.test"}, UEInitConfig: &UEInitConfig{PLMN: "001-02"},
 		Endpoints: Endpoints{GMS: "https://gms.other.test", CMS: "https://cms.other.test", KMS: "https://kms.other.test"}}}
-	home.Users[0].MigrateTo = []string{"other.test"}
+	home.Users[0].MigrateTo, home.Users[0].MCVideoID = []string{"other.test"}, "sip:alice.video@mcx.test"
 	away.Domain, away.Issuer = "other.test", "https://idms.other.test"
 	away.Users = []User{{Username: "visitor", PrimaryMCPTTID: "sip:alice@mcx.test", MCID: "visitor-mc",
+		PrimaryMCVideoID: "sip:alice.video@mcx.test", MCVideoID: "sip:visitor.video@other.test",
 		MCPTTID: "sip:visitor@other.test", SIPURI: "sip:visitor@ims.other.test", ClientID: "visitor-device"}}
 	away.Groups = nil
 	away.PartnerSystems = []PartnerSystem{{Domain: "mcx.test", Issuer: "https://idms.mcx.test", IDMSKeyFile: keyFile}}
@@ -108,6 +110,7 @@ func TestPartnerSignIn(test *testing.T) {
 	}
 	there, err := VerifyAccessToken(body["access_token"].(string), &awayKey.PublicKey, away.Issuer, away.ServerClientID, testNow)
 	if err != nil || there.MCPTTID != "sip:visitor@other.test" || there.PrimaryMCPTTID != "sip:alice@mcx.test" ||
+		there.PrimaryMCVideoID != "sip:alice.video@mcx.test" ||
 		there.Scope != "openid 3gpp:mc:ptt_service 3gpp:mc:ptt_group_management_service" {
 		test.Fatalf("access token of the partner: %+v %v", there, err)
 	}
@@ -181,9 +184,44 @@ func TestMigratableSystems(test *testing.T) {
 	if got := applyProfile(user, profileXML{}).MigrateTo; got != nil {
 		test.Errorf("migrate_to without a profile: %v", got)
 	}
+	// The MCVideo user profile, for a partner with an MCVideo server.
+	video, err := svc.mcvideoProfileXML(user)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if raw, err = xml.Marshal(video.completed(user)); err != nil {
+		test.Fatal(err)
+	}
+	if err := mcvideoProfileConstraints(raw, user.MCVideoID, mcvideoProfileDocumentName(user.profileIndex())); err != nil {
+		test.Error(err)
+	}
+	for _, want := range []string{"<PartnerMCVideoSystemId>sip:other.test</PartnerMCVideoSystemId>", "sip:mcvideo@other.test"} {
+		if !strings.Contains(string(raw), want) {
+			test.Errorf("no %s in %s", want, raw)
+		}
+	}
+	if got := svc.mcvideoMigrateTo(user, nil); len(got) != 1 || got[0] != "other.test" {
+		test.Errorf("migrate_to of MCVideo: %v", got)
+	}
+	home.PartnerSystems[0].MCVideoService.ServiceURI = ""
+	if got := home.mcvideoMigratablePartners(user); got != nil {
+		test.Errorf("a partner without MCVideo: %v", got)
+	}
 	home.Users[0].MigrateTo = []string{"third.test"}
 	if home.Validate() == nil {
 		test.Error("migration to a system that is no partner")
+	}
+	for name, change := range map[string]func(*User){
+		"of another domain":          func(user *User) { user.PrimaryMCVideoID = "sip:alice.video@third.test" },
+		"without an MCVideo ID":      func(user *User) { user.MCVideoID = "" },
+		"without a primary MCPTT ID": func(user *User) { user.PrimaryMCPTTID, user.Password = "", "x" },
+	} {
+		wrong := away
+		wrong.Users = slices.Clone(away.Users)
+		change(&wrong.Users[0])
+		if wrong.Validate() == nil {
+			test.Errorf("primary_mcvideo_id %s accepted", name)
+		}
 	}
 	away.PartnerSystems[0].IDMSKeyFile = ""
 	if away.Validate() == nil {

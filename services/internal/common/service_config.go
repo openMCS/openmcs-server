@@ -12,8 +12,8 @@
 package common
 
 import (
-	"encoding/xml"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"

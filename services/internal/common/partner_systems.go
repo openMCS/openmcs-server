@@ -49,15 +49,23 @@ type PartnerSystem struct {
 	idmsKey     *rsa.PublicKey
 	// The rest of the partner's MCS UE initial configuration, given to the users who may migrate there (TS 24.484
 	// clause 8.3.2.1 item 10 g xii): as the values of the same names of this configuration.
-	OAuthClientID string        `json:"oauth_client_id,omitempty"`
-	ServiceURI    string        `json:"service_uri,omitempty"`
-	Endpoints     Endpoints     `json:"endpoints,omitzero"`
-	UEInitConfig  *UEInitConfig `json:"ue_init_config,omitempty"`
+	OAuthClientID  string               `json:"oauth_client_id,omitempty"`
+	ServiceURI     string               `json:"service_uri,omitempty"`
+	MCVideoService MCVideoServiceConfig `json:"mcvideo_service,omitzero"`
+	Endpoints      Endpoints            `json:"endpoints,omitzero"`
+	UEInitConfig   *UEInitConfig        `json:"ue_init_config,omitempty"`
 }
 
 // ------------------------------------------------------------------------------
 // TS 24.484 clause 8.3.2.7: the identity of a partner MCPTT system in <PartnerMCPTTSystemId>, a URI of its domain.
 func partnerSystemID(domain string) string { return "sip:" + strings.ToLower(domain) }
+
+// ------------------------------------------------------------------------------
+// Helper: the domain of such an identity.
+func partnerSystemDomain(id string) string {
+	id = strings.TrimSpace(id)
+	return strings.ToLower(id[strings.Index(id, ":")+1:])
+}
 
 // ------------------------------------------------------------------------------
 // Helper: the partner system of a domain; nil for none.
@@ -81,8 +89,33 @@ func (cfg Config) migratablePartners(user User) []migratablePartnerXML {
 			continue // refused by validateMigration
 		}
 		there := Config{Domain: partner.Domain, Issuer: partner.Issuer, OAuthClientID: partner.OAuthClientID,
-			ServiceURI: partner.ServiceURI, Endpoints: partner.Endpoints, UEInitConfig: partner.UEInitConfig}
+			ServiceURI: partner.ServiceURI, MCVideoService: partner.MCVideoService, Endpoints: partner.Endpoints,
+			UEInitConfig: partner.UEInitConfig}
 		out = append(out, migratablePartnerXML{SystemID: partnerSystemID(partner.Domain), UE: there.ueInitConfigXML()})
+	}
+	return out
+}
+
+// ------------------------------------------------------------------------------
+// TS 24.484 clause 9.3.2.1: the partner systems a user may migrate to with MCVideo, by domain: those of migrate_to that
+// have an MCVideo server.
+func (cfg Config) mcvideoMigrateTo(user User) []string {
+	var out []string
+	for _, domain := range user.MigrateTo {
+		if partner := cfg.partnerByDomain(domain); user.MCVideoID != "" && partner != nil && partner.MCVideoService.ServiceURI != "" {
+			out = append(out, domain)
+		}
+	}
+	return out
+}
+
+// ------------------------------------------------------------------------------
+// TS 24.484 clause 9.3.2.1: the <MigratablePartnerMCVideoSystemInfo> of a user, as migratablePartners.
+func (cfg Config) mcvideoMigratablePartners(user User) []mcvideoMigratablePartnerXML {
+	user.MigrateTo = cfg.mcvideoMigrateTo(user)
+	var out []mcvideoMigratablePartnerXML
+	for _, partner := range cfg.migratablePartners(user) {
+		out = append(out, mcvideoMigratablePartnerXML(partner))
 	}
 	return out
 }
@@ -99,14 +132,24 @@ func (cfg Config) validateMigration(user User) error {
 		}
 	}
 	if user.PrimaryMCPTTID == "" {
+		if user.PrimaryMCVideoID != "" {
+			return fmt.Errorf("user %q: primary_mcvideo_id without primary_mcptt_id", user.MCPTTID)
+		}
 		return nil
 	}
-	if partner := cfg.partnerOf(user.PrimaryMCPTTID); partner == nil || partner.IDMSKeyFile == "" {
+	partner := cfg.partnerOf(user.PrimaryMCPTTID)
+	if partner == nil || partner.IDMSKeyFile == "" {
 		return fmt.Errorf("user %q: primary_mcptt_id needs a partner system with an idms_key_file", user.MCPTTID)
+	}
+	if user.PrimaryMCVideoID != "" && (user.MCVideoID == "" || cfg.partnerOf(user.PrimaryMCVideoID) != partner) {
+		return fmt.Errorf("user %q: primary_mcvideo_id needs an mcvideo_id, and the domain of primary_mcptt_id", user.MCPTTID)
 	}
 	for _, other := range cfg.Users {
 		if other.PrimaryMCPTTID == user.PrimaryMCPTTID && other.MCPTTID != user.MCPTTID {
 			return fmt.Errorf("two accounts for %q", user.PrimaryMCPTTID)
+		}
+		if user.PrimaryMCVideoID != "" && other.PrimaryMCVideoID == user.PrimaryMCVideoID && other.MCPTTID != user.MCPTTID {
+			return fmt.Errorf("two accounts for %q", user.PrimaryMCVideoID)
 		}
 	}
 	return nil

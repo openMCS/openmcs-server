@@ -244,12 +244,12 @@ func TestServiceConfigurationProtection(test *testing.T) {
 	key := testKey(test)
 	off, on := false, true
 	for _, tc := range []struct {
-		name     string
-		sc       ServiceConfiguration
-		auid     string
-		schema   *documentSchema
-		want     []string
-		absent   []string
+		name   string
+		sc     ServiceConfiguration
+		auid   string
+		schema *documentSchema
+		want   []string
+		absent []string
 	}{
 		{"absent", ServiceConfiguration{}, "org.3gpp.mcptt.service-config", mcpttServiceConfigSchema, nil,
 			[]string{"signalling-protection", "protection-between-mcptt-servers"}},

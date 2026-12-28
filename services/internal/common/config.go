@@ -158,8 +158,11 @@ type User struct {
 	// An account for a user of a partner system who migrates to this one (TS 23.280 clause 10.6.3): the user's MCPTT ID
 	// there. The user signs in with a security token of that system (TS 33.180 annex B.7); a password is not needed.
 	PrimaryMCPTTID string `json:"primary_mcptt_id,omitempty"`
-	// <MigratablePartnerMCPTTSystemInfo> (TS 24.484 clause 8.3.2.1 item 10 g xii): the domains of the partner systems
-	// the user may migrate to.
+	// The MCVideo ID of the same user in that system (TS 24.281 clause 7A.3.3); empty: no migration with MCVideo.
+	PrimaryMCVideoID string `json:"primary_mcvideo_id,omitempty"`
+	// <MigratablePartnerMCPTTSystemInfo> (TS 24.484 clause 8.3.2.1 item 10 g xii) and, for a user with an MCVideo ID and
+	// a partner with mcvideo_service, <MigratablePartnerMCVideoSystemInfo> (clause 9.3.2.1): the domains of the partner
+	// systems the user may migrate to, with all services at once.
 	MigrateTo []string `json:"migrate_to,omitempty"`
 	// Private-call subset of the TS 24.484 user-profile ruleset; nil denies private calls.
 	PrivateCall *PrivateCallPolicy `json:"private_call,omitempty"`

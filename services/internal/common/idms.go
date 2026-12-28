@@ -397,7 +397,7 @@ func (svc *service) introspect(writer http.ResponseWriter, request *http.Request
 		writeJSON(writer, http.StatusOK, map[string]bool{"active": false})
 		return
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"active": true, "sub": claims.Subject, "mc_id": claims.MCID, "mcptt_id": claims.MCPTTID, "mcdata_id": claims.MCDataID, "mcvideo_id": claims.MCVideoID, "sip_uri": claims.SIPURI, "client_id": claims.ClientID, "mc_client_id": claims.MCClientID, "scope": claims.Scope, "exp": claims.Expires, "primary_mcptt_id": claims.PrimaryMCPTTID})
+	writeJSON(writer, http.StatusOK, map[string]any{"active": true, "sub": claims.Subject, "mc_id": claims.MCID, "mcptt_id": claims.MCPTTID, "mcdata_id": claims.MCDataID, "mcvideo_id": claims.MCVideoID, "sip_uri": claims.SIPURI, "client_id": claims.ClientID, "mc_client_id": claims.MCClientID, "scope": claims.Scope, "exp": claims.Expires, "primary_mcptt_id": claims.PrimaryMCPTTID, "primary_mcvideo_id": claims.PrimaryMCVideoID})
 }
 
 // ------------------------------------------------------------------------------

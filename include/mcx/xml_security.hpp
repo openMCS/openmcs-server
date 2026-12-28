@@ -92,7 +92,7 @@ std::map<std::string, bool> element_protection(std::string_view xml, const std::
 bool partly_protected_pair(std::string_view info_xml, std::string_view prefix);
 // TS 24.379 clause 7A.3.2: whether the three elements of a REGISTER for migration are confidentiality protected; nullopt
 // when only one or two of them are. Throws when the document is not well-formed.
-std::optional<bool> migration_protected(std::string_view info_xml);
+std::optional<bool> migration_protected(std::string_view info_xml, std::string_view prefix = "mcptt");
 
 //------------------------------------------------------------------------------
 // TS 24.379 clause 6.6.2.4.1: the XPK-ID (KeyName, or the key-id of an encrypted URI) of protected content, which

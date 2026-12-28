@@ -543,11 +543,11 @@ bool partly_protected_pair(std::string_view info_xml, std::string_view prefix) {
 }
 
 //------------------------------------------------------------------------------
-// TS 24.379 clause 7A.3.2: the <mcptt-access-token>, <mcptt-request-uri> and <selected-user-profile-index> of a REGISTER
-// for migration: whether they are confidentiality protected; nullopt when only one or two of them are (step 3).
-std::optional<bool> migration_protected(std::string_view info_xml) {
-  const auto found =
-      element_protection(info_xml, {"mcptt-access-token", "mcptt-request-uri", "selected-user-profile-index"});
+// TS 24.379 and TS 24.281 clause 7A.3.2: the <*-access-token>, <*-request-uri> and <selected-user-profile-index> of a
+// REGISTER for migration: whether they are confidentiality protected; nullopt when only one or two of them are (step 3).
+std::optional<bool> migration_protected(std::string_view info_xml, std::string_view prefix) {
+  const auto found = element_protection(info_xml, {std::string(prefix) + "-access-token",
+                                                   std::string(prefix) + "-request-uri", "selected-user-profile-index"});
   const auto count = std::count_if(found.begin(), found.end(), [](const auto &entry) { return entry.second; });
   if (count != 0 && static_cast<std::size_t>(count) != found.size()) return std::nullopt;
   return count != 0;

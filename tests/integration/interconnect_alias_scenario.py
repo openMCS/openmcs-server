@@ -94,6 +94,12 @@ def groups_of_holders(lab, label, caller, system, others):
     """Every holder of "patrol" rings in a first-to-answer call (clause 11.1.1.4.2 step 12a) and is invited to an ad
     hoc group call that names it (clause 17.4.2.2 step 12b)."""
     name = alias('patrol', system)
+    # First, while the system of the caller does not know who has the alias.
+    lab.command(caller, f'adhoc {name}')
+    lab.wait(f'{label} ad hoc call of {caller} and the holders', lambda: active(lab, (caller, *others)))
+    lab.speech(label, others[0], [caller, others[1]])
+    lab.command(caller, 'hangup')
+    lab.wait(f'{label} ad hoc call released', lab.idle, 30)
     for user in others:
         lab.command(user, 'answer-mode manual')
     lab.command(caller, f'first-to-answer-fa {name}')
@@ -105,11 +111,6 @@ def groups_of_holders(lab, label, caller, system, others):
     lab.wait(f'{label} first-to-answer call released', lab.idle, 30)
     for user in others:
         lab.command(user, 'answer-mode auto')
-    lab.command(caller, f'adhoc {name}')
-    lab.wait(f'{label} ad hoc call of {caller} and the holders', lambda: active(lab, (caller, *others)))
-    lab.speech(label, others[0], [caller, others[1]])
-    lab.command(caller, 'hangup')
-    lab.wait(f'{label} ad hoc call released', lab.idle, 30)
 
 
 # ------------------------------------------------------------------------------

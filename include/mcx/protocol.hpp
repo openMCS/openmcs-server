@@ -602,7 +602,8 @@ InitialConfiguration parse_initial_configuration(std::string_view xml);
 
 //------------------------------------------------------------------------------
 // TS 24.484 clause 8.3.2.1 item 10) g) xii): a partner MCPTT system that the user may migrate to
-// (<MigratablePartnerMCPTTSystemInfo> of an MCPTT user profile): its domain (<PartnerMCPTTSystemId>, a SIP URI), its UE
+// (<MigratablePartnerMCPTTSystemInfo> of an MCPTT user profile), or a partner MCVideo system (clause 9.3.2.1,
+// <MigratablePartnerMCVideoSystemInfo> of an MCVideo one): its domain (<PartnerMCPTTSystemId>, a SIP URI), its UE
 // initial configuration, and the issuer and client ID of its IdMS (<MCIdM-Service-Details>).
 struct MigratablePartner {
   std::string domain, issuer, client_id;

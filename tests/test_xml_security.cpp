@@ -525,6 +525,12 @@ int main() {
       check(migration_protected(info) == false, "a REGISTER for migration, in the clear");
       check(!migration_protected(encrypt(info, key, {{"mcptt-access-token", "mcptt-request-uri"}, {}})),
             "a REGISTER for migration, the profile index in the clear");
+      auto video = info;
+      for (std::size_t at = 0; (at = video.find("mcptt", at)) != std::string::npos; at += 7) video.replace(at, 5, "mcvideo");
+      check(migration_protected(encrypt(video, key, signalling_profile("mcvideo")), "mcvideo") == true &&
+                migration_protected(video, "mcvideo") == false &&
+                !migration_protected(encrypt(video, key, {{"mcvideo-request-uri"}, {}}), "mcvideo"),
+            "a REGISTER for migration with MCVideo");
     }
 
     // W3C Canonical XML 1.1 clause 2.4: join-URI-References, its examples and RFC 3986 cases with the clause's

@@ -1,9 +1,10 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
-// Ad hoc group calls and emergency alerts by criteria over two MCPTT systems (docs/DEVELOPER_GUIDE.md,
+// Ad hoc group calls and emergency alerts by criteria over two systems (docs/DEVELOPER_GUIDE.md,
 // "Interconnection"). The controlling function asks the partner systems for the users meeting the criteria (TS 24.379
 // clauses 17.4.6.1 and 17.4.6.2); this server answers such a request of a partner as the participating function of
-// clauses 17.3.6.1, 17.3.6.2 and 17.3.5.2.1.
+// clauses 17.3.6.1, 17.3.6.2 and 17.3.5.2.1. MCVideo has the same procedures and values (TS 24.281 clauses 22.4.6.1,
+// 22.4.6.2, 22.3.6.1, 22.3.6.2 and 22.3.5.2.1).
 #include "server.hpp"
 
 #include <algorithm>
@@ -59,7 +60,6 @@ void McServer::send_criteria_message(const std::string &peer, const McpttInfo &i
 // answered, the users it named before count. `found` runs once every partner has answered or had its time; without a
 // partner to ask, false is returned and it does not run.
 bool McServer::ask_partners(const std::string &group, const std::string &criteria, std::function<void()> found) {
-  if (svc_.service != Service::mcptt) return false;
   auto &asked = asked_partners_[group];
   asked.found = nullptr;
   for (const auto &[peer, entry] : peers_) {
@@ -175,7 +175,7 @@ bool McServer::criteria_allowed(const std::string &peer, const std::string &crit
 // ad hoc group in <mcptt-request-uri>: that of a request to this participating function is the partner's, that of an
 // answer to this controlling function its own. False for any other request.
 bool McServer::criteria_message(const SipMessage &message, const std::string &peer, SipResponse &response) {
-  if (svc_.service != Service::mcptt || message.method != "MESSAGE" || !is_partner(peer)) return false;
+  if (message.method != "MESSAGE" || !is_partner(peer)) return false;
   const auto parts = parts_of(message);
   if (std::none_of(parts.begin(), parts.end(), [this](const auto &part) { return part.content_type == svc_.info_mime; }))
     return false;

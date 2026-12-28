@@ -774,16 +774,16 @@ void McServer::third_party_register(const SipMessage &message, SipResponse &resp
     std::optional<keying::KeyMessage> uploaded;
     std::string uploader;
     SipMessage opened = inner;
-    const bool names_primary = svc_.service == Service::mcptt && !peers_.empty() &&
-                               std::any_of(inner.parts.begin(), inner.parts.end(), [this](const auto &part) {
-                                 return part.content_type == svc_.info_mime &&
-                                        part.body.find("selected-user-profile-index") != std::string::npos;
-                               });
+    const bool names_primary =
+        !peers_.empty() && std::any_of(inner.parts.begin(), inner.parts.end(), [this](const auto &part) {
+          return part.content_type == svc_.info_mime &&
+                 part.body.find("selected-user-profile-index") != std::string::npos;
+        });
     if (names_primary) {
       // Clause 7A.3.2 step 3: only one or two of the three elements protected is a failed confidentiality protection.
       for (const auto &part : inner.parts) {
         if (part.content_type != svc_.info_mime) continue;
-        const auto sealed = xmlsec::migration_protected(part.body);
+        const auto sealed = xmlsec::migration_protected(part.body, svc_.name);
         event("migration_register", {{"user", identity}, {"protected", sealed ? Json(*sealed) : Json("partly")}});
         if (sealed) continue;
         ++xml_refused_;
@@ -2463,6 +2463,7 @@ void McServer::priority_reinvite(const SipMessage &message, const User &user, Mc
     return;
   }
   negotiate_priority(*leg, profile, message.remote_media->floor_priority);
+  leg->user_reoffer = true;
   leg->pending_priority_info = correction;
   const bool was_priority = in_priority(session->group);
   const bool was_emergency = priorities_.contains(session->group) && priorities_.at(session->group).emergency;

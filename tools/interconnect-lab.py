@@ -28,7 +28,7 @@ With --migration alice may migrate from system a to system b (TS 24.379 clause 7
 <service>.b.test. Not with --gateways.
 
 With --mcvideo each system also has an MCVideo server (TS 24.281), on the common network as well, and all users and the
-shared groups have MCVideo: the interconnect_video_* scenarios. Not yet with --migration.
+shared groups have MCVideo: the interconnect_video_* scenarios. With --migration too, alice migrates with both services.
 
 The options after prepare's own go to both labs, for example --images TAG --client-image IMAGE --private-call.
 """
@@ -514,6 +514,8 @@ def migration(directory, network):
     home, there = (SYSTEMS[key]['domain'] for key in ('a', 'b'))
     clients = {key: load(labs[key] / f'generated/{role}.json') for key, role in (('a', 'client-a'), ('b', 'client-d'))}
     primary, partner_id = (clients[key]['mcptt']['user_id'] for key in ('a', 'b'))
+    video = 'mcvideo' in clients['a']
+    services = {service: server for service, server in SERVERS.items() if service == 'mcptt' or video}
 
     # System a: what alice's client learns of system b from the user profile.
     entry = sites['a']['partner_systems'][0]
@@ -521,6 +523,8 @@ def migration(directory, network):
     entry.update(issuer=sites['b']['issuer'], oauth_client_id=sites['b']['oauth_client_id'],
                  service_uri=sites['b']['service_uri'],
                  endpoints=dict(sites['b']['endpoints'], cms=f'{proxy}/cms', gms=f'{proxy}/gms'))  # fmt: skip
+    if video:
+        entry['mcvideo_service'] = sites['b']['mcvideo_service']
     next(user for user in sites['a']['users'] if user['mcptt_id'] == primary)['migrate_to'] = [there]
     # System b: the key of a's IdMS, and alice's account, which has no password.
     sites['b']['partner_systems'][0].update(issuer=sites['a']['issuer'], idms_key_file='/config/partner-oidc-public.pem')
@@ -528,6 +532,13 @@ def migration(directory, network):
     account['primary_mcptt_id'] = primary
     account.pop('password', None)
     account['private_call'].update(callable=True)
+    if video:
+        account['primary_mcvideo_id'] = clients['a']['mcvideo']['user_id']
+        account['mcvideo']['private_call'].update(allow=True, automatic_commencement=True, any_target=True, callable=True)
+        for site in sites.values():
+            for user in site['users']:
+                if targets := user['mcvideo']['private_call'].get('targets'):
+                    targets.append(clients['b']['mcvideo']['user_id'])
     # She stays a member of the groups of both systems.
     shared = [f'sip:{name}@{domain}' for domain in (home, there) for name in ('shared', 'shared-chat')]
     account['groups'] += shared
@@ -535,17 +546,20 @@ def migration(directory, network):
         for group in site['groups']:
             if group['id'] in shared:
                 group['members'].append(partner_id)
+                if video:
+                    group['mcvideo']['members'].append(clients['b']['mcvideo']['user_id'])
     for key, lab in labs.items():
         save(lab / 'generated/site.json', sites[key])
-        server = load(lab / 'generated/mcptt-server.json')
-        if key == 'b':
-            server['peers'] = {user: f'client-a.{there}' if host == 'client-a' else host
-                               for user, host in server['peers'].items()}  # fmt: skip
-            server['peers'][partner_id] = f'client-a.{home}'
-            # Also with gateways: alice's client is in both systems' networks, each with an "mcptt-server".
-            server['sip']['advertise'] = server['media']['advertise'] = f'mcptt-server.{there}'
-        server['mcptt']['interconnection']['state_file'] = '/artifacts/mcptt-server/migration.json'
-        save(lab / 'generated/mcptt-server.json', server)
+        for service, name in services.items():
+            server = load(lab / f'generated/{name}.json')
+            if key == 'b':
+                server['peers'] = {user: f'client-a.{there}' if host == 'client-a' else host
+                                   for user, host in server['peers'].items()}  # fmt: skip
+                server['peers'][clients['b'][service]['user_id']] = f'client-a.{home}'
+                # Also with gateways: alice's client is in both systems' networks, each with servers of these names.
+                server['sip']['advertise'] = server['media']['advertise'] = f'{name}.{there}'
+            server[service]['interconnection']['state_file'] = f'/artifacts/{name}/migration.json'
+            save(lab / f'generated/{name}.json', server)
 
     # Her client: what no document gives (partners.<domain>).
     client, other = clients['a'], clients['b']
@@ -556,7 +570,7 @@ def migration(directory, network):
         sip=dict(core_uri=core, advertise=address, username=other['sip']['username'], password=other['sip']['password']),
         media=dict(advertise=address), trusted_core=f'sip-core.{there}', server_address=f'mcptt-server.{there}',
         tls=dict(cert_file='/config/tls/partner.crt', key_file='/config/tls/partner.key'),
-        mcptt=dict(group_id=other['mcptt']['group_id']))}  # fmt: skip
+        **{service: dict(group_id=other[service]['group_id']) for service in services})}  # fmt: skip
     if 'security' in other:
         client['partners'][there]['security'] = other['security']
     save(labs['a'] / 'generated/client-a.json', client)
@@ -572,7 +586,7 @@ def migration(directory, network):
         for end in ('crt', 'key')]  # fmt: skip
     services = composes['b']['services']
     del services['client-d']
-    for name in ['client-a', *ACCESS]:
+    for name in ['client-a', *ACCESS, *(['mcvideo-server'] if video else [])]:
         networks = services[name].setdefault('networks', {})
         networks['mcx'] = dict(networks.get('mcx') or {}, aliases=[f'{name}.{there}'])
     # b's own client-a shares its bare name with alice's.

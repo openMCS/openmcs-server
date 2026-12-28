@@ -114,7 +114,7 @@ Data services over the signalling control plane and over an MSRP media plane.
 
 ## MCVideo
 
-Video services of TS 24.281 and TS 24.581 within one MC system, on the same core as MCPTT
+Video services of TS 24.281 and TS 24.581 on the same core as MCPTT
 (`mcvideo-server` runs it with the MCVideo service profile). H.264 video is checked picture by picture at every receiver.
 
 | Feature | Supported | Reference |
@@ -133,6 +133,8 @@ Video services of TS 24.281 and TS 24.581 within one MC system, on the same core
 | Location | Configuration, reports, requests, configuration changes, group and emergency alert areas | clause 18 |
 | Security | MCVideo CS-IDs; GMK-protected group calls and PCK-protected private and ambient viewing calls (SRTP), SRTCP transmission control under the CSK, renewed before its Expiry time by the server's key download (§7.3.7); XML confidentiality and integrity of MCVideo signalling | §4.7, §4.8, §6.6; TS 33.180 |
 | Split servers | Participating and controlling MCVideo functions on different servers, affiliation published per user and group, relayed requests asserting the participating server's PSI with the user in `<mcvideo-calling-user-id>`, video and transmission control relayed, SPK-protected between them | §6.3.2-6.3.4, §8.2.2.2.6, §8.2.2.3.3; TS 24.581 §6.4 |
+| Interconnection | Group calls (prearranged and chat, with late entry), private calls, ambient viewing, video pull and push, remote transmission requests, emergency and imminent peril calls and alerts with the users of partner systems; groups shared between systems; ad hoc group calls and ad hoc group emergency alerts by a list or by criteria that a partner evaluates for its users (§22.4.6), with changes of the participants by a partner's user; functional aliases of a partner (§20.2.2.2); regroups with groups and users of a partner (§21) and temporary groups formed by the GMSs of both systems, whose calls reach the partner's group through its non-controlling function or, by its policy, as a list of members (§9.2.1.5); ad hoc group and ambient viewing calls over a pre-established session; protected calls across systems (TS 33.180 §11.1.2); directly between the servers or through MC gateway servers (§6.8, TS 33.180 §11.1.3) | §6.8; TS 23.280 §10.14 |
+| Migration | The user goes over to a partner system and back with MCPTT and MCVideo at once (§7A), or with MCPTT alone when MCVideo is refused there; keeps groups of both systems, and is reached there by ad hoc group calls that name the ID of the own system (§22.3.2.1.2 step 3a, §22.4.2.1.1); a private call to that ID is refused with warning 196; who has migrated survives a restart | clause 7A |
 
 The CMS serves the MCVideo user profile document (TS 24.484 §9.3), which the MCVideo client reads.
 

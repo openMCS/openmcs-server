@@ -177,11 +177,19 @@ void McServer::request_forwarding(const std::string &peer, const std::string &ca
 // warning 175 or 191 (403 with warning 174 when the call was forwarded too often) and the SIP MESSAGE of clause 6.3.2.6
 // to the partner's controlling function. A first-to-answer call likewise when the user has migrated. False when the call goes on to the user.
 bool McServer::forwarded_for_partner(const SipMessage &message, const std::string &peer, SipResponse &response) {
-  if (svc_.service != Service::mcptt || !is_partner(peer) ||
-      get_header(message.headers, "Contact").find("isfocus") == std::string_view::npos)
+  if (!is_partner(peer) || get_header(message.headers, "Contact").find("isfocus") == std::string_view::npos)
     return false;
   const auto info = message_info(message, svc_);
   const auto &called = info.request_uri;
+  // MCVideo: TS 24.281 has no private call forwarding, and does not say how a private call to a migrated user ends: it
+  // is refused with the warning of clause 22.3.2.1.2, as in private_invitee_check.
+  if (svc_.service == Service::mcvideo) {
+    if (!migration_.away(called) || !info.calling_group.empty() || info.session_type == "adhoc") return false;
+    response.status_code = 480;
+    response.headers = {{"Warning", warning_value(warn(Warning::call_forwarded_migration))}};
+    event("call_refused", {{"user_id", called}, {"server", peer}, {"reason", "migrated"}});
+    return true;
+  }
   // A first-to-answer call: step 4a only (the forwarding settings of steps 4 and 6 are those of a private call,
   // private_invitee_check).
   const auto *mark = migration_.away(called);
@@ -223,11 +231,10 @@ bool McServer::forwarded_for_partner(const SipMessage &message, const std::strin
 }
 
 //------------------------------------------------------------------------------
-// TS 24.379 clause 17.3.2.1.2 step 3a: an ad hoc group call's INVITE for a user of this system who has migrated: 302
-// with warning 191 and the user's MCPTT ID in the partner system. False when the call goes on to the user.
+// TS 24.379 clause 17.3.2.1.2 and TS 24.281 clause 22.3.2.1.2 step 3a: an ad hoc group call's INVITE for a user of this
+// system who has migrated: 302 with warning 191 (MCVideo 196) and the user's ID in the partner system. False when the call goes on to the user.
 bool McServer::adhoc_invitee_migrated(const SipMessage &message, SipResponse &response) {
-  if (svc_.service != Service::mcptt || message.method != "INVITE" ||
-      get_header(message.headers, "Contact").find("isfocus") == std::string_view::npos)
+  if (message.method != "INVITE" || get_header(message.headers, "Contact").find("isfocus") == std::string_view::npos)
     return false;
   const auto info = message_info(message, svc_);
   if (info.session_type != "adhoc") return false;

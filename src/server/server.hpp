@@ -378,6 +378,9 @@ protected:
     std::optional<MediaDescription> remote;
     std::unique_ptr<UdpSocket> audio, floor, video; // video: MCVideo only
     bool active = false, origin = false, fanned_out = false, floor_granted = false, incoming_offer = false;
+    // The user of a leg this server invited has made an offer of their own (a re-INVITE): its priority follows the user's
+    // configuration again (TS 24.581 clause 14.5), not this server's offer (media_answered).
+    bool user_reoffer = false;
     bool awaiting_answer = false;
     // TS 24.380 clause 6.3.4.8.1: the constituent group of a temporary group session this leg's invitation was sent
     // for while the call was in 'G: Initialising'; its final SIP response is awaited there.

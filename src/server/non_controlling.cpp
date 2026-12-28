@@ -1029,6 +1029,7 @@ void McServer::link_gone(const std::shared_ptr<Leg> &leg, const std::shared_ptr<
   session->dialogs.erase(leg->dialog);
   leg->audio.reset();
   leg->floor.reset();
+  leg->video.reset();
   // TS 24.281 clause 9.2.3.5.1 (TS 24.379 clause 10.1.3.5.1): the controlling function's subscription here ends with
   // the temporary group session (RFC 6665 section 4.2.2, a "terminated" NOTIFY: no leg of the temporary group left).
   for (const auto &[dialog, sub] : session->subscriptions)

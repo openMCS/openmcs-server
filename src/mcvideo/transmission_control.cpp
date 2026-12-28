@@ -223,8 +223,7 @@ void McvideoServer::send_transmission(const mcx::transmission::Packet &message, 
   }
   auto bytes = mcx::transmission::encode(wire);
   if (floor_protected(leg)) {
-    auto *user = by_id(leg.user);
-    auto *keys = user ? floor_keys(*user) : nullptr;
+    auto *keys = leg_floor_keys(leg);
     if (!keys || !keys->floor_ready()) {
       stop_unkeyed_leg(leg, "transmission control security unavailable or expired");
       return;
@@ -311,10 +310,7 @@ void McvideoServer::transmission_packet(Leg &leg, const Datagram &datagram) {
   // (SRTCP under the transmission control key) or, in the clear, carried the expected SSRC and decoded.
   if (!eligible(leg) || latch_check(leg, LatchStream::control, datagram) == LatchVerdict::refused) return;
   if (wire_ssrc(datagram.bytes, true) != leg.local.floor_ssrc) return;
-  auto *keys = [&]() -> ProtectedCall * {
-    auto *served = by_id(leg.user);
-    return served ? floor_keys(*served) : nullptr;
-  }();
+  auto *keys = leg_floor_keys(leg);
   const auto session = leg.session;
   if (floor_protected(leg) && !keys) throw std::runtime_error("transmission control key unavailable");
   const auto plain = floor_protected(leg) ? keys->unprotect_floor(datagram.bytes) : datagram.bytes;
@@ -369,7 +365,7 @@ void McvideoServer::transmission_packet(Leg &leg, const Datagram &datagram) {
     if (!leg.function_link) leg.transmission_request = packet.fields;
     // A constituent group's participant stands for its members (its non-controlling function checks them).
     if (!session->private_call && !session->adhoc && !leg.function_link &&
-        !member(group_profile(session->group), leg.user)) {
+        !member(group_profile(session->group), leg.user) && !regroup_participant(session->group, leg.user)) {
       disconnect_user(leg.user, session);
       return;
     }

@@ -75,7 +75,7 @@ bool McServer::resolve_partner_aliases(const std::set<std::string> &aliases, con
 // their users are known.
 bool McServer::hold_for_aliases(const SipMessage &message, const User &user, const std::string &event_name,
                                 SipResponse &response) {
-  if (svc_.service != Service::mcptt || !user.peer.empty() || peers_.empty()) return false;
+  if (!user.peer.empty() || peers_.empty()) return false;
   if (message.method != "INVITE" && message.method != "MESSAGE" && message.method != "REFER") return false;
   const auto parts = parts_of(message);
   if (std::none_of(parts.begin(), parts.end(), [this](const auto &part) { return part.content_type == svc_.info_mime; }))

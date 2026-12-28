@@ -63,21 +63,21 @@ void unreadable(const std::string &path) {
 }
 
 //------------------------------------------------------------------------------
-// The elements of the request and of the response are read back as written.
-void elements() {
+// The elements of the request and of the response are read back as written, for each service.
+void elements(const ServiceProfile &service, const std::string &boolean) {
   McpttInfo request;
   request.request_uri = alice;
   request.partner_mcvideo_id = visitor;
   request.service = {{"req-type", "migration-service-authorization-request"}, {"selected-user-profile-index", "2"}};
-  auto read = parse_mcptt_info(mcptt_info_xml(request));
+  auto read = parse_service_info(service_info_xml(request, service), service);
   assert(read.request_uri == alice && read.partner_mcvideo_id == visitor && read.service == request.service);
   McpttInfo response;
   response.request_uri = alice;
   response.partner_mcvideo_id = visitor;
   response.service = {{"resp-type", "migration-service-authorization-response"}, {"migration-auth-result", "false"}};
-  const auto xml = mcptt_info_xml(response);
-  assert(xml.find("<mcpttBoolean>false</mcpttBoolean>") != std::string::npos);
-  assert(parse_mcptt_info(xml).service == response.service);
+  const auto xml = service_info_xml(response, service);
+  assert(xml.find("<" + boolean + ">false</" + boolean + ">") != std::string::npos);
+  assert(parse_service_info(xml, service).service == response.service);
 }
 } // namespace
 
@@ -86,6 +86,7 @@ int main() {
   restart(path);
   unreadable(path);
   std::filesystem::remove(path);
-  elements();
+  elements(mcptt_service, "mcpttBoolean");
+  elements(mcvideo_service, "mcvideoBoolean");
   std::cout << "migration: ok\n";
 }

@@ -366,8 +366,10 @@ void McServer::schedule_adhoc_invitations(const std::shared_ptr<Session> &sessio
   if (const auto ambient = releasing_ambient(session->members)) {
     session->invitation_deferred = true;
     ambient->after_release.push_back(std::move(invite));
-  } else
+  } else {
+    session->invitation_deferred = true; // the request may itself be a scheduled one (hold_for_aliases)
     schedule(std::move(invite));
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -511,8 +513,9 @@ void McServer::adhoc_partners_answered(const std::shared_ptr<Session> &session) 
 // authorization cannot be reached and are skipped.
 void McServer::invite_adhoc_member(const std::shared_ptr<Session> &session, const std::string &id) {
   if (!current_session(session)) return;
-  // TS 24.379 clause 17.3.2.1.2 step 3a, this server's terminating role too.
-  if (const auto *mark = migration_.away(id); mark && svc_.service == Service::mcptt)
+  // TS 24.379 clause 17.3.2.1.2 step 3a, this server's terminating role too. TS 24.281 clause 22.3.2.1.2 has step 3a
+  // after step 3, which a migrated user, without service settings here, never passes: 3a goes first.
+  if (const auto *mark = migration_.away(id))
     return adhoc_invitee_moved(session, id, mark->partner_id);
   const auto *user = target_user(id);
   if (user && user->expires <= std::time(nullptr)) user = nullptr;
@@ -609,8 +612,8 @@ void McServer::invite_adhoc_member(const std::shared_ptr<Session> &session, cons
   if (session->initiator_location) parts.push_back(*session->initiator_location);
   leg->dialog = sip_.invite(user_request_uri(*user), offer_media(*leg), std::move(parts),
                             [this, id, weak = std::weak_ptr<Session>(session)](const SipResponse &response) {
-        if (response.status_code == 302 && svc_.service == Service::mcptt &&
-            get_header(response.headers, "Warning").find("191 ") != std::string_view::npos)
+        if (response.status_code == 302 && get_header(response.headers, "Warning")
+                                                   .find(warn(Warning::call_forwarded_migration)) != std::string_view::npos)
           for (const auto &part : response.parts)
             if (part.content_type == svc_.info_mime) try {
                 const auto moved = parse_service_info_(part.body).request_uri;
@@ -638,7 +641,7 @@ void McServer::invite_adhoc_member(const std::shared_ptr<Session> &session, cons
 }
 
 //------------------------------------------------------------------------------
-// TS 24.379 clause 17.4.2.1.1, on a 302 (Moved Temporarily) with warning 191: step 1: the invitee has migrated and is
+// TS 24.379 clause 17.4.2.1.1 (TS 24.281 clause 22.4.2.1.1), on a 302 (Moved Temporarily) with warning 191 (196): step 1: the invitee has migrated and is
 // invited again by the MCPTT ID in the partner system, once; step 2: the inviting user is told.
 void McServer::adhoc_invitee_moved(const std::shared_ptr<Session> &session, const std::string &id,
                                    const std::string &partner_id) {
@@ -655,7 +658,7 @@ void McServer::adhoc_invitee_moved(const std::shared_ptr<Session> &session, cons
 }
 
 //------------------------------------------------------------------------------
-// TS 24.379 clause 17.4.2.1.1, on a 302 (Moved Temporarily) with warning 191, step 2: the SIP MESSAGE to the inviting
+// TS 24.379 clause 17.4.2.1.1 (TS 24.281 clause 22.4.2.1.1), on a 302 (Moved Temporarily) with warning 191 (196), step 2: the SIP MESSAGE to the inviting
 // user: <forwarding-reason> "migrated", <forwarding-target-id> the MCPTT ID in the partner system, <mcptt-request-uri>
 // the one before the migration and <mcptt-calling-user-id> the initiator.
 void McServer::adhoc_caller_redirected(const Session &session, const std::string &id, const std::string &partner_id) {
@@ -864,6 +867,12 @@ SipResponse McServer::adhoc_modify(const SipMessage &message, const User &user, 
     ask_partners(session->group, session->criteria, {});
     apply_participant_criteria(session);
   }
+  // TS 24.581 clause 14.3.3 (TS 24.380 likewise): none answered to an offer without, otherwise no more than offered.
+  leg->user_reoffer = true;
+  if (auto &own = leg->local.floor_priority; own && message.remote_media->floor_priority)
+    own = std::min(*own, *message.remote_media->floor_priority);
+  else
+    own.reset();
   response.status_code = 200;
   response.local_media = answer_media(*leg);
   McpttInfo current;

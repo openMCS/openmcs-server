@@ -349,6 +349,7 @@ void McServer::release_departed_leg(const std::shared_ptr<Leg> &leg, const std::
     session->dialogs.erase(leg->dialog);
     leg->audio.reset();
     leg->floor.reset();
+    leg->video.reset();
     if (session->dialogs.empty()) {
       released_sessions_.erase(released);
       event("released_call_ended", {{"group_id", session->group}, {"session_uri", session->uri}});
@@ -363,6 +364,7 @@ void McServer::release_departed_leg(const std::shared_ptr<Leg> &leg, const std::
   session->dialogs.erase(leg->dialog);
   leg->audio.reset();
   leg->floor.reset();
+  leg->video.reset();
   // TS 24.380 clause 6.5.3 step 2: at the non-controlling function the client's floor participant interface goes.
   if (session->non_controlling)
     non_controlling_leave(*session, leg->user);
@@ -1065,7 +1067,8 @@ void McServer::media_answered(std::string_view dialog, const MediaDescription &a
           (media.protected_media && (media.payload_type != it->second->local.payload_type ||
                                      media.octet_aligned != it->second->local.octet_aligned)))
         throw std::runtime_error("protected media negotiation changed");
-      if (!it->second->incoming_offer && media.floor_priority != it->second->local.floor_priority)
+      if (!std::exchange(it->second->user_reoffer, false) && !it->second->incoming_offer &&
+          media.floor_priority != it->second->local.floor_priority)
         throw std::runtime_error("floor priority answer differs from offer");
       if (media.queueing && !it->second->local.queueing)
         throw std::runtime_error("unoffered floor queueing in SDP answer");

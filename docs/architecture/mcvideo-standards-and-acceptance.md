@@ -74,16 +74,16 @@ are in [SPECS.md](../SPECS.md); the MCVideo tests are indexed in the [MCVideo te
 
 | ID | Procedure | Reference | Acceptance evidence | Status |
 |---|---|---|---|---|
-| MV-INTER-01 | Participating and controlling functions on different servers | §6.3.2-6.3.4; 24.581 §6.4, §6.5 | Split-server group and private calls | Done (subset): split servers with video relayed and SPK-protected transmission control ([tests](../../tests/mcvideo/MCVIDEO_SPLIT_TEST.md)); the non-controlling function's own session (24.581 §6.5.2-§6.5.5) not implemented, as for MCPTT; a group in another system is not in the present edition |
-| MV-INTER-02 | MCVideo gateway server as exit and entry point, local policy, 179 and 180 | §5.5, §6.9 | - | Not in present edition |
-| MV-INTER-03 | Priority calls, pull and push, ambient viewing, regroup, location and protected calls across systems | The clauses of the services above over MCVideo-3 and MCVideo-10 | - | Not in present edition |
+| MV-INTER-01 | Participating and controlling functions on different servers | §6.3.2-6.3.4; 24.581 §6.4, §6.5 | Split-server group and private calls | Done (subset): split servers with video relayed and SPK-protected transmission control ([tests](../../tests/mcvideo/MCVIDEO_SPLIT_TEST.md)); the non-controlling function's own session (24.581 §6.5.2-§6.5.5) not implemented, as for MCPTT |
+| MV-INTER-02 | MCVideo gateway server as exit and entry point, local policy, 179 and 180 | §5.5, §6.9 | Two labs with a gateway each | Done: `openmcx-gateway` with `gateway.service` "mcvideo" (labs `interconnect-video-*-gateways`) |
+| MV-INTER-03 | Priority calls, pull and push, ambient viewing, regroup, location and protected calls across systems | The clauses of the services above over MCVideo-3 and MCVideo-10 | Two labs, direct and with gateways, clear and protected | Done except location (`tests/integration/interconnect_video_*_scenario.py`) |
 
 ## Migration
 
 | ID | Procedure | Reference | Acceptance evidence | Status |
 |---|---|---|---|---|
-| MV-MIG-01 | Migration service authorisation and deauthorisation, authorisation notification, primary and partner gateway procedures, CSK download | 24.281 clause 7A; 24.484 §4.2.2.1.2; 24.482; 33.180 §5.1.4-5.1.5 | - | Not in present edition |
-| MV-MIG-02 | Calls to and from a migrated user, forwarding with 196 | clause 7A, clauses 10 and 22 | - | Not in present edition |
+| MV-MIG-01 | Migration service authorisation and deauthorisation, authorisation notification, primary and partner gateway procedures, CSK download | 24.281 clause 7A; 24.484 §4.2.2.1.2; 24.482; 33.180 §5.1.4-5.1.5 | `interconnect_video_migration_scenario` | Done, together with MCPTT |
+| MV-MIG-02 | Calls to and from a migrated user, forwarding with 196 | clause 7A, clauses 10 and 22 | `interconnect_video_migration_scenario` | Done: ad hoc calls forwarded, private calls refused with 196 |
 
 ## Not in present edition
 

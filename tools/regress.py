@@ -103,6 +103,12 @@ def interconnected(name, flags, scenarios, tags=()):
 
 # The scenarios of MCVideo calls between two interconnected systems.
 VIDEO_CALLS = ['interconnect_video_private_scenario', 'interconnect_video_group_scenario']
+# Ad hoc calls, functional aliases, regroups and temporary groups; the last restarts clients and a server.
+VIDEO_SERVICES = [
+    'interconnect_video_adhoc_scenario',
+    'interconnect_video_alias_scenario',
+    'interconnect_video_regroup_scenario',
+]
 
 # The matrix. The labs come from prepare-prearranged-test.py, those of kind "pair" from interconnect-lab.py. --mcdata-release is left out of
 # the IP connectivity labs (its tunnel limits), and --priority needs --floor-queue.
@@ -183,6 +189,28 @@ LABS = [
         ['--mcvideo', '--pre-established'] + KEYS + XML + ['--priority'],
         ['interconnect_video_pre_established_scenario'],
         ['mcvideo', 'protected'],
+    ),
+    *(
+        interconnected(f'interconnect-video-services{name}', ['--mcvideo'] + options + ['--priority'], VIDEO_SERVICES, tags)
+        for name, options, tags in (
+            ('', [], ['mcvideo']),
+            ('-protected', KEYS + XML, ['mcvideo', 'protected']),
+            ('-gateways', ['--gateways'], ['mcvideo']),
+            ('-gateways-protected', ['--gateways'] + KEYS + XML, ['mcvideo', 'protected']),
+        )
+    ),
+    *(
+        interconnected(
+            f'interconnect-video-migration{name}',
+            ['--mcvideo', '--migration'] + options + ['--priority'],
+            ['interconnect_video_migration_scenario'],
+            tags,
+        )
+        for name, options, tags in (
+            ('', [], ['mcvideo']),
+            ('-protected', KEYS + XML, ['mcvideo', 'protected']),
+            ('-gateways-protected', ['--gateways'] + KEYS + XML, ['mcvideo', 'protected']),
+        )
     ),
     interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario']),
     interconnected('interconnect-migration-gateways', ['--migration', '--gateways'], ['interconnect_migration_scenario']),

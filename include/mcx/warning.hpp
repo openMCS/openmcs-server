@@ -122,7 +122,7 @@ enum class Warning {
   // 9.2.1.5.2.2 p6): recognised in a client's refusal, and sent for a client in the call already (relay_incoming).
   participates_elsewhere, // code 196 in TS 24.379 table 4.4.2-2, 195 in TS 24.281 table 4.4.2-2
   // Added with migration (TS 24.379 clause 11.1.1.3.2 step 4a).
-  call_forwarded_migration, // code 191 in TS 24.379 table 4.4.2-2 (MCPTT only)
+  call_forwarded_migration, // code 191 in TS 24.379 table 4.4.2-2, 196 in TS 24.281 table 4.4.2-2
   // Added with the chat temporary group session (TS 24.379 clause 10.1.2.5.1.8 step 7).
   chat_join_not_authorised, // code 106 in TS 24.379 and TS 24.281 table 4.4.2-2
 };
@@ -363,7 +363,6 @@ constexpr WarningEntry mcvideo_warning(Warning warning) {
   case Warning::transfer_not_authorised:
   case Warning::forwarding_not_authorised:
   case Warning::call_forwarded:
-  case Warning::call_forwarded_migration:
   case Warning::alias_status_not_authorised:
   // TS 24.281 has no emergency remote floor request trigger (TS 24.379 clause 18).
   case Warning::emergency_group_call_not_ongoing:
@@ -379,6 +378,8 @@ constexpr WarningEntry mcvideo_warning(Warning warning) {
   case Warning::prearranged_calls_not_authorised: return {109, "user not authorised to make prearranged group calls"};
   case Warning::service_settings_unknown:
     return {146, "T-PF unable to determine the service settings for the called user"};
+  // TS 24.281 clause 22.3.2.1.2 step 3a.
+  case Warning::call_forwarded_migration: return {196, "call forwarding due to migration"};
   case Warning::participates_elsewhere: return {195, "user participates under another constituent group"};
   }
   return {};

@@ -771,11 +771,18 @@ then reads:
     of `mcx-keytool`) and distributes the same GMK to its own members (TS 33.180 clause 11.1.2.2). Each KMS therefore
     needs the other's certificate in `security.external_kms_certificates`, and the GMS and KMS addresses of the two
     systems must differ, being key identities.
+  - MCVideo (TS 24.281) is interconnected in the same way, by `mcvideo.interconnection` of its server; a system may have
+    partners for one service only. What is said here of a clause of TS 24.379 holds for the same procedure of TS 24.281,
+    and the media carry transmission control (TS 24.581). `user_policy` also has `max_video_streams` (default 4), how
+    many streams at a time a partner's user receives here. In `partner_systems`, users, groups and aliases of a
+    partner may have the MCVideo IDs of its domain.
   - Behind gateways (below) a partner's `host` is this system's gateway, `service_uri` the URI the gateway gave that
-    partner here and `spk` the SPK of the server and its gateway. Several partners may have one gateway: they share its
+    partner here and `spk` the SPK of the server and its gateway; `media.video_port` of the gateway is its first port for
+    video. Each service has a gateway of its own. Several partners may have one gateway: they share its
     address, and are told apart by the asserted URI (`peer_at` with the P-Asserted-Identity).
-- `openmcx-gateway` (TS 24.379 clause 6.8; `src/gateway/`), the exit and entry point of the system: a
-  back-to-back user agent with one SIP engine per side and a relay of RTP and floor control. The servers do not know
+- `openmcx-gateway` (TS 24.379 and TS 24.281 clause 6.8; `src/gateway/`), the exit and entry point of the system for one
+  service, `gateway.service` (`mcptt`, the default, or `mcvideo`): a back-to-back user agent with one SIP engine per side
+  and a relay of RTP (video and its audio too) and floor or transmission control. The servers do not know
   about it. Nothing of one side reaches the other but the service: new dialogs, addresses, ports and SDP, the asserted
   identity and the Request-URI replaced, session identities replaced by aliases, also inside the XML bodies
   (`Topology`, `src/gateway/topology.hpp`). As the IS proxy of TS 33.180 clause 11.1.3 it re-protects XML bodies and
@@ -798,7 +805,7 @@ then reads:
   the group documents, the marks of a temporary group, the group key and the IdMS's keys, with the partner's certificate
   (`services/cmd/mcx-http-proxy/partners.go`).
 - Labs: `tools/interconnect-lab.py prepare --gateways`, scenario `interconnect_gateway_scenario`.
-- Migration (TS 24.379 clause 7A, TS 23.280 clause 10.6.3; `src/server/migration.cpp`): a user of a partner system who
+- Migration (TS 24.379 and TS 24.281 clause 7A, TS 23.280 clause 10.6.3; `src/server/migration.cpp`): a user of a partner system who
   goes over to this one has an account here, with an MCPTT ID of this domain.
   - The user's own system, in `site.json`: `migrate_to` of the user (the domains), and in the `partner_systems` entry of
     such a domain what the user profile tells the client about it: `issuer`, `oauth_client_id`, `service_uri`,
@@ -820,8 +827,16 @@ then reads:
   - An ad hoc group call's invitation of such a user is answered 302 with warning 191 and the ID in the partner system
     (clause 17.3.2.1.2 step 3a; `adhoc_invitee_migrated`), and the controlling function invites that ID instead (clause
     17.4.2.1.1; `adhoc_invitee_moved`).
+  - With MCVideo the user migrates with both services at once. The MCVideo user profile names the partner system too
+    (`<MigratablePartnerMCVideoSystemInfo>`; in `site.json` `mcvideo_service` beside `service_uri` in the
+    `partner_systems` entry), and the account there has `primary_mcvideo_id`. The client sends a REGISTER of its own for
+    MCVideo once MCPTT is authorised, and each server asks the same server of the user's system and keeps its own
+    `state_file`. When only MCVideo is refused or not reachable, the user stays there with MCPTT alone, is told why
+    (`migration_without_mcvideo`), and the client tries MCVideo again.
+  - In MCVideo the warning is 196. A private call to a user who has migrated is refused with 480 and warning 196 without
+    naming the new ID: TS 24.281 has no forwarding of private calls. An ad hoc group call goes on to the new ID as above.
   - Lab: `tools/interconnect-lab.py prepare --migration`, with or without `--gateways`, scenario
-    `interconnect_migration_scenario`.
+    `interconnect_migration_scenario`; with `--mcvideo` also `interconnect_video_migration_scenario`.
 - `media.latching` (default `false`): symmetric RTP (RFC 4961) for clients behind a NAT. Each client leg keeps a
   `MediaLatch` (`include/mcx/latching.hpp`, set from every negotiated SDP by `McServer::reset_latch`): a packet from
   elsewhere than the SDP address is a candidate (`latch_check`) that latches its stream once it passed the checks the
@@ -1042,8 +1057,10 @@ the run. `tools/regress.py --list --android CLIENT_TREE --android-select ...` li
 
 **Two interconnected systems.** `tools/interconnect-lab.py` makes and runs two complete labs, `a.test` and `b.test`,
 each with its own SIP core, services, KMS and CA in its own Compose project, with only the MCPTT server, GMS, IdMS and
-CRL point also on a common network. Its scenarios are `tests/integration/interconnect_*_scenario.py`
-(`interconnect_services_scenario` once per lab, from a fresh start):
+CRL point also on a common network. With `--mcvideo` they have MCVideo servers too, which are on the common network as
+well. Its scenarios are `tests/integration/interconnect_*_scenario.py`, those of MCVideo `interconnect_video_*`
+(`interconnect_services_scenario` once per lab, from a fresh start; the MCVideo ones for ad hoc calls, aliases and
+regroups likewise, each in a lab that has no call left):
 
     tools/interconnect-lab.py prepare --directory DIR --project NAME --images TAG --client-image IMAGE --private-call
     tools/interconnect-lab.py up --directory DIR

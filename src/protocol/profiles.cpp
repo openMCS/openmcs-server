@@ -988,21 +988,22 @@ InitialConfiguration parse_initial_configuration(std::string_view xml) {
 }
 
 //------------------------------------------------------------------------------
-// TS 24.484 clause 8.3.2.1 item 10) g) xii) and the schema of clause 8.3.2.3: the partner systems of an MCPTT user
-// profile, each with the UE initial configuration document of that system.
+// TS 24.484 clause 8.3.2.1 item 10) g) xii) and the schema of clause 8.3.2.3 (MCVideo: clauses 9.3.2.1 and 9.3.2.3): the
+// partner systems of an MCPTT or MCVideo user profile, each with the UE initial configuration document of that system.
 std::vector<MigratablePartner> parse_migratable_partners(std::string_view xml) {
   auto doc = document(xml);
   const char *ns = nullptr;
   auto root = profile_root(doc.get(), &ns);
-  if (ns != profile_ns) invalid("not an MCPTT user profile");
+  if (ns != profile_ns && ns != mcvideo_profile_ns) invalid("not an MCPTT or MCVideo user profile");
+  const bool video = ns == mcvideo_profile_ns;
   std::vector<MigratablePartner> out;
   for (auto on = root->children; on; on = on->next) {
     const auto extension = is(on, "OnNetwork", ns) ? unique_child(on, "anyExt", ns, false) : nullptr;
     for (auto entry = extension ? extension->children : nullptr; entry; entry = entry->next) {
-      if (!is(entry, "MigratablePartnerMCPTTSystemInfo", ns)) continue;
+      if (!is(entry, video ? "MigratablePartnerMCVideoSystemInfo" : "MigratablePartnerMCPTTSystemInfo", ns)) continue;
       if (out.size() >= 64) invalid("too many partner systems");
       MigratablePartner partner;
-      const auto id = scalar(unique_child(entry, "PartnerMCPTTSystemId", ns));
+      const auto id = scalar(unique_child(entry, video ? "PartnerMCVideoSystemId" : "PartnerMCPTTSystemId", ns));
       partner.domain = id.starts_with("sip:") ? id.substr(4) : id;
       const auto ue = unique_child(entry, "mcptt-UE-initial-configuration", initial_ns);
       partner.configuration = initial_configuration(ue);

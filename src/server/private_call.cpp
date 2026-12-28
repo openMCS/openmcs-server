@@ -555,7 +555,9 @@ std::optional<SipResponse> McServer::private_invitee_check(const SipMessage &mes
   // TS 24.379 clause 11.1.1.3.2 step 4a: a user who has migrated is called in the partner system.
   // One invitee of several (a first-to-answer call) is left to the others: the caller is asked to call the user there
   // only when none of them answers (TS 24.379 does not say how the two go together).
-  if (const auto *mark = migration_.away(target); mark && svc_.service == Service::mcptt) {
+  if (const auto *mark = migration_.away(target)) {
+    // TS 24.281 has no private call forwarding, and no step for this: the caller is told why, not where the user is.
+    if (svc_.service == Service::mcvideo) return reject(480, warn(Warning::call_forwarded_migration));
     const auto [elsewhere, kms] = migrated_target(*mark);
     const auto ask = [this, caller = user.id, target, elsewhere, kms, alias = info.called_functional_alias] {
       forward_private_call(caller, target, elsewhere, "migrated", alias, kms);

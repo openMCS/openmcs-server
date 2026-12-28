@@ -1290,6 +1290,13 @@ int main() {
               partners[0].client_id == "ue" && partners[0].configuration.servers.at("mcptt") == "sip:mcptt@x",
           "partner systems of the user profile");
     check(parse_migratable_partners(profile("")).empty(), "no partner system in the user profile");
+    auto video = profile(entry); // TS 24.484 clause 9.3.2.1
+    for (const auto &[from, to] : {std::pair{"mcptt-user-profile", "mcvideo-user-profile"},
+                                   std::pair{"urn:3gpp:mcptt:user-profile:1.0", "urn:3gpp:ns:mcvideo:user-profile:1.0"},
+                                   std::pair{"PartnerMCPTTSystem", "PartnerMCVideoSystem"}})
+      for (std::size_t at = 0; (at = video.find(from, at)) != std::string::npos; at += std::string_view(to).size())
+        video.replace(at, std::string_view(from).size(), to);
+    check(parse_migratable_partners(video).size() == 1, "partner systems of the MCVideo user profile");
     rejects([&] {
       (void)parse_migratable_partners(profile("<MigratablePartnerMCPTTSystemInfo><PartnerMCPTTSystemId>sip:x"
                                               "</PartnerMCPTTSystemId></MigratablePartnerMCPTTSystemInfo>"));

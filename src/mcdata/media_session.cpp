@@ -50,8 +50,10 @@ msrp::Endpoint::Callbacks DataServer::media_callbacks(const std::shared_ptr<Medi
 
 //------------------------------------------------------------------------------
 // Helper: the address this server offers on the media plane: mcdata.media.advertise
-// when it differs from the SIP one.
-std::string DataServer::media_address() const {
+// when it differs from the SIP one. Towards a partner system: the address of the network it is reached by.
+std::string DataServer::media_address(const std::string &peer) const {
+  if (is_partner(peer))
+    if (auto address = partner_media_address(peers_.at(peer)); !address.empty()) return address;
   const auto media = cfg_.at("mcdata").value("media", Json::object());
   return resolve_ipv4(media.value("advertise", cfg_.at("sip").at("advertise").get<std::string>()));
 }
@@ -65,7 +67,8 @@ std::string DataServer::media_address() const {
 // TS 24.582 6.3.2.2.1 p1 3., 4., 5.; TS 24.582 7.3.2.1 p1 3., 4., 5.
 MsrpMedia DataServer::media_offer(const std::shared_ptr<MediaSession> &session, const MsrpMedia *client) {
   session->endpoint = std::make_unique<msrp::Endpoint>();
-  const auto address = media_address();
+  const auto *owner = by_id(session->owner);
+  const auto address = media_address(owner ? owner->peer : std::string{});
   // RFC 4975 section 14: an msrps offer is answered msrps, this server the TLS server of the client's connection.
   const auto tls = client && client->secure ? msrp_tls(*client) : std::nullopt;
   if (client && client->secure && !tls) throw std::runtime_error("an msrps offer and no TLS certificate");
@@ -457,7 +460,9 @@ SipResponse DataServer::media_invite_from(const SipMessage &request, User &user)
   // TS 24.282 clause 18.3.2.2: a "SIP INVITE request for establishing a pre-established session" (clause 18.3.2.1
   // step 9: <pre-established-session-ind> "true").
   if (info.pre_established_session == true) return pre_session_invite(request, user, *sdp);
-  if (participating_only()) return relay_invite(request, user, info);
+  // A group homed in a partner system is controlled there (controller_of_request).
+  if (participating_only() || (user.peer.empty() && !rejoin && !controller_of_request(info, {}, {}).empty()))
+    return relay_invite(request, user, info);
   if (info.request_type != "one-to-one-ipconn" && !accepts_subservice(request, file))
     return reject(403, "", user.id, file ? "media-fd" : "media-sds");
   if (rejoin) return media_adhoc_rejoin(request, user, info, *sdp);
@@ -553,9 +558,11 @@ SipResponse DataServer::media_invite_from(const SipMessage &request, User &user)
   }
 
   // TS 24.282 clause 10.2.5.4.4: the inviting client of a one-to-one file over the media plane is answered upon
-  // the invited client's 200 (OK) response (or given its refusal); until then it gets 100 (Trying).
-  const bool await_recipient =
-      invite.file_request && !invite.group_request && !invite.adhoc && invite.recipients.size() == 1;
+  // the invited client's 200 (OK) response (or given its refusal); until then it gets 100 (Trying). Likewise any
+  // one-to-one communication with a user of a partner system (clauses 9.2.3.4.4 and 9.2.4.4.4), whose binding and
+  // authorisation only that system knows.
+  const bool await_recipient = !invite.group_request && !invite.adhoc && invite.recipients.size() == 1 &&
+                               (invite.file_request || !partner_of(invite.recipients.front()).empty());
   // TS 24.282 clause 24.4.2.2, the paragraphs on a SIP 200 (OK): the initiator of an ad hoc group communication is
   // answered upon the first invited user's 200 (OK) (over a pre-established session: the REFER is, answer_origin).
   const bool await_first = invite.adhoc && (invite.session || invite.file_request) && !invite.recipients.empty();
@@ -589,10 +596,13 @@ SipResponse DataServer::media_invite_from(const SipMessage &request, User &user)
     // here like any other sent to this client (TS 24.282 clause 6.5.2.4.1).
     // TS 33.180 annex E.6.10: with the client's CSK past its Expiry time the answer cannot be protected: CskExpired
     // refuses the request (500 by the SIP engine), with no XML sent.
-    require_csk_in_use(user.sip, response.parts);
-    response.parts = encrypt_xml(xml_key(user.sip), std::move(response.parts));
+    // Over a pre-established session a re-INVITE carries it instead (pre_session_begun), but for an ad hoc group.
+    if (invite.adhoc || !pre_sessions_.contains(request.dialog_id)) {
+      require_csk_in_use(user.sip, response.parts);
+      response.parts = encrypt_xml(xml_key(user.sip), std::move(response.parts));
+    }
     if (await_recipient) {
-      media_invite_file_recipient(user, invite, *leg, level, request.dialog_id, response);
+      media_invite_one_recipient(user, invite, *leg, level, request.dialog_id, response);
     } else {
       leg->unanswered = invite.recipients.size();
       leg->answer_deadline = monotonic_ms() + cfg_.at("mcdata")
@@ -774,7 +784,7 @@ std::optional<SipResponse> DataServer::media_invite_private_target(const User &u
   if (auto redirect = alias_redirect(user, info, target, invite.what)) return *redirect;
   if (const auto list = policy.value("targets", Json::array()); !list.empty() && !listed(list, target))
     return reject(403, "229 one-to-one MCData communication not authorised to the targeted user", user.id, "media-sds");
-  const auto *recipient = by_id(target);
+  const auto *recipient = target_user(target);
   if (!recipient) return reject(404, "", user.id, "media-sds");
   // TS 24.282 clause 9.2.3.3: the recipient's incoming communication list.
   const auto incoming_policy = profile(target).value("mcdata", Json::object());
@@ -827,6 +837,7 @@ std::optional<SipResponse> DataServer::media_invite_sdp_offer(const User &user, 
       response.status_code = 488;
       return response;
     }
+    if (auto redirected = kms_redirected(offer.key_mgmt, user, invite.recipients.front())) return *redirected;
     // TS 24.282 5.3.0 p9: the keying material between the clients is copied from the offer, unopened.
     if (media_key_mgmt_.size() >= 256) media_key_mgmt_.erase(media_key_mgmt_.begin());
     media_key_mgmt_[{user.id, invite.recipients.front()}] = offer.key_mgmt;
@@ -1090,26 +1101,29 @@ void DataServer::adhoc_answer_tick(std::uint64_t now) {
 }
 
 //------------------------------------------------------------------------------
-// TS 24.282 clause 10.2.5.4.4: the recipient of a one-to-one file over the media plane is invited, and the
+// TS 24.282 clause 10.2.5.4.4: the recipient of a one-to-one file over the media plane, or of any one-to-one
+// communication with a user of a partner system (clauses 9.2.3.4.4 and 9.2.4.4.4), is invited, and the
 // inviting client gets the prepared 200 (OK) response (final) upon the recipient's 200 (OK), or the recipient's
 // refusal, with its warning.
-void DataServer::media_invite_file_recipient(const User &user, const MediaInvite &invite, const MediaSession &leg,
+void DataServer::media_invite_one_recipient(const User &user, const MediaInvite &invite, const MediaSession &leg,
                                              const std::string &level, const std::string &origin,
                                              const SipResponse &final_answer) {
   const auto originator = user.id, key = leg.key, recipient = invite.recipients.front();
-  const auto offered = std::make_shared<FileOffer>(invite.file_offer);
+  const auto offered = invite.file_request ? std::make_shared<FileOffer>(invite.file_offer) : nullptr;
+  const auto priority = invite.requested_priority;
   const auto alert_location = invite.alert_location;
   const bool alert = invite.alert;
   const auto alias = invite.called_aliases.contains(recipient) ? invite.called_aliases.at(recipient) : std::string{};
   const auto prepared = std::make_shared<SipResponse>(final_answer);
   pending_.push_back(
-      [this, originator, recipient, key, level, offered, alert_location, alert, alias, origin, prepared] {
+      [this, originator, recipient, key, level, offered, alert_location, alert, alias, origin, prepared, priority] {
+        const auto answered = [this, origin, prepared](const SipResponse &response) {
+          pending_.push_back([this, origin, prepared, response] { media_file_answered(origin, *prepared, response); });
+        };
         const auto dialog = media_deliver(originator, recipient, {}, {}, {}, key, level, offered.get(), alert_location,
-                                          alert, alias, false, [this, origin, prepared](const SipResponse &response) {
-                                            pending_.push_back([this, origin, prepared, response] {
-                                              media_file_answered(origin, *prepared, response);
-                                            });
-                                          });
+                                          alert, alias, false, answered, priority);
+        // A standalone SDS follows on this leg once the sender has sent it (media_received).
+        if (const auto leg = media_session(origin); leg && !dialog.empty() && key.empty()) leg->recipient_dialog = dialog;
         if (dialog.empty()) {
           SipResponse unreachable;
           unreachable.status_code = 480;
@@ -1139,6 +1153,11 @@ void DataServer::media_file_answered(const std::string &origin, const SipRespons
   refusal.reason = response.reason;
   if (const auto warning = get_header(response.headers, "Warning"); !warning.empty())
     refusal.headers.push_back({"Warning", std::string(warning)});
+  // TS 33.180 clause 5.2.8.2.3: the KMS Redirect Response of a partner system.
+  if (response.content_type == keying::krr_mime) {
+    refusal.content_type = response.content_type;
+    refusal.body = response.body;
+  }
   media_.erase(origin);
   answer_origin(origin, refusal);
 }

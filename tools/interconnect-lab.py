@@ -333,13 +333,14 @@ def video_rights(directory):
 # ------------------------------------------------------------------------------
 def data_rights(directory):
     """MCData between the systems (TS 24.282, TS 24.484 clause 10.3): the first two users of each system, by their MCData
-    IDs, are the MCData members of the shared groups and may send to the partner's users and hear from them. What
+    IDs, are the MCData members of the shared groups and may send to the partner's users and hear from them, but for the
+    partner's third user, whom the second one refuses. What
     --mcdata gives a system's own users and groups stays as its own scenarios expect it: the first user of each may send
     300 bytes one-to-one, the second any size."""
     ids = {
         key: [load(directory / key / f'generated/{role}.json')['mcdata']['user_id'] for role in ROLES] for key in SYSTEMS
     }
-    members = ids['a'][:2] + ids['b'][:2]
+    members, everyone = ids['a'][:2] + ids['b'][:2], ids['a'] + ids['b']
     for key in SYSTEMS:
         path = directory / key / 'generated/site.json'
         site = load(path)
@@ -349,14 +350,22 @@ def data_rights(directory):
                     members=members, sds_supported=True, allow_sds=True, transmit_all=True, fd_supported=True,
                     allow_fd=True, allow_emergency_alert=True, allow_emergency_call=True, allow_imminent_peril=True,
                     allow_enhanced_status=True, enhanced_status_values=[dict(id='1', value='On scene')])  # fmt: skip
+            elif group['id'].removeprefix('sip:').split('@')[0] == 'adhoc-security':
+                # The group whose key protects the payloads of ad hoc group communications: of every user.
+                group['mcdata'] = dict(members=everyone, sds_supported=True, allow_sds=True, transmit_all=True,
+                                       fd_supported=True, allow_fd=True)  # fmt: skip
         other = ids['b' if key == 'a' else 'a']
         for user in site['users']:
             rights = user.get('mcdata') or {}
             if user.get('mcdata_id') in members:
                 user['mcdata_groups'] = [f'sip:shared@{SYSTEMS["b" if key == "a" else "a"]["domain"]}']
-            for field in ('targets', 'incoming_from'):
-                if rights.get(field):
-                    rights[field] += other
+                # Copies in the message store of the user's own system (TS 24.282 clause 21.3), once the client asks for it.
+                rights.update(store_comms=True, store_private_comms=True,
+                              store_group_comms=[f'sip:shared@{system["domain"]}' for system in SYSTEMS.values()])
+            if rights.get('targets'):
+                rights['targets'] += other
+            if rights.get('incoming_from'):  # not from the partner's third user, whom it refuses
+                rights['incoming_from'] += other[:2] + other[3:]
         save(path, site)
 
 

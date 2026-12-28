@@ -11,7 +11,7 @@
 // SDP answer to a call's re-INVITE in it, and the dialog a priority state change reaches a participant over such a
 // session in, the announced private call transfer's rules, and with separate controlling servers how a call reaches
 // the client of a session, the SDP answer for it and the floor SSRC passed on (src/server/pre_session_rules.hpp); the KMS of a user from the site configuration and the KRR decision
-// of an MCX server in the path (src/server/user_kms.hpp).
+// of an MCX server in the path (src/server/parts/user_kms.hpp).
 //
 // Specifications: RFC 3261, RFC 3986, RFC 5875, TS 24.379 V19.7.0 (Rel-19), TS 24.380 V19.2.0 (Rel-19),
 // TS 24.484 V19.6.0 (Rel-19), TS 33.180 V19.4.0 (Rel-19).
@@ -23,7 +23,7 @@
 #include "pre_session_rules.hpp"
 #include "request_values.hpp"
 #include "talking_location.hpp"
-#include "user_kms.hpp"
+#include "parts/user_kms.hpp"
 
 #include <cassert>
 #include <cstdint>

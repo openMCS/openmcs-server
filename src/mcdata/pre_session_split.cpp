@@ -76,7 +76,7 @@ void DataServer::pre_session_relay(const std::shared_ptr<PreSession> &pre, SipMe
     failed.status_code = status;
     pre_relay_failed(pre, reason, failed);
   };
-  if (!peers_.contains(controller_)) return fail("no controlling function (warning 142)", 404);
+  if (!peers_.contains(pre->relay_peer)) return fail("no controlling function (warning 142)", 404);
   std::string offered;
   std::vector<BodyPart> parts;
   try {
@@ -90,6 +90,9 @@ void DataServer::pre_session_relay(const std::shared_ptr<PreSession> &pre, SipMe
         info.calling_user = pre->owner;
         if (!info.functional_alias.empty() && !alias_active(info.functional_alias, pre->owner))
           info.functional_alias.clear();
+        if (const auto *user = by_id(pre->owner))
+          if (auto refused = partner_right_missing(*user, pre->relay_peer, info, true))
+            return pre_relay_failed(pre, "not allowed in the user profile", *refused);
         body.body = mcdata::info_xml(info);
       }
       parts.push_back(std::move(body));
@@ -101,7 +104,7 @@ void DataServer::pre_session_relay(const std::shared_ptr<PreSession> &pre, SipMe
   try {
     offer = offered.empty() ? pre->local : parse_msrp_sdp(offered);
     pre->relay_endpoint = std::make_shared<msrp::Endpoint>();
-    const auto address = media_address();
+    const auto address = media_address(pre->relay_peer);
     const auto local = pre->relay_endpoint->listen(address, {});
     offer.secure = local.secure;
     offer.address = address;
@@ -127,13 +130,13 @@ void DataServer::pre_session_relay(const std::shared_ptr<PreSession> &pre, SipMe
   try {
     // Clause 24.3.4.2.1: the Request-URI of a rejoin is the MCData session identity of the Refer-To.
     pre->relay_dialog = sip_.invite_sdp(
-        session_key_of(invite.request_uri).empty() ? peers_.at(controller_).service_uri : invite.request_uri,
+        session_key_of(invite.request_uri).empty() ? peers_.at(pre->relay_peer).service_uri : invite.request_uri,
         msrp_sdp(offer, 1), parts,
         [this, dialog = pre->dialog](const SipResponse &response) {
           if (response.status_code < 200) return;
           pending_.push_back([this, dialog, response] { pre_relay_answered(dialog, response); });
         },
-        towards_peer(controller_, std::move(headers)));
+        towards_peer(pre->relay_peer, std::move(headers)));
   } catch (const std::exception &error) {
     return fail(error.what(), 500);
   }
@@ -144,7 +147,7 @@ void DataServer::pre_session_relay(const std::shared_ptr<PreSession> &pre, SipMe
   pre->identity.clear();
   count("pre_session_relays");
   event("mcdata_pre_relayed_to_controller", {{"user_id", pre->owner},
-                                             {"server", controller_},
+                                             {"server", pre->relay_peer},
                                              {"request_type", request_type},
                                              {"dialog", pre->dialog},
                                              {"relay_dialog", pre->relay_dialog}});
@@ -186,7 +189,7 @@ void DataServer::pre_relay_answered(const std::string &dialog, const SipResponse
     // TS 24.582 clauses 6.2.1.4.3 and 6.2.1.5.3 (6.2.2.4.3 and 6.2.2.5.3) with clause 12: the SENDs of each side go on
     // to the other, the session's MSRP media facing the client (split_media.cpp).
     if (pre->active) pre_session_connect(*pre, {}); // the relay's callbacks below
-    pre->relay_media = media_relay(pre->owner, controller_, pre->relay_request, pre->endpoint, pre->relay_endpoint, true);
+    pre->relay_media = media_relay(pre->owner, pre->relay_peer, pre->relay_request, pre->endpoint, pre->relay_endpoint, true);
     auto local = pre->relay_endpoint->local();
     local.beyond = {msrp::parse_uri(pre->client.path)};
     pre->relay_endpoint->connect(msrp::parse_uri(answer.path), local, pre->relay_media->callbacks(false));
@@ -208,7 +211,7 @@ void DataServer::pre_relay_answered(const std::string &dialog, const SipResponse
       pre->relay_headers.empty() && !priority.empty())
     pre->relay_headers.push_back({"Resource-Priority", std::string(priority)});
   const auto [identity, focus] = contact_of(get_header(response.headers, "Contact"));
-  pre->identity = focus ? identity : session_identity({});
+  pre->identity = focus ? session_alias(pre->relay_peer, identity) : session_identity({});
   event("mcdata_pre_relay_answered", {{"user_id", pre->owner}, {"status", response.status_code}, {"identity", pre->identity}});
   if (get_header(response.headers, "Warning").find("149") != std::string_view::npos) {
     pre->relay_info_pending = true;
@@ -244,7 +247,7 @@ void DataServer::pre_relay_established(const std::shared_ptr<PreSession> &pre, b
                                      {"direction", "originating"},
                                      {"identity", pre->identity},
                                      {"dialog", pre->dialog},
-                                     {"server", controller_}});
+                                     {"server", pre->relay_peer}});
   // Clause 6.3.7.1.16 step 3 (a priority communication) and clause 9.2.5.2.2.1 2xx step 3 a) ii) (after the SIP INFO,
   // also a priority communication): the session's SDP offer.
   const auto offer = pre->relay_headers.empty() && !corrected ? std::string{} : pre->sdp;
@@ -324,7 +327,7 @@ std::optional<SipResponse> DataServer::pre_relay_in_dialog(const SipMessage &req
       csk_expired_not_sent(pre->owner, "pre-established relay", error);
     }
     MsrpMedia local;
-    local.address = media_address();
+    local.address = media_address(pre->relay_peer);
     local.port = pre->relay_endpoint ? pre->relay_endpoint->local().port : 9;
     local.ice.reset();
     local.path = pre->relay_endpoint ? pre->relay_endpoint->local().text() + " " + pre->client.path : std::string{};
@@ -363,7 +366,7 @@ std::optional<SipResponse> DataServer::pre_relay_client_reinvite(const SipMessag
   for (const auto &header : request.headers)
     if (header.name == "Resource-Priority") headers.push_back(header);
   MsrpMedia local;
-  local.address = media_address();
+  local.address = media_address(pre->relay_peer);
   local.port = pre->relay_endpoint->local().port;
   local.ice.reset();
   local.path = pre->relay_endpoint->local().text() + " " + pre->client.path;
@@ -399,7 +402,7 @@ std::optional<SipResponse> DataServer::pre_relay_client_reinvite(const SipMessag
             event("mcdata_pre_relay_reinvite_answered", {{"dialog", dialog}, {"status", answer.status_code}});
           });
         },
-        towards_peer(controller_, std::move(headers)));
+        towards_peer(pre->relay_peer, std::move(headers)));
   } catch (const std::exception &error) {
     event("mcdata_pre_relay_reinvite_failed", {{"user_id", pre->owner}, {"reason", error.what()}});
     SipResponse failed;

@@ -75,6 +75,15 @@ bool DataServer::is_gdd_subscribe(const SipMessage &request) {
 }
 
 //------------------------------------------------------------------------------
+// Helper: whether an initial subscription is to the dynamic data of a group of a partner system, passed on to it (clause
+// 8.3.3.8).
+bool DataServer::gdd_of_partner(const SipMessage &request) {
+  const auto *info_part = part(request, mcdata::info_mime);
+  return !gdd_subscriptions_.contains(request.dialog_id) && info_part &&
+         is_partner(controller_for(mcdata::parse_info(info_part->body).request_uri));
+}
+
+//------------------------------------------------------------------------------
 // TS 24.282 clause 8.3.3.9: step 1, the served MCData group ID of <mcdata-request-uri>; step 2, the handled MCData ID
 // (the subscriber, from the asserted identity at this combined function, as the participating function puts it in
 // <mcdata-calling-user-id>, clause 8.3.3.8); step 3, 423 with Min-Expires 4294967295 for an Expires absent or below

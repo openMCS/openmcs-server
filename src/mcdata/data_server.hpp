@@ -27,6 +27,7 @@
 #include "mcx/http.hpp"
 #include "mcx/ipconn.hpp"
 #include "mcx/key_client.hpp"
+#include "mcx/key_documents.hpp"
 #include "mcx/location.hpp"
 #include "mcx/mcdata.hpp"
 #include "mcx/msrp.hpp"
@@ -52,6 +53,7 @@
 #include "parts/message_parts.hpp"
 #include "parts/peer_protection.hpp"
 #include "parts/peer_registration.hpp"
+#include "parts/partners.hpp"
 #include "parts/peers.hpp"
 #include "parts/program.hpp"
 #include "parts/served_users.hpp"
@@ -380,6 +382,9 @@ class DataServer {
     bool connects = false;               // this server connected to the client's MSRP URI (answer_setup)
     bool originating = false;            // the leg from the sender
     std::vector<std::string> recipients; // the affiliated members of a group request
+    // The originating leg of a standalone SDS to one user of a partner system: that user's leg, invited before the
+    // sender's INVITE is answered (media_invite_partner), on which the SDS goes once it is there.
+    std::string recipient_dialog;
     std::uint64_t max_bytes = 0;         // a standalone SDS's size limit, checked on arrival (media_accept)
     // The originator's <user-requested-priority>.
     std::optional<unsigned> requested_priority;
@@ -498,7 +503,7 @@ class DataServer {
     // the two; a leave of the client waiting until every SEND passed on has been answered (until
     // relay_leave_deadline); a 2xx with warning 149 waiting for its SIP
     // INFO (clause 9.2.5.2.2.1, 2xx step 3), with the MCData-Info and header fields of the 2xx.
-    std::string relay_dialog;
+    std::string relay_dialog, relay_peer; // relay_peer: the controlling function
     std::shared_ptr<msrp::Endpoint> relay_endpoint;
     std::shared_ptr<MediaRelay> relay_media;
     std::string relay_request; // its <request-type>
@@ -526,6 +531,8 @@ class DataServer {
   std::optional<SipResponse> pre_relay_client_reinvite(const SipMessage &request,
                                                        const std::shared_ptr<PreSession> &pre);
   void pre_relay_ended(const std::string &relay_dialog);
+  void pre_session_begun(const std::string &dialog, const std::string &request_type, const std::string &target,
+                         const SipResponse &answer);
   void pre_relay_release(PreSession &pre);
   void pre_relay_tick();
   // TS 24.282 clause 9.2.5.1.2: the re-INVITE states sent without an SDP offer.
@@ -924,6 +931,7 @@ class DataServer {
   GroupDynamicDataSubscriptions gdd_subscriptions_;
   std::uint64_t gdd_next_check_ = 0;
   bool is_gdd_subscribe(const SipMessage &request);
+  bool gdd_of_partner(const SipMessage &request);
   SipResponse gdd_subscribe(const SipMessage &request, const User &user);
   SipResponse gdd_resubscribe(const SipMessage &request);
   GroupDynamicDataDocument gdd_document(const std::string &group);
@@ -1140,7 +1148,7 @@ class DataServer {
 
   msrp::Endpoint::Callbacks media_callbacks(const std::shared_ptr<MediaSession> &session);
 
-  std::string media_address() const;
+  std::string media_address(const std::string &peer = {}) const;
 
   // client: the client's offer this is the answer to; an msrps offer is answered over TLS, this server's certificate
   // fingerprint in the answer and the client's checked by the listener (RFC 4975 section 14.4).
@@ -1226,7 +1234,7 @@ class DataServer {
   void adhoc_member_answered(const std::string &origin, const SipResponse &prepared, const SipResponse &response);
   void adhoc_setup_failed(const std::string &origin, const SipResponse &response);
   void adhoc_answer_tick(std::uint64_t now);
-  void media_invite_file_recipient(const User &user, const MediaInvite &invite, const MediaSession &leg,
+  void media_invite_one_recipient(const User &user, const MediaInvite &invite, const MediaSession &leg,
                                    const std::string &level, const std::string &origin,
                                    const SipResponse &final_answer);
   void media_file_answered(const std::string &origin, const SipResponse &prepared, const SipResponse &response);
@@ -1564,7 +1572,37 @@ class DataServer {
 
   [[nodiscard]] bool participating_only() const { return role_ == "participating"; }
 
+  // ---- Partner MC systems (partners.cpp): TS 23.280 clause 10.14 ----
+  // The partner an MCData ID or group ID belongs to by its domain, or empty; whether a peer is a partner's server.
+  [[nodiscard]] std::string partner_of(const std::string &id) const { return mcx::partner_of(peers_, id); }
+  [[nodiscard]] bool is_partner(const std::string &peer) const {
+    const auto found = peers_.find(peer);
+    return found != peers_.end() && !found->second.domain.empty();
+  }
+  void partners_setup(const Json &service, bool disable_tls);
+  std::optional<SipResponse> partner_refused(const SipMessage &request, const std::string &peer);
+  // The MCData session identities of partner systems as this system's clients know them (session_alias).
+  struct PartnerSession {
+    std::string peer, identity;
+  };
+  std::map<std::string, PartnerSession> partner_sessions_; // by this server's own identity for it
+  std::deque<std::string> partner_session_order_;
+  std::string session_alias(const std::string &peer, const std::string &identity);
+  User *target_user(const std::string &id);
+  SipResponse sds_to_partner(const SipMessage &request, const User &sender, const User &target,
+                             const mcdata::Info &info, const std::vector<BodyPart> &binary,
+                             const mcdata::SdsSignalling &message);
+  std::optional<SipResponse> partner_caller_refused(const User &target, const std::string &peer,
+                                                    const mcdata::Info &info);
+  std::optional<SipResponse> partner_right_missing(const User &user, const std::string &peer, const mcdata::Info &info,
+                                                   bool data, std::optional<std::size_t> payload = std::nullopt);
+  bool partner_affiliation_refused(const std::string &originator, const std::string &peer, bool (*right)(const Json &));
+  [[nodiscard]] std::string controller_of_request(const mcdata::Info &info, mcdata::MessageType type,
+                                                  const std::string &target) const;
+  std::optional<SipResponse> kms_redirected(const std::string &mikey, const User &sender, const std::string &target);
+
   [[nodiscard]] std::string peer_of(const SipMessage &request) const;
+  [[nodiscard]] std::string peer_of(const SipTransmission &transmission) const;
   std::vector<SipHeader> towards_peer(const std::string &peer, std::vector<SipHeader> headers) const;
   [[nodiscard]] std::string request_target(const User &user) const;
   std::vector<SipHeader> request_headers(const User &user, std::vector<SipHeader> headers) const;

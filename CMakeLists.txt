@@ -232,6 +232,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         src/server/parts/service_config_client.cpp
         src/server/parts/settings_subscriptions.cpp
         src/server/parts/subscription_protection.cpp
+        src/server/parts/user_kms.cpp
         src/server/parts/message_parts.cpp)
     target_include_directories(mcx_service_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/server)
     target_link_libraries(mcx_service_parts PUBLIC mcx_sip)
@@ -342,6 +343,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         src/mcdata/media_delivery.cpp
         src/mcdata/media_relay.cpp
         src/mcdata/media_session.cpp
+        src/mcdata/partners.cpp
         src/mcdata/policy.cpp
         src/mcdata/regroup.cpp
         src/mcdata/message.cpp

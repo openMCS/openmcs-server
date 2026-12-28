@@ -141,6 +141,14 @@ void DataServer::media_received(const std::shared_ptr<MediaSession> &session, co
   for (const auto &[type, body] : bodies) forward.emplace_back(type, body);
   const auto originator = session->originator, group = session->group, message_id = session->message_id;
   const auto priority = session->requested_priority;
+  // The user of a partner system, invited already (media_invite_one_recipient).
+  if (const auto invited = std::exchange(session->recipient_dialog, {}); !invited.empty()) {
+    if (const auto leg = media_session(invited)) {
+      leg->message_id = message_id;
+      leg->pending = std::move(forward);
+    }
+    return;
+  }
   for (const auto &recipient : session->recipients) {
     const auto alias = session->aliases.contains(recipient) ? session->aliases.at(recipient) : std::string{};
     pending_.push_back([this, originator, recipient, group, message_id, forward, alias, priority] {

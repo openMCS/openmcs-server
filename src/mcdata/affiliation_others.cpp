@@ -58,7 +58,8 @@ SipResponse forwarded_answer(const SipResponse &answer, std::initializer_list<co
 // the server the request came from.
 AffiliationRoute DataServer::affiliation_route_of(const std::string &target, const std::string &from_peer) {
   const auto *known = by_id(target);
-  auto route = affiliation_route(known && known->peer.empty(), known ? known->peer : std::string{},
+  auto route = affiliation_route(known && known->peer.empty(),
+                                 known && !known->peer.empty() ? known->peer : partner_of(target),
                                  participating_only() ? controller_ : std::string{}, from_peer);
   if (route.kind == AffiliationRoute::Kind::to_peer && !peers_.contains(route.peer))
     route = {AffiliationRoute::Kind::unknown, {}};
@@ -110,6 +111,8 @@ SipResponse DataServer::other_affiliation_subscribe(const SipMessage &request, c
     // Clause 8.3.2.10 step 3 d): the Expires as received: the server of the target grants it.
     std::uint64_t asked = *expires;
     if (const auto value = expires_of(request)) asked = std::strtoull(std::string(*value).c_str(), nullptr, 10);
+    if (partner_affiliation_refused(subscriber, route.peer, may_determine_affiliation))
+      return reject(403, "", subscriber, "affiliation-subscription");
     return relay_affiliation_subscribe(request, subscriber, served, route.peer, std::min<std::uint64_t>(asked, 4294967295u),
                                        client ? client->sip : std::string{});
   }
@@ -201,11 +204,13 @@ SipResponse DataServer::relay_affiliation_subscribe(const SipMessage &request, c
   // Clause 25.3 steps 4) and 7) and the last steps for its response: a session's subscription goes to the MCData session
   // identity it names, which is the Contact of the answer to the client too.
   const auto session = session_key_of(request.request_uri).empty() ? std::string{} : request.request_uri;
+  const auto of_partner = partner_sessions_.find(session);
+  const auto upstream = of_partner != partner_sessions_.end() ? of_partner->second.identity : session;
   auto headers = towards_peer(peer, {{"P-Asserted-Service", mcdata::icsi}, {"Accept", relay->accept}});
   // Clause 25.3 step 6): a Record-Route with this function's address in the SUBSCRIBE to a session.
   if (event_package == "conference") headers.push_back({"Record-Route", "<" + sip_.contact_target() + ";lr>"});
   relay->upstream_dialog = sip_.subscribe(
-      session.empty() ? peers_.at(peer).service_uri : session, event_package, static_cast<unsigned>(expires),
+      upstream.empty() ? peers_.at(peer).service_uri : upstream, event_package, static_cast<unsigned>(expires),
       std::move(headers),
       [this, weak = std::weak_ptr<SubscriptionRelay>(relay), id = request.transaction_id,
        session](const SipResponse &answer) {
@@ -244,6 +249,8 @@ SipResponse DataServer::relay_affiliation_subscribe(const SipMessage &request, c
 SipResponse DataServer::relay_group_subscribe(const SipMessage &request, const User &user,
                                               const std::string &event_package) {
   std::string group;
+  // A session of a partner system, by the identity this server gave it (session_alias).
+  const auto session = partner_sessions_.find(request.request_uri);
   if (const auto *info_part = part(request, mcdata::info_mime)) group = mcdata::parse_info(info_part->body).request_uri;
   if (event_package == "presence")
     if (const auto document = group_document(group);
@@ -254,7 +261,10 @@ SipResponse DataServer::relay_group_subscribe(const SipMessage &request, const U
     expires = std::min<std::uint64_t>(std::strtoull(std::string(*value).c_str(), nullptr, 10), expires);
   else if (event_package == "presence")
     expires = 3600; // the package's default (RFC 3856 section 6.4), which clause 8.3.3.9 step 3) refuses with 423
-  return relay_affiliation_subscribe(request, user.id, group, controller_for(group), expires, user.sip, event_package);
+  const auto controller = session != partner_sessions_.end() ? session->second.peer : controller_for(group);
+  if (!peers_.contains(controller))
+    return reject(404, "142 unable to determine the controlling function", user.id, "group-subscription");
+  return relay_affiliation_subscribe(request, user.id, group, controller, expires, user.sip, event_package);
 }
 
 //------------------------------------------------------------------------------
@@ -540,6 +550,11 @@ std::optional<SipResponse> DataServer::affiliation_target(const mcdata::Info &in
 SipResponse DataServer::forward_affiliation_publish(const SipMessage &request, const std::string &originator,
                                                     mcdata::Info info, const std::string &peer) {
   const auto target = info.request_uri;
+  if (by_id(originator) && by_id(originator)->peer.empty() &&
+      partner_affiliation_refused(originator, peer, may_request_affiliation)) {
+    event("mcdata_affiliation_change_rejected", {{"user_id", originator}, {"target", target}, {"status", 403}});
+    return reject(403, "", originator, "affiliation");
+  }
   info.calling_user = originator;
   info.client_id.clear();
   info.access_token.clear();
@@ -655,6 +670,7 @@ SipResponse DataServer::negotiated_affiliation(const SipMessage &request, const 
   for (const auto &body : parts_of(request))
     if (body.content_type != mcdata::info_mime && body.content_type != signed_mime) parts.push_back(body);
   if (route.kind == AffiliationRoute::Kind::to_peer) {
+    if (partner_affiliation_refused(originator, route.peer, may_recommend_affiliation)) return refused(403);
     const auto [type, body] = message_body(parts, "mcdata-" + random_id());
     event("mcdata_negotiated_affiliation_relayed",
           {{"user_id", originator}, {"target", target}, {"server", route.peer}});

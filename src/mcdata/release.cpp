@@ -436,6 +436,9 @@ void DataServer::media_released(const std::string &dialog) {
   if (!leaving) return;
   media_.erase(dialog);
   event("mcdata_media_session_released", {{"dialog", dialog}, {"owner", leaving->owner}, {"key", leaving->key}});
+  // A standalone SDS the sender gives up before sending it: the user of a partner system invited for it is released.
+  if (const auto &invited = leaving->recipient_dialog; leaving->key.empty() && !invited.empty() && media_.erase(invited))
+    pending_.push_back([this, invited] { end_media_leg(invited); });
   if (leaving->key.empty()) return;
   std::size_t remaining = 0;
   for (const auto &[other_dialog, other] : media_)

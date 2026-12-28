@@ -110,7 +110,7 @@ std::string DataServer::relay_media_offer(const std::shared_ptr<DialogRelay> &re
   // (expect_peer, or connect).
   auto config = tls;
   if (config) config->expected_name = config->expected_fingerprint = {};
-  const auto address = media_address();
+  const auto address = media_address(from_client ? relay->peer : std::string{});
   auto &other = from_client ? *relay->controller_endpoint : *relay->client_endpoint;
   auto &own = from_client ? relay->media->controller_own : relay->media->client_own;
   const auto local = other.listen(address, relay->media->callbacks(!from_client), config ? &*config : nullptr);
@@ -137,7 +137,7 @@ std::string DataServer::relay_media_answer(const std::shared_ptr<DialogRelay> &r
   auto &offerer_own = from_client ? relay->media->controller_own : relay->media->client_own;
   if (!offerer_own.path.empty()) return relay_sdp(sdp, offerer_own); // answered already (a reliable 183)
   answered = parse_msrp_sdp(sdp);
-  const auto address = media_address();
+  const auto address = media_address(from_client ? relay->peer : std::string{});
   const auto answered_uri = msrp::parse_uri(answered.path), offerer_uri = msrp::parse_uri(offerer.path);
   const auto hops = [](const msrp::Uri &uri) {
     std::vector<msrp::Uri> path{uri};

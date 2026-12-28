@@ -43,8 +43,8 @@ SipResponse DataServer::sds(const SipMessage &sip_request, const User &sender, m
   std::vector<const User *> targets;
 
   // TS 24.282 clause 9.2.2.2.1 step 2c: the PCK of a one-to-one SDS travels to the recipient unchanged.
-  if (const auto *key = part(sip_request, "application/mikey"); key && request == "one-to-one-sds")
-    binary.push_back(*key);
+  const auto *key = part(sip_request, "application/mikey");
+  if (key && request == "one-to-one-sds") binary.push_back(*key);
   if (request == "one-to-one-sds") {
     if (auto rejected = sds_one_to_one(sip_request, sender, info, request, policy, size, targets))
       return *rejected;
@@ -61,6 +61,19 @@ SipResponse DataServer::sds(const SipMessage &sip_request, const User &sender, m
   sent.group = info.calling_group;
   sent.deadline = monotonic_ms() + disposition_wait_ms();
   sent.disposition = signalling_message.disposition;
+  if (request == "one-to-one-sds") {
+    if (key)
+      if (auto redirected = kms_redirected(key->body, sender, targets.front()->id)) return *redirected;
+    if (is_partner(targets.front()->peer)) {
+      sent.recipients.insert(targets.front()->id);
+      if (signalling_message.disposition != mcdata::DispositionRequest::None)
+        dispatched_[mcdata::uuid_text(signalling_message.message)] = sent;
+      event("mcdata_sds_to_partner", {{"user_id", sender.id},
+                                      {"target", targets.front()->id},
+                                      {"message_id", mcdata::uuid_text(signalling_message.message)}});
+      return sds_to_partner(sip_request, sender, *targets.front(), info, binary, signalling_message);
+    }
+  }
   for (const auto *target : targets) {
     if (const auto alias = called_aliases.find(target->id); alias != called_aliases.end())
       info.called_functional_alias = alias->second; // TS 24.282 clause 9.2.2.4.2 step 6A b-ii-D
@@ -164,7 +177,7 @@ std::optional<SipResponse> DataServer::sds_one_to_one(const SipMessage &sip_requ
   }
 
   // TS 24.282 clause 9.2.2.3.2 steps 2 to 3a: the terminating user's binding and incoming list.
-  const auto *callee = by_id(target);
+  const auto *callee = target_user(target);
   if (!callee) return reject(404, "", sender.id, request.c_str());
   Json callee_policy;
   try {

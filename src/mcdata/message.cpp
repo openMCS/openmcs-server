@@ -107,8 +107,8 @@ SipResponse DataServer::message_from(const SipMessage &sip_request, User &user) 
   if (!info.calling_user.empty() && info.calling_user != user.id) return reject(403, "", user.id, "message");
   const auto type = mcdata::message_type(signalling->body);
   // TS 24.282 clauses 9.2.2.2.1 and 10.2.4.2.1: a group request names the client it comes from, checked below for a
-  // combined server and here by a participating one, where the client is bound, before it passes the request on.
-  if (participating_only() &&
+  // combined server and here by the participating function, where the client is bound, before it passes the request on.
+  if (user.peer.empty() && (participating_only() || !controller_of_request(info, type, {}).empty()) &&
       (info.request_type == "group-sds" || info.request_type == "ad-hoc-group-sds" ||
        info.request_type == "group-fd") &&
       info.client_id != user.client)

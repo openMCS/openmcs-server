@@ -258,7 +258,8 @@ Partner *Gateway::admit(Side side, const SipMessage &message, SipResponse &refus
   } catch (const std::exception &) {
     // no single identity: refused below
   }
-  if (const auto reason = partner_request_refusal(partner->peer, asserted, service_info(message, service_),
+  const auto info = service_info(message, service_);
+  if (const auto reason = partner_request_refusal(partner->peer, asserted, info.calling_user, info.calling_group,
                                                   regroup_request(message, service_))) {
     refusal = refuse(side, message, 403, *reason);
     return nullptr;

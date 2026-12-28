@@ -311,6 +311,7 @@ SipResponse DataServer::pre_session_adhoc(const SipMessage &request, const User 
   waiting.status_code = 100;
   waiting.deferred = true;
   if (participating_only()) {
+    pre->relay_peer = controller_;
     pre_session_relay(pre, std::move(invite), request_type);
     return waiting;
   }

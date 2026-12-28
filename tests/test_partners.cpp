@@ -90,6 +90,21 @@ void Clause_10_14_Partners() {
 }
 
 //------------------------------------------------------------------------------
+// The MCData server's partners: the profile of their users in the form of its own users' ("mcdata"), less what is
+// configured.
+void Clause_10_14_MCDataPolicy() {
+  const auto partners = configured_partners({{"partners",
+                                              {{"b.test",
+                                                {{"host", "127.0.0.1"},
+                                                 {"service_uri", "sip:mcdata@b.test"},
+                                                 {"user_policy", {{"emergency_group", false}}}}}}}},
+                                            "a.test", false, Service::mcdata);
+  const auto &policy = partners.at("b.test").user_policy;
+  assert(policy.at("transmit_data") == true && policy.at("emergency_alert") == true && policy.at("adhoc") == true);
+  assert(policy.at("emergency_group") == false && !policy.contains("group_call"));
+}
+
+//------------------------------------------------------------------------------
 // TS 23.280 clause 10.14: a partner asserts its server's PSI and speaks for its own users, or for the members of a
 // group homed there.
 void Clause_10_14_RequestRefusal() {
@@ -97,15 +112,15 @@ void Clause_10_14_RequestRefusal() {
   const auto &partner = partners.at("b.test");
   McpttInfo info;
   info.calling_user = "sip:bob@b.test";
-  assert(!partner_request_refusal(partner, "sip:mcptt@b.test", info));
-  assert(partner_request_refusal(partner, "sip:mcptt@a.test", info));
-  assert(partner_request_refusal(partner, "", info));
+  assert(!partner_request_refusal(partner, "sip:mcptt@b.test", info.calling_user, info.calling_group));
+  assert(partner_request_refusal(partner, "sip:mcptt@a.test", info.calling_user, info.calling_group));
+  assert(partner_request_refusal(partner, "", info.calling_user, info.calling_group));
   info.calling_user = "sip:alice@a.test";
-  assert(partner_request_refusal(partner, "sip:mcptt@b.test", info));
+  assert(partner_request_refusal(partner, "sip:mcptt@b.test", info.calling_user, info.calling_group));
   info.calling_group = "sip:shared@a.test";
-  assert(partner_request_refusal(partner, "sip:mcptt@b.test", info));
+  assert(partner_request_refusal(partner, "sip:mcptt@b.test", info.calling_user, info.calling_group));
   info.calling_group = "sip:shared@b.test";
-  assert(!partner_request_refusal(partner, "sip:mcptt@b.test", info));
+  assert(!partner_request_refusal(partner, "sip:mcptt@b.test", info.calling_user, info.calling_group));
   // TS 24.379 clause 16: a regroup request names the user who asked, of either system.
   info.calling_group.clear();
   SipMessage message;
@@ -114,8 +129,8 @@ void Clause_10_14_RequestRefusal() {
   assert(!regroup_request(message, mcptt_service));
   message.parts.push_back({regroup_mime_of(mcptt_service), ""});
   assert(regroup_request(message, mcptt_service) && !regroup_request(message, mcvideo_service));
-  assert(!partner_request_refusal(partner, "sip:mcptt@b.test", info, true));
-  assert(partner_request_refusal(partner, "sip:mcptt@a.test", info, true));
+  assert(!partner_request_refusal(partner, "sip:mcptt@b.test", info.calling_user, info.calling_group, true));
+  assert(partner_request_refusal(partner, "sip:mcptt@a.test", info.calling_user, info.calling_group, true));
   message.method = "INVITE";
   assert(!regroup_request(message, mcptt_service));
 }
@@ -149,6 +164,7 @@ void OneGateway() {
 int main() {
   Section_19_1_UriDomain();
   Clause_10_14_Partners();
+  Clause_10_14_MCDataPolicy();
   Clause_10_14_RequestRefusal();
   MediaAddress();
   OneGateway();

@@ -57,6 +57,9 @@ FunctionalAliasStatus alias_users_status(const std::string &alias, const std::ve
 //------------------------------------------------------------------------------
 // Helper: the active MCData user profile (TS 24.484) subset served by the CMS (see MCDataPolicy in the CMS).
 Json DataServer::profile(const std::string &mcdata_id) {
+  // Only the partner system knows its users' profiles, which it has applied: partner_user_policy.
+  if (const auto partner = partner_of(mcdata_id); !partner.empty())
+    return {{"mcdata_id", mcdata_id}, {"mcdata", peers_.at(partner).user_policy}};
   const auto user = internal("cms", "/internal/user?mcdata_id=" + url_encode(mcdata_id) +
                                         active_profile_query(served_by_id(users_, mcdata_id, false), std::time(nullptr)));
   if (user.value("mcdata_id", "") != mcdata_id) throw std::runtime_error("MCData user profile unavailable");

@@ -38,9 +38,59 @@ std::string uri_domain(const std::string &uri) {
 }
 
 //------------------------------------------------------------------------------
+// The user profile of a partner's users. MCPTT and MCVideo: in a group call the group document decides (the partner has
+// checked TS 24.379 clauses 6.3.2.1.8.1 and 6.3.2.1.8.2). Likewise the requests about another user, which name the right
+// in the requester's own profile: remotely initiated group calls, private call transfer and forwarding (clauses
+// 10.1.5.3.1, 11.1.8.3.1 and 11.1.9.3.1) and another user's affiliations (clause 9.2.2.2). Whether a user may take part
+// in an ad hoc group call is checked there (clause 17.3.2.1.2 step 6), and so are the rights in the call or the emergency
+// alert of this system it has been brought into (adhoc_right_refused). MCData: likewise by TS 24.282 clauses 11.1 and
+// 6.2.8.1; its user's one-to-one lists and size limits are the partner's to apply (clause 9.2.2.3.1 step 7).
+Json partner_user_policy(Service service) {
+  if (service == Service::mcdata)
+    return {{"transmit_data", true},
+            {"adhoc", true},
+            {"adhoc_participation", true},
+            {"emergency_group", true},
+            {"emergency_group_cancel", true},
+            {"imminent_peril", true},
+            {"imminent_peril_cancel", true},
+            {"emergency_private", true},
+            {"emergency_private_any", true},
+            {"emergency_private_cancel", true},
+            {"emergency_alert", true},
+            {"alert_cancel", true},
+            {"request_affiliated_groups", true},
+            {"recommend_affiliation", true},
+            {"affiliate_others", true},
+            {"functional_alias_takeover", true}};
+  return {{"request_affiliated_groups", true},
+          {"recommend_affiliation", true},
+          {"affiliate_others", true},
+          {"functional_alias_takeover", true},
+          {"functional_alias_query", true},
+          {"adhoc_call",
+           {{"participation", true},
+            {"allow", true},
+            {"emergency", true},
+            {"imminent", true},
+            {"modify", true},
+            {"alert_cancel", true},
+            {"alert_participants", true}}},
+          {"private_call", {{"transfer", true}, {"transfer_any", true}, {"forward_manual", true}}},
+          {"group_call",
+           {{"remote_init", true},
+            {"emergency", true},
+            {"emergency_cancel", true},
+            {"imminent", true},
+            {"imminent_cancel", true},
+            {"alert", true},
+            {"alert_cancel", true}}}};
+}
+
+//------------------------------------------------------------------------------
 // TS 23.280 clause 10.14: the partner systems of the configuration.
 PeerMap configured_partners(const Json &interconnection, const std::string &own_domain, bool disable_tls,
-                            bool mcvideo) {
+                            Service service) {
   PeerMap partners;
   const auto entries = interconnection.value("partners", Json::object());
   if (!entries.is_object()) throw std::runtime_error("interconnection.partners is an object");
@@ -48,7 +98,7 @@ PeerMap configured_partners(const Json &interconnection, const std::string &own_
     const auto domain = lower(name);
     if (domain.empty() || domain == lower(own_domain))
       throw std::runtime_error("an interconnection partner has a domain of its own: " + name);
-    auto partner = configured_peer(domain, entry, disable_tls, mcvideo);
+    auto partner = configured_peer(domain, entry, disable_tls, service == Service::mcvideo);
     // It controls its system's calls and groups; the requests it sends to this function's PSI are then also those of a
     // controlling function (psi_request_user).
     partner.controlling = true;
@@ -63,34 +113,7 @@ PeerMap configured_partners(const Json &interconnection, const std::string &own_
       partner.mutual_aid = ServicePeer::MutualAid::trusted;
     else if (aid != "none")
       throw std::runtime_error("the mutual_aid of partner " + name + " is none, groups or trusted");
-    // The partner has checked its user's profile (TS 24.379 clauses 6.3.2.1.8.1 and 6.3.2.1.8.2): in a group call the
-    // group document decides, unless user_policy says less. Likewise the requests about another user, which name the
-    // right in the requester's own profile: remotely initiated group calls, private call transfer and forwarding
-    // (clauses 10.1.5.3.1, 11.1.8.3.1 and 11.1.9.3.1) and another user's affiliations (clause 9.2.2.2). Whether a user
-    // may take part in an ad hoc group call is checked there (clause 17.3.2.1.2 step 6), and so are the rights in the
-    // call or the emergency alert of this system it has been brought into (adhoc_right_refused).
-    partner.user_policy = {{"request_affiliated_groups", true},
-                           {"recommend_affiliation", true},
-                           {"affiliate_others", true},
-                           {"functional_alias_takeover", true},
-                           {"functional_alias_query", true},
-                           {"adhoc_call",
-                            {{"participation", true},
-                             {"allow", true},
-                             {"emergency", true},
-                             {"imminent", true},
-                             {"modify", true},
-                             {"alert_cancel", true},
-                             {"alert_participants", true}}},
-                           {"private_call", {{"transfer", true}, {"transfer_any", true}, {"forward_manual", true}}},
-                           {"group_call",
-                            {{"remote_init", true},
-                             {"emergency", true},
-                             {"emergency_cancel", true},
-                             {"imminent", true},
-                             {"imminent_cancel", true},
-                             {"alert", true},
-                             {"alert_cancel", true}}}};
+    partner.user_policy = partner_user_policy(service);
     const auto policy = entry.value("user_policy", Json::object());
     if (!policy.is_object()) throw std::runtime_error("the user_policy of partner " + name + " is an object");
     partner.user_policy.merge_patch(policy);
@@ -117,10 +140,11 @@ std::string partner_of(const PeerMap &peers, const std::string &id) {
 //------------------------------------------------------------------------------
 // TS 23.280 clause 10.14 (a partner system vouches for its own users).
 std::optional<std::string> partner_request_refusal(const ServicePeer &partner, const std::string &asserted,
-                                                   const McpttInfo &info, bool of_regroup) {
+                                                   const std::string &calling_user, const std::string &calling_group,
+                                                   bool of_regroup) {
   if (asserted != partner.service_uri) return "a partner's request asserts the PSI of its server";
-  const bool own_group = !info.calling_group.empty() && uri_domain(info.calling_group) == partner.domain;
-  if (!info.calling_user.empty() && !of_regroup && !own_group && uri_domain(info.calling_user) != partner.domain)
+  const bool own_group = !calling_group.empty() && uri_domain(calling_group) == partner.domain;
+  if (!calling_user.empty() && !of_regroup && !own_group && uri_domain(calling_user) != partner.domain)
     return "a partner speaks for the users of its own domain";
   return std::nullopt;
 }

@@ -18,11 +18,11 @@ SipResponse DataServer::incoming(const SipMessage &request) {
   // peer that cannot be verified or decrypted under the SPK (unprotect_from_peer); a protected MCData Data signalling
   // body that cannot be opened is refused without a warning (TS 24.282 gives none, as from a client).
   if (!request.protection_error.empty() && request.source_address != core_address_ &&
-      !peer_at(peers_, request.source_address).empty()) {
+      !peer_of(request).empty()) {
     ++peer_refused_;
     const auto &error = request.protection_error;
     event("mcdata_peer_protection_refused",
-          {{"method", request.method}, {"peer", peer_at(peers_, request.source_address)}, {"reason", error}});
+          {{"method", request.method}, {"peer", peer_of(request)}, {"reason", error}});
     const char *warning = error.starts_with("139 ")   ? "139 integrity protection check failed"
                           : error.starts_with("140 ") ? "140 unable to decrypt XML content"
                                                       : "";
@@ -205,7 +205,8 @@ SipResponse DataServer::dispatch(const SipMessage &request) {
           relay->second->originator == user->id)
         return relayed_affiliation_resubscribe(request, relay->second);
       if (event_name == "conference")
-        return participating_only() ? relay_group_subscribe(request, *user, "conference")
+        return participating_only() || partner_sessions_.contains(request.request_uri)
+                                    ? relay_group_subscribe(request, *user, "conference")
                                     : conference_subscribe(request, *user);
       if (event_name != "presence") {
         response.status_code = 489;
@@ -220,8 +221,8 @@ SipResponse DataServer::dispatch(const SipMessage &request) {
           return alias_status_subscribe(request, user->id, {});
       // TS 24.282 clause 8.3.3.9: a subscription to group dynamic data, initial or in its dialog.
       if (is_gdd_subscribe(request))
-        return participating_only() ? relay_group_subscribe(request, *user, "presence")
-                                    : gdd_subscribe(request, *user);
+        return participating_only() || gdd_of_partner(request) ? relay_group_subscribe(request, *user, "presence")
+                                                               : gdd_subscribe(request, *user);
       // An initial SUBSCRIBE targets the PSI; an in-dialog one the server's contact.
       if (request.request_uri != service_uri_ && request.dialog_id != user->subscription &&
           !other_affiliation_subscriptions_.find(request.dialog_id) &&

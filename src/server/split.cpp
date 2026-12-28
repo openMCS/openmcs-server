@@ -121,7 +121,7 @@ void McServer::PartsGlue::peer_affiliation(const std::string &id, const std::str
 // server with both functions takes them: a partner's request may be for either.
 void McServer::partners_setup(const Json &service, bool disable_tls) {
   auto partners = configured_partners(service.value("interconnection", Json::object()), uri_domain(session_service_),
-                                      disable_tls, svc_.service == Service::mcvideo);
+                                      disable_tls, svc_.service);
   if (!partners.empty() && role_ != "both") throw std::runtime_error("interconnection needs the role both");
   // Who has migrated, kept over a restart ("state_file"; without one it is lost with the process).
   migration_.open(service.value("interconnection", Json::object()).value("state_file", std::string{}));
@@ -193,8 +193,9 @@ bool McServer::partner_request_refused(const SipMessage &message, const std::str
       (peer_alias_subscriptions_.contains(message.dialog_id) || affiliation_subscriptions_.find(message.dialog_id) ||
        gdd_subscriptions_.contains(message.dialog_id)))
     return false;
-  const auto refusal = partner_request_refusal(peers_.at(peer), header_uri(asserted_identity(message)),
-                                               message_info(message, svc_), regroup_request(message, svc_));
+  const auto info = message_info(message, svc_);
+  const auto refusal = partner_request_refusal(peers_.at(peer), header_uri(asserted_identity(message)), info.calling_user,
+                                               info.calling_group, regroup_request(message, svc_));
   if (!refusal) return false;
   response.status_code = 403;
   event("partner_request_refused", {{"partner", peer}, {"method", message.method}, {"reason", *refusal}});

@@ -4,8 +4,7 @@
 
 // The KMS of a user of this domain (TS 33.180 clause 5.2.8.2.3 Case D: the KMS URIs "supported by the domain based on
 // the user's (IDRr) current state") from a site configuration document, and whether an I_MESSAGE's receiver KMS is
-// that one. Used by the MCPTT and MCVideo servers (McServer::user_kms_uri, McServer::kms_redirect); free of server
-// state, so that the unit tests reach it.
+// that one. Used by the MCPTT, MCVideo and MCData servers; free of server state, so that the unit tests reach it.
 //
 // Specifications: TS 33.180 V19.4.0 (Rel-19), TS 24.484 V19.6.0 (Rel-19).
 #pragma once
@@ -46,5 +45,18 @@ inline std::optional<std::string> site_user_kms(const nlohmann::json &site, std:
 inline bool kms_redirect_needed(std::string_view receiver_kms, std::string_view user_kms) {
   return !receiver_kms.empty() && !user_kms.empty() && receiver_kms != user_kms;
 }
+
+//------------------------------------------------------------------------------
+// The KMS of a user of this domain from the site configuration document that security.user_kms_file names, read at each
+// request so that it may change at any time; std::nullopt (this server's own Home KMS) when the document, the user or its
+// kms_uri is absent. How an MC server knows it is left to the domain by the specifications.
+std::optional<std::string> configured_user_kms(const nlohmann::json &security, std::string_view id_claim,
+                                               std::string_view id);
+
+//------------------------------------------------------------------------------
+// TS 33.180 clause 5.2.8.2.3 Case D and annex D.4: the KMS Redirect Response (its XML) of the server creator for an
+// I_MESSAGE whose receiver KMS (IDRkmsr) is not user_kms, or nothing. The initiator's KMS is left open (ANY).
+std::optional<std::string> kms_redirect_document(const std::string &mikey, const std::string &user_kms,
+                                                 const std::string &creator);
 
 } // namespace mcx

@@ -451,7 +451,7 @@ SipResponse DataServer::change_affiliations(const SipMessage &request, const mcd
 // TS 24.282 clause 8.3.2.3 steps 14 to 17 (and the candidate lists of clauses 8.3.2.12 and 8.3.2.15): the MCData group
 // information entries of the user's client (set_affiliation_entries): a group new to it "affiliating", one left
 // "deaffiliating". A function that owns the groups decides at once (clause 8.3.2.7: "affiliated", and the entries left
-// are gone); at a participating function the entries wait for the answer to the PUBLISH of clause 8.3.2.6
+// are gone); at a participating function, and for a group of a partner system, the entries wait for the answer to the PUBLISH of clause 8.3.2.6
 // (registration_confirmed, registration_refused).
 void DataServer::set_groups(User &user, const std::set<std::string> &groups, const std::string &publication) {
   const auto previous = user.groups;
@@ -459,7 +459,8 @@ void DataServer::set_groups(User &user, const std::set<std::string> &groups, con
   set_affiliation_entries(user, groups, now, publication);
   if (!participating_only()) {
     std::vector<std::string> all;
-    for (const auto &[group, entry] : user.entries) all.push_back(group);
+    for (const auto &[group, entry] : user.entries)
+      if (controller_for(group).empty()) all.push_back(group);
     for (const auto &group : all) affiliation_outcome(user, group, groups.contains(group), now);
   }
   for (const auto &group : groups)
@@ -502,7 +503,8 @@ bool DataServer::begin_alert_affiliation(User &user, const std::string &group, s
     refused = reject(486, "102 too many simultaneous affiliations", user.id, "emergency-alert");
     return false;
   }
-  if (!participating_only()) return false; // by the alert itself, once authorised (emergency_alert)
+  // By the alert itself, once authorised (emergency_alert), where the group is controlled here.
+  if (!participating_only() && controller_for(group).empty()) return false;
   user.entries[group] = {AffiliationState::affiliating,
                          static_cast<std::int64_t>(std::time(nullptr)) + static_cast<std::int64_t>(max_expires_s),
                          {},

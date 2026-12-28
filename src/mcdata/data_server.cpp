@@ -306,6 +306,7 @@ DataServer::DataServer(Json cfg, bool disable_tls)
     throw std::runtime_error("a participating MCData server needs mcdata.controller");
   if (!controller_.empty() && (!peers_.contains(controller_) || !peers_.at(controller_).controlling))
     throw std::runtime_error("mcdata.controller is not a configured controlling server");
+  partners_setup(mcdata, disable_tls);
   status_ = {{"sip_transport", disable_tls ? "tcp" : "tls"},
              {"instance_id", random_id()},
              {"role", "mcdata-server"},

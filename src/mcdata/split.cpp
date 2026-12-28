@@ -56,7 +56,13 @@ std::string requested_icsi(const std::vector<SipHeader> &headers) {
 // Helper: the configured peer a request came from (directly, not through the SIP core), or empty.
 std::string DataServer::peer_of(const SipMessage &request) const {
   if (peers_.empty() || request.source_address == core_address_) return {};
-  return peer_at(peers_, request.source_address);
+  return peer_at(peers_, request.source_address, get_header(request.headers, "P-Asserted-Identity"));
+}
+
+//------------------------------------------------------------------------------
+// The same for the protection of a message: the peer it is sent to or comes from.
+std::string DataServer::peer_of(const SipTransmission &transmission) const {
+  return peer_at(peers_, transmission.address, get_header(transmission.headers, "P-Asserted-Identity"));
 }
 
 //------------------------------------------------------------------------------
@@ -134,12 +140,14 @@ void DataServer::withdraw_affiliations(const User &user) {
 // for a user served here (the terminating participating function) or of a user the peer serves (the controlling
 // function), or a request within a dialog (dispatch).
 SipResponse DataServer::peer_request(const SipMessage &request, const std::string &peer) {
+  if (auto refused = partner_refused(request, peer)) return *refused;
   const bool presence = get_header(request.headers, "Event") == "presence";
   const auto *peer_info = request.method == "MESSAGE" || presence ? part(request, mcdata::info_mime) : nullptr;
   const auto named = peer_info ? mcdata::parse_info(peer_info->body) : mcdata::Info{};
   // TS 24.282 clauses 17.2.2B, 17.2.3.3 and 17.2.4.2: a location configuration, a location request or a report from
   // another participating function (not the location of an alert).
-  if (request.method == "MESSAGE" && !named.alert && !named.adhoc_alert)
+  // The location of users is not exchanged with a partner system.
+  if (request.method == "MESSAGE" && !named.alert && !named.adhoc_alert && !is_partner(peer))
     if (auto handled = location_.from_peer(request, peer)) return *handled;
   // TS 24.282 clauses 23.2.2.4, 23.2.2.5, 23.3.2.4 and 23.3.2.5: the controlling function's notice of a regroup.
   if (request.method == "MESSAGE" && participating_only())
@@ -209,11 +217,13 @@ SipResponse DataServer::peer_request(const SipMessage &request, const std::strin
     if (const auto *copy = part(request, store_copy_mime)) return peer_store_copy(request, peer, *copy);
   // A participating function only terminates; a controlling one only originates; a combined one with peers terminates
   // what names a user it serves in <mcdata-request-uri>.
+  // A partner's one-to-one communication is controlled there: it can only be for a user of this system.
   bool terminating = participating_only();
   if (role_ == "both")
     if (const auto *info_part = part(request, mcdata::info_mime)) {
-      const auto *user = by_id(mcdata::parse_info(info_part->body).request_uri);
-      terminating = user && user->peer.empty();
+      const auto info = mcdata::parse_info(info_part->body);
+      const auto *user = by_id(info.request_uri);
+      terminating = (user && user->peer.empty()) || (is_partner(peer) && info.request_type.starts_with("one-to-one-"));
     }
   return terminating ? peer_terminating(request, peer) : peer_originating(request, peer);
 }
@@ -250,6 +260,7 @@ SipResponse DataServer::peer_terminating(const SipMessage &request, const std::s
   // TS 24.282 16.2.2.3 p1 2), 3); TS 24.282 16.2A.2.2 p2 2), 3); TS 24.282 16.2A.2.3 p1 2), 3); TS 24.282 16.2A.2.6
   // p1 2), 3); TS 24.282 24.3.2.1.2 p1 3), 4): the binding of the user named in <mcdata-request-uri>, else 404.
   if (!target || !target->peer.empty()) return reject(404, "", info.request_uri, "from a peer");
+  if (auto refused = partner_caller_refused(*target, peer, info)) return *refused;
   if (request.method == "INVITE") return relay_invite_to_client(request, peer, *target);
   std::vector<BodyPart> binary, location;
   for (const auto &body : request.parts)
@@ -381,18 +392,35 @@ SipResponse DataServer::relayed_answer(const SipResponse &response) {
 std::optional<SipResponse> DataServer::relay_message(const SipMessage &request, const User &user,
                                                      const mcdata::Info &info, mcdata::MessageType type,
                                                      const std::set<std::string> &tried) {
-  if (!participating_only()) return std::nullopt;
+  // A user served by a peer is passed on by that peer only; this server is then the controlling function.
+  if (!user.peer.empty()) return std::nullopt;
+  std::string target;
+  if (const auto *resources = part(request, resource_lists_mime)) try {
+      target = parse_private_call_target(resources->body);
+    } catch (const std::exception &) {
+      // A list of several (an ad hoc group) names no one user.
+    }
+  auto controller = controller_of_request(info, type, target);
   // TS 24.282 clause 10.2.4.3.1 step 4): <mcdata-controller-psi> of an FD request names the controlling function.
-  auto controller = type == mcdata::MessageType::FdSignalling ? controller_of(info.controller_psi)
-                                                              : controller_for(info.request_uri);
+  if (type == mcdata::MessageType::FdSignalling && !is_partner(controller) && participating_only())
+    controller = controller_of(info.controller_psi);
+  if (controller.empty() && !participating_only()) return std::nullopt; // controlled here
   if (controller.empty())
     return reject(404, "142 unable to determine the controlling function", user.id, "relay");
-  if (tried.contains(controller)) // the next controlling server for a regroup
+  if (tried.contains(controller) && !is_partner(controller)) // the next controlling server for a regroup
     for (const auto &[name, peer] : peers_)
       if (peer.controlling && !tried.contains(name)) controller = name;
   std::vector<BodyPart> parts;
   try {
+    const bool data = type == mcdata::MessageType::SdsSignalling || type == mcdata::MessageType::FdSignalling;
+    std::optional<std::size_t> size;
+    if (const auto *payload = part(request, mcdata::payload_mime); payload && !payload->body.empty())
+      size = static_cast<std::uint8_t>(payload->body[0]) & 0x40 ? payload->body.size()
+                                                               : payload_size(mcdata::decode_data_payload(payload->body));
+    if (auto refused = partner_right_missing(user, controller, info, data, size)) return *refused;
     parts = relayed_parts(request, user);
+  } catch (const GroupDocumentUnavailable &) {
+    throw;
   } catch (const std::exception &) {
     return reject(403, "199 expected MIME bodies not in the request", user.id, "relay");
   }
@@ -412,11 +440,12 @@ std::optional<SipResponse> DataServer::relay_message(const SipMessage &request, 
           // goes to another one.
           const auto *regroup_part = part(copy, features::regroup_mime);
           const auto regroup = regroup_part ? parse_regroup(regroup_part->body, mcdata_service) : Regroup{};
-          if (response.status_code == 480 && regroup.action == "create" && found != users_.end()) {
+          if (response.status_code == 480 && regroup.action == "create" && found != users_.end() &&
+              !is_partner(controller)) {
             auto again = tried;
             again.insert(controller);
             for (const auto &[name, other] : peers_)
-              if (other.controlling && !again.contains(name)) {
+              if (other.controlling && other.domain.empty() && !again.contains(name)) {
                 (void)relay_message(copy, found->second, info, type, again);
                 return;
               }
@@ -455,10 +484,13 @@ std::optional<SipResponse> DataServer::relay_message(const SipMessage &request, 
 }
 
 //------------------------------------------------------------------------------
-// Helper: the controlling server of a group: the one managing the regroup, else the configured one.
+// Helper: the controlling server of a group: the one managing the regroup, the partner whose system it is homed in, else
+// the configured one; empty when that is this server.
 std::string DataServer::controller_for(const std::string &group) const {
   const auto regroup = regroup_controllers_.find(group);
-  return regroup != regroup_controllers_.end() && peers_.contains(regroup->second) ? regroup->second : controller_;
+  if (regroup != regroup_controllers_.end() && peers_.contains(regroup->second)) return regroup->second;
+  const auto partner = partner_of(group);
+  return partner.empty() ? controller_ : partner;
 }
 
 //------------------------------------------------------------------------------
@@ -518,6 +550,13 @@ void DataServer::store_relayed(const SipMessage &request, const User &user, cons
 SipResponse DataServer::relay_invite(const SipMessage &request, const User &user, const mcdata::Info &info) {
   auto sdp = sdp_text(request.parts, request.content_type, request.body);
   if (sdp.empty()) return reject(403, "199 expected MIME bodies not in the request", user.id, "relay");
+  // The communication of a rejoin was joined before; its controlling function is that of the session identity.
+  const auto rejoined = partner_sessions_.find(request.request_uri);
+  const auto controller = rejoined != partner_sessions_.end() ? rejoined->second.peer
+                                                              : controller_of_request(info, {}, {});
+  if (!peers_.contains(controller))
+    return reject(404, "142 unable to determine the controlling function", user.id, "relay");
+  if (auto refused = partner_right_missing(user, controller, info, true)) return *refused;
   std::vector<BodyPart> parts;
   try {
     parts = relayed_parts(request, user);
@@ -531,10 +570,10 @@ SipResponse DataServer::relay_invite(const SipMessage &request, const User &user
   // for the controlling function's Resource-Priority correction (relay_early_answer).
   if (supports_reliable_provisional(request.headers)) headers.push_back({"Supported", "100rel"});
   auto relay = std::make_shared<DialogRelay>();
-  const auto controller = controller_for(info.request_uri);
   relay->client_dialog = request.dialog_id;
   relay->peer = controller;
   relay->user = user.id;
+  relay->info = info;
   relay->request_type = info.request_type;
   relay_level(*relay, info);
   try {
@@ -544,8 +583,9 @@ SipResponse DataServer::relay_invite(const SipMessage &request, const User &user
     return reject(488, "", user.id, "relay");
   }
   // TS 24.282 clause 24.3.4.1.1 (24.3.2.1.1 step 9): the Request-URI of a rejoin is the MCData session identity received.
-  const auto request_uri = session_key_of(request.request_uri).empty() ? peers_.at(controller).service_uri
-                                                                       : request.request_uri;
+  const auto request_uri = rejoined != partner_sessions_.end()              ? rejoined->second.identity
+                           : session_key_of(request.request_uri).empty() ? peers_.at(controller).service_uri
+                                                                          : request.request_uri;
   relay->peer_dialog = sip_.invite_sdp(
       request_uri, sdp, parts,
       [this, weak = std::weak_ptr<DialogRelay>(relay)](const SipResponse &answer) {
@@ -601,6 +641,13 @@ SipResponse DataServer::relay_invite_to_client(const SipMessage &request, const 
     return reject(480, "", target.id, "relay");
   }
   auto headers = passed_on_headers(request.headers);
+  auto contact = std::string(get_header(request.headers, "Contact"));
+  if (const auto start = contact.find('<'), end = contact.find('>');
+      is_partner(peer) && start != contact.npos && end != contact.npos && end > start) {
+    contact.replace(start + 1, end - start - 1, session_alias(peer, contact.substr(start + 1, end - start - 1)));
+    for (auto &header : headers)
+      if (header.name == "Contact" || header.name == "m") header.value = contact;
+  }
   if (const auto service = get_header(request.headers, "P-Asserted-Service"); !service.empty())
     headers.push_back({"P-Asserted-Service", std::string(service)});
   auto relay = std::make_shared<DialogRelay>();
@@ -650,7 +697,6 @@ SipResponse DataServer::relay_invite_to_client(const SipMessage &request, const 
   // mapped to the one received (the same, as the client has it) with the subservice's tags; "isfocus" where the clause
   // asks for it (ad hoc groups: clause 24.3.2.1.2 step 5) e)).
   response.uas_refresher = true;
-  const auto contact = std::string(get_header(request.headers, "Contact"));
   if (const auto start = contact.find('<'), end = contact.find('>'); start != contact.npos && end != contact.npos &&
                                                                      end > start) {
     response.contact_uri = contact.substr(start + 1, end - start - 1);
@@ -739,6 +785,7 @@ void DataServer::relay_answer(const std::shared_ptr<DialogRelay> &relay, const S
       }
       // TS 24.282 clause 6.3.7.1.23 steps 5 and 6: the MCData session identity, as focus, with its feature tags.
       pass_focus_contact(response, answer);
+      if (!toward_peer) answer.contact_uri = session_alias(relay->peer, answer.contact_uri);
     }
   } else if (response.content_type == mcdata::info_mime) {
     answer.content_type = response.content_type;
@@ -862,6 +909,15 @@ std::optional<SipResponse> DataServer::relay_in_dialog(const SipMessage &request
   std::erase_if(parts, [](const BodyPart &body) { return body.content_type.starts_with("application/sdp"); });
   if (parts.empty() && sdp.empty() && !request.body.empty()) parts.push_back({request.content_type, request.body});
   if (request.method == "BYE") return relay_bye(request, relay, std::move(parts));
+  if (request.method == "INVITE" && !from_peer)
+    if (const auto *body = part(request, mcdata::info_mime)) try {
+        auto info = mcdata::parse_info(body->body);
+        if (info.request_uri.empty()) info.request_uri = relay->info.request_uri;
+        if (const auto *user = by_id(relay->user))
+          if (auto refused = partner_right_missing(*user, relay->peer, info, false)) return refused;
+      } catch (const std::exception &) {
+        // Unreadable: the controlling function refuses it.
+      }
   if (request.method == "INVITE")
     if (const auto *body = part(request, mcdata::info_mime)) try {
         relay_level(*relay, mcdata::parse_info(body->body));
@@ -1086,11 +1142,12 @@ std::vector<SipHeader> DataServer::PartsGlue::route_to(const std::string &peer, 
 const PeerMap &DataServer::PartsGlue::peer_table() const { return server_.peers_; }
 
 //------------------------------------------------------------------------------
-// TS 24.282 clause 8.3.2.6 step 1: the controlling function associated with a group: every group of a participating
-// function's users is controlled by its controller (mcdata.controller); a combined or controlling server controls its
-// own.
-std::string DataServer::PartsGlue::registration_group_controller(const std::string &) {
-  return server_.participating_only() ? server_.controller_ : std::string{};
+// TS 24.282 clause 8.3.2.6 step 1: the controlling function associated with a group: a partner's server for a group homed
+// there; every other group of a participating function's users is controlled by its controller (mcdata.controller); a
+// combined or controlling server controls its own.
+std::string DataServer::PartsGlue::registration_group_controller(const std::string &group) {
+  const auto partner = server_.partner_of(group);
+  return partner.empty() ? server_.controller_ : partner;
 }
 
 //------------------------------------------------------------------------------

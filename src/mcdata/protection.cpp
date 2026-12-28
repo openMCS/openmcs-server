@@ -194,7 +194,7 @@ bool DataServer::gms_subscription(const SipTransmission &transmission) const {
 std::vector<BodyPart> DataServer::sign_outgoing(const SipTransmission &transmission, std::vector<BodyPart> parts) {
   // TS 24.282 clauses 6.5.2.3.2 and 6.5.3.3.2 between MCData servers: to a configured peer under the SPK.
   if (transmission.address != core_address_) {
-    const auto peer = peer_at(peers_, transmission.address);
+    const auto peer = peer_of(transmission);
     if (peer.empty()) return parts;
     return protect_for_peer(std::move(parts), peers_.at(peer), service_uri_, between_servers_protection(),
                             peer_protection_rules(), peer_protection_counts_);
@@ -248,7 +248,7 @@ std::vector<BodyPart> DataServer::sign_outgoing(const SipTransmission &transmiss
 std::vector<BodyPart> DataServer::verify_incoming(const SipTransmission &transmission, std::vector<BodyPart> parts) {
   // TS 24.282 clauses 6.5.1.4 and 6.6.3.4 between MCData servers: from a configured peer under the SPK.
   if (transmission.address != core_address_) {
-    const auto peer = peer_at(peers_, transmission.address);
+    const auto peer = peer_of(transmission);
     if (peer.empty()) return parts;
     return unprotect_from_peer(std::move(parts), peers_.at(peer), peer_protection_rules(), peer_protection_counts_);
   }

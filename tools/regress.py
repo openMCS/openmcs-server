@@ -101,6 +101,9 @@ def interconnected(name, flags, scenarios, tags=()):
     return dict(lab(name, 'pair', flags, scenarios, ['mcptt', 'interconnect', *tags]), alone=True)
 
 
+# The scenarios of MCData between two interconnected systems.
+DATA = ['interconnect_data_private_scenario', 'interconnect_data_group_scenario']
+
 # The scenarios of MCVideo calls between two interconnected systems.
 VIDEO_CALLS = ['interconnect_video_private_scenario', 'interconnect_video_group_scenario']
 # Ad hoc calls, functional aliases, regroups and temporary groups; the last restarts clients and a server.
@@ -211,6 +214,13 @@ LABS = [
             ('-protected', KEYS + XML, ['mcvideo', 'protected']),
             ('-gateways-protected', ['--gateways'] + KEYS + XML, ['mcvideo', 'protected']),
         )
+    ),
+    interconnected('interconnect-data', ['--mcdata', '--mcdata-pre-established'], DATA, ['mcdata']),
+    interconnected(
+        'interconnect-data-protected',
+        ['--mcdata', '--mcdata-pre-established', '--sign-payloads', '--mcdata-adhoc-security'] + KEYS + XML,
+        DATA,
+        ['mcdata', 'protected'],
     ),
     interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario']),
     interconnected('interconnect-migration-gateways', ['--migration', '--gateways'], ['interconnect_migration_scenario']),

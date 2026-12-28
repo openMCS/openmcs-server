@@ -2,10 +2,11 @@
 # OpenMCS Licence Information : AGPL-3.0-or-later
 #
 
-"""One SIP MESSAGE to a partner's MCPTT or MCVideo server over mutual TLS, for interconnect_private_scenario.py: the request
+"""One SIP MESSAGE to a partner's MCPTT, MCVideo or MCData server over mutual TLS, for interconnect_private_scenario.py: the request
 as JSON on the standard input (service, host, certificate, target, asserted, calling, called), the final status code on the standard output.
 
-Specifications: RFC 3261, RFC 3325, TS 24.379 V19.7.0 annex F.1, TS 24.281 V19.6.0 annex F.1 (Rel-19).
+Specifications: RFC 3261, RFC 3325, TS 24.379 V19.7.0 annex F.1, TS 24.281 V19.6.0 annex F.1,
+TS 24.282 V19.7.0 annex D.1 (Rel-19).
 """
 
 import json
@@ -16,7 +17,7 @@ import sys
 
 request = json.load(sys.stdin)
 service = request['service']
-namespace = {'mcptt': 'mcpttInfo', 'mcvideo': 'mcvideoInfo'}[service]
+namespace = {'mcptt': 'mcpttInfo', 'mcvideo': 'mcvideoInfo', 'mcdata': 'mcdataInfo'}[service]
 info = (
     '<?xml version="1.0" encoding="UTF-8"?>\n'
     f'<{service}info xmlns="urn:3gpp:ns:{namespace}:1.0"><{service}-Params>'

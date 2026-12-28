@@ -11,6 +11,7 @@ Specifications: none; the scenarios name theirs.
 import argparse
 import json
 from pathlib import Path
+import secrets
 import subprocess
 import time
 
@@ -41,7 +42,7 @@ class InterconnectLab:
         self.lab = json.loads((self.directory / 'interconnect.json').read_text())
         # What of a system the other one reaches: its server, or with gateways its gateway server.
         server = f'{self.service}-server'
-        exchange = dict(mcptt='sip-exchange', mcvideo='video-exchange')[self.service]
+        exchange = dict(mcptt='sip-exchange', mcvideo='video-exchange', mcdata='data-exchange')[self.service]
         self.edge = (dict(service=f'{self.service}-gateway', name=exchange, uri=f'sip:{self.service}-gateway@')
                      if self.lab.get('gateways')
                      else dict(service=server, name=server, uri=f'sip:{self.service}@'))  # fmt: skip
@@ -312,3 +313,82 @@ class InterconnectVideoLab(InterconnectLab):
             json.dumps(outcome := self.video(user, 'last_call') or {}) != before
             and self.video(user, 'call_state', 'idle') == 'idle'
             and outcome.get('status') == code and warning in outcome.get('warning', '')))  # fmt: skip
+
+
+# ------------------------------------------------------------------------------
+class InterconnectDataLab(InterconnectLab):
+    """The same lab with --mcdata, for scenarios of MCData (TS 24.282): messages and files instead of speech."""
+
+    service = 'mcdata'
+    shown = tuple(f'mcdata_{key}' for key in (
+        'authorized', 'affiliations', 'last_result', 'media_result', 'media_session', 'notifications',
+        'media_notifications', 'last_krr', 'pck_kms', 'alert_state', 'alerts_received', 'alert_last_result',
+        'group_emergency_state', 'group_imminent_state', 'conference', 'pre_session')) + ('last_error',)  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def data(self, user, key, default=None):
+        """A field mcdata_<key> of the status of a user's client."""
+        return self.status(user).get(f'mcdata_{key}', default)
+
+    # ------------------------------------------------------------------------------
+    def ready(self):
+        """Every client of both systems is authorised and affiliated by MCData."""
+        self.wait(f'{len(self.users)} clients MCData authorized and affiliated in two systems',
+                  lambda: all(self.data(user, 'authorized') and self.data(user, 'affiliated')
+                              for user in self.users), 120)  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    @staticmethod
+    def unique(label):
+        """A text that no other message has."""
+        return f'{label}-{secrets.token_hex(4)}'
+
+    # ------------------------------------------------------------------------------
+    def with_text(self, user, key, text):
+        """The received messages of a list of the client's status that have this text (all of them without one)."""
+        return [entry for entry in self.data(user, key) or []
+                if text is None or any(payload.get('text') == text for payload in entry.get('payloads', []))]  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def inbox(self, user, text=None):
+        """The messages a user has received."""
+        return self.with_text(user, 'inbox', text)
+
+    # ------------------------------------------------------------------------------
+    def media_received(self, user, text=None):
+        """The messages a user has received over the media plane."""
+        return self.with_text(user, 'media_received', text)
+
+    # ------------------------------------------------------------------------------
+    def notified(self, user, message, sender):
+        """The types of the disposition notifications of another user a user has for a message."""
+        return [entry.get('type') for entry in self.data(user, 'notifications') or []
+                if entry.get('message_id') == message and entry.get('from') == self.ids[sender]]  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def send(self, label, user, command, code=202, warning=''):
+        """A message over the signalling plane, answered with this status code and Warning text; its Message ID. One sent
+        again after a KMS Redirect Response has a new one."""
+        before = {entry['message_id'] for entry in self.data(user, 'sent') or []}
+        self.command(user, command)
+
+        def answered():
+            last = self.data(user, 'last_result') or {}
+            return (last.get('message_id') not in before and last.get('status') == code
+                    and warning in last.get('warning', ''))  # fmt: skip
+
+        self.wait(label, answered)
+        return self.data(user, 'last_result')['message_id']
+
+    # ------------------------------------------------------------------------------
+    def send_media(self, label, user, target, text, code=200, warning=''):
+        """A message over the media plane, whose INVITE is answered with this status code and Warning text."""
+        before = (self.data(user, 'media_result') or {}).get('message_id')
+        self.command(user, f'sds-media {target} {text}')
+
+        def answered():
+            result = self.data(user, 'media_result') or {}
+            return (result.get('message_id') not in (None, before) and result.get('status') == code
+                    and warning in result.get('warning', ''))  # fmt: skip
+
+        self.wait(label, answered, 30)

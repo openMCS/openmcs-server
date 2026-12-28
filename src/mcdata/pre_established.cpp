@@ -555,7 +555,7 @@ void DataServer::pre_session_originate(const std::string &dialog, ReferEntry ent
                     {"Accept-Contact", "*;+g.3gpp.icsi-ref=\"" + url_encode(mcdata::sds_icsi) + "\";require;explicit"}};
   invite.parts = std::move(entry.body); // opened by pre_session_refer
   for (auto &body : location) invite.parts.push_back(std::move(body));
-  std::string request_type;
+  std::string request_type, controller;
   for (auto &part : invite.parts) {
     if (part.content_type != mcdata::info_mime) continue;
     try {
@@ -563,6 +563,7 @@ void DataServer::pre_session_originate(const std::string &dialog, ReferEntry ent
       request_type = info.request_type;
       // TS 24.282 clause 9.2.5.1.1: a group communication names the group in <mcdata-request-uri>.
       if (request_type.starts_with("group-") && info.request_uri.empty()) info.request_uri = entry.target;
+      controller = controller_of_request(info, {}, {});
       part.body = mcdata::info_xml(info);
     } catch (const std::exception &error) {
       return fail(error.what(), 400);
@@ -582,7 +583,8 @@ void DataServer::pre_session_originate(const std::string &dialog, ReferEntry ent
   // steps 11 to 14, pre_session_split.cpp).
   // Step 1 of clause 9.2.5.1.1: the header fields of the entry's URI (those a request to the controlling function
   // takes), with the REFER's Resource-Priority (clause 9.2.5.3.1.1 3B), 3D)) where the entry has none.
-  if (participating_only()) {
+  if (participating_only() || !controller.empty()) {
+    pre->relay_peer = controller;
     static const std::set<std::string> passed{"Resource-Priority", "Accept-Contact", "Reject-Contact", "Answer-Mode",
                                               "Priv-Answer-Mode"};
     for (const auto &header : entry.headers)
@@ -596,13 +598,37 @@ void DataServer::pre_session_originate(const std::string &dialog, ReferEntry ent
     media_.erase(dialog);
     return fail(error.what(), 500);
   }
+  if (const auto leg = media_session(dialog); leg && leg->awaiting_answer) {
+    // A user of a partner system is invited first (media_invite_one_recipient): its answer decides.
+    pre_session_attach(*pre, leg);
+    pre->answered = [this, dialog, request_type, target = entry.target](const SipResponse &final_answer) {
+      pre_session_begun(dialog, request_type, target, final_answer);
+    };
+    return;
+  }
+  pre_session_begun(dialog, request_type, entry.target, answer);
+}
+
+//------------------------------------------------------------------------------
+// TS 24.282 clause 9.2.5.2.2.1, the final response to the INVITE of pre_session_originate: a 2xx, steps 1 and 2 a), or an
+// error response.
+void DataServer::pre_session_begun(const std::string &dialog, const std::string &request_type,
+                                   const std::string &target, const SipResponse &answer) {
+  const auto found = pre_sessions_.find(dialog);
+  if (found == pre_sessions_.end()) return;
+  const auto pre = found->second;
   const auto leg = media_session(dialog);
   if (answer.status_code / 100 != 2 || !leg) {
     media_.erase(dialog);
-    return fail(std::string(get_header(answer.headers, "Warning")), answer.status_code);
+    event("mcdata_pre_communication_failed", {{"user_id", pre->owner},
+                                              {"reason", std::string(get_header(answer.headers, "Warning"))},
+                                              {"status", answer.status_code}});
+    pre->communication.clear();
+    pre_session_reinvite(pre, "establish-fail", {}, "<" + pre->uri + ">" + subservice_tags("sds"));
+    return;
   }
   // TS 24.582 clause 12: the communication uses the session's MSRP media; the listener media_invite opened goes.
-  pre_session_attach(*pre, leg);
+  if (leg->endpoint != pre->endpoint) pre_session_attach(*pre, leg);
   leg->sdp = pre->sdp;
   pre->identity = answer.contact_uri.empty() ? session_identity(leg->key) : answer.contact_uri;
   mcdata::Info info;
@@ -615,7 +641,7 @@ void DataServer::pre_session_originate(const std::string &dialog, ReferEntry ent
   event("mcdata_pre_communication", {{"user_id", pre->owner},
                                      {"direction", "originating"},
                                      {"request_type", request_type},
-                                     {"target", entry.target},
+                                     {"target", target},
                                      {"identity", pre->identity},
                                      {"dialog", dialog}});
   // The client refusing the re-INVITE ends the communication; the session stays.

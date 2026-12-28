@@ -325,6 +325,33 @@ func TestGroupKeyGeneratedAtGroupCreation(test *testing.T) {
 }
 
 // ------------------------------------------------------------------------------
+// TS 33.180 clause 5.7.2: a member who leaves in any of the services leaves with a key that is no longer used: the
+// GMK is one for MCPTT, MCVideo and MCData. The order of the members is no change.
+func TestGroupKeyEpochFollowsMembersOfEachService(test *testing.T) {
+	dir, now := test.TempDir(), uint64(1700000000)
+	epoch := func(mcptt, mcvideo, mcdata []string) uint32 {
+		now += 10
+		group := Group{ID: "sip:g@example.org", Members: mcptt, MCVideo: &GroupMCVideo{Members: mcvideo}, MCData: &GroupMCData{Members: mcdata}}
+		record, err := groupKeyEpoch(dir, group, now, groupKeyLifetime)
+		if err != nil {
+			test.Fatal(err)
+		}
+		return record.ID
+	}
+	both, one := []string{"sip:a@example.org", "sip:b@example.org"}, []string{"sip:a@example.org"}
+	first := epoch(both, both, both)
+	if epoch(both, []string{both[1], both[0]}, both) != first {
+		test.Error("a new key for the same members")
+	}
+	second := epoch(both, one, both)
+	third := epoch(both, one, one)
+	fourth := epoch(one, one, one)
+	if second == first || third == second || fourth == third {
+		test.Errorf("no new key for a member who left: %d %d %d %d", first, second, third, fourth)
+	}
+}
+
+// ------------------------------------------------------------------------------
 // TS 33.180 clause 5.7.2: GKTP requests may come at once; the KMS client made by the first is shared without a
 // data race (run with -race).
 func TestGroupKeyRequestsShareKMSClient(test *testing.T) {

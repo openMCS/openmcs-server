@@ -34,7 +34,7 @@ func TestPartnerSystems(t *testing.T) {
 
 // ------------------------------------------------------------------------------
 // TS 24.379 clause 9A.2.2.3.3: a functional alias may name users of a partner system, who activate it from there, but
-// no unknown user of this system or of a system that is no partner.
+// no unknown user of this system or of a system that is no partner. TS 24.281 clause 20.2.2.3: the same in MCVideo.
 func TestFunctionalAliasOfPartnerUsers(test *testing.T) {
 	for user, valid := range map[string]bool{"sip:bob@b.test": true, "sip:bob@c.test": false, "sip:nobody@mcx.test": false} {
 		cfg := testConfig()
@@ -42,6 +42,23 @@ func TestFunctionalAliasOfPartnerUsers(test *testing.T) {
 		cfg.FunctionalAliases = []FunctionalAlias{{ID: "sip:duty@mcx.test", Users: []string{user}, MaxSimultaneousActivations: 1}}
 		if err := cfg.Validate(); (err == nil) != valid {
 			test.Errorf("alias for %s: %v", user, err)
+		}
+		cfg.FunctionalAliases[0].Users, cfg.FunctionalAliases[0].MCVideoUsers = nil, []string{user}
+		if err := cfg.Validate(); (err == nil) != valid {
+			test.Errorf("MCVideo alias for %s: %v", user, err)
+		}
+	}
+}
+
+// ------------------------------------------------------------------------------
+// TS 23.280 clause 10.14: a partner's user may be an MCVideo member of a group, an unknown user may not.
+func TestMCVideoGroupOfPartnerUsers(test *testing.T) {
+	for user, valid := range map[string]bool{"sip:bob@b.test": true, "sip:bob@c.test": false, "sip:nobody@mcx.test": false} {
+		cfg := testConfig()
+		cfg.PartnerSystems = []PartnerSystem{{Domain: "b.test"}}
+		cfg.Groups[0].MCVideo = &GroupMCVideo{Members: []string{user}}
+		if err := cfg.Validate(); (err == nil) != valid {
+			test.Errorf("MCVideo member %s: %v", user, err)
 		}
 	}
 }

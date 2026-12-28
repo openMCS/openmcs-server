@@ -52,14 +52,26 @@ type groupKeyRecord struct {
 }
 
 // ------------------------------------------------------------------------------
-// Helper: a digest of the group ID and its sorted members; a change of it starts a new GMK epoch.
+// Helper: a digest of the group ID and its sorted members in each service, who all share its GMK; a change of it starts a new GMK epoch.
 func groupMembership(group Group) string {
-	members := append([]string(nil), group.Members...)
-	sort.Strings(members)
+	sorted := func(ids []string) []string {
+		out := append([]string(nil), ids...)
+		sort.Strings(out)
+		return out
+	}
+	var video, data []string
+	if group.MCVideo != nil {
+		video = sorted(group.MCVideo.Members)
+	}
+	if group.MCData != nil {
+		data = sorted(group.MCData.Members)
+	}
 	raw, _ := json.Marshal(struct { // strings only: cannot fail
 		ID      string
 		Members []string
-	}{group.ID, members})
+		MCVideo []string `json:",omitempty"`
+		MCData  []string `json:",omitempty"`
+	}{group.ID, sorted(group.Members), video, data})
 	hash := sha256.Sum256(raw)
 	return hex.EncodeToString(hash[:])
 }

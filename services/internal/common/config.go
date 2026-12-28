@@ -915,7 +915,7 @@ func (cfg Config) Validate() error {
 		}
 		if group.MCVideo != nil {
 			for _, id := range group.MCVideo.Members {
-				if !knownMCVideo[id] {
+				if !knownMCVideo[id] && cfg.partnerOf(id) == nil { // a partner system's user may be a member
 					return fmt.Errorf("group %q has unknown MCVideo member %q", group.ID, id)
 				}
 			}
@@ -1001,7 +1001,7 @@ func (cfg Config) Validate() error {
 			}
 		}
 		for _, id := range fa.MCVideoUsers {
-			if !known(mcvideoIDs, id) {
+			if !known(mcvideoIDs, id) && cfg.partnerOf(id) == nil {
 				return fmt.Errorf("functional alias %q has unknown MCVideo user %q", fa.ID, id)
 			}
 		}

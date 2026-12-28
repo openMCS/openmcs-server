@@ -133,6 +133,8 @@ def regroups(lab):
     call(lab, 'IVR-04', 'alice', ('alice', 'bob', 'carol'))
     lab.hang_up('IVR-04', *reversed(everyone))
     call(lab, 'IVR-05', 'bob', ('dave', 'alice'))
+    lab.sound('IVR-05', 'dave', others('dave'))
+    lab.sound('IVR-05', 'alice', others('alice'))
     remove(lab, 'IVR-06', 'bob', first)
     lab.wait('IVR-06 the call on the regroup is released', lab.idle, 30)
     # A call that is running in system b joins the regroup's call, and goes on after it.
@@ -143,8 +145,14 @@ def regroups(lab):
     create(lab, 'IVR-07', 'alice', second, both, everyone)
     select(lab, 'IVR-07', dict.fromkeys(OF['a'], second))
     call(lab, 'IVR-07', 'alice', ('alice', 'dave'))
+    # Two users of system b, whose group is one participant in system a: one waits for the other, also after the split.
+    lab.queued('IVR-08 joint call:', 'bob', 'dave')
+    lab.follows('IVR-08 joint call:', 'bob', 'dave')
+    lab.queued('IVR-08', 'dave', 'bob')
     remove(lab, 'IVR-08', 'alice', second)
     lab.wait('IVR-08 the call goes on in system b alone', lambda: not lab.sessions('a') and in_call(lab, OF['b']), 30)
+    lab.check('IVR-08 dave goes on, bob waits', lab.video('dave', 'transmitting') and not lab.video('bob', 'transmitting'))
+    lab.follows('IVR-08', 'dave', 'bob')
     lab.pictures('IVR-08', 'bob', ['dave', 'frank'])
     lab.hang_up('IVR-08', *everyone)
     # The same from system b, and removed by a user of system a.

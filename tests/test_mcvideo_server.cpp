@@ -2049,6 +2049,185 @@ void NonControllingFunction() {
 }
 
 //------------------------------------------------------------------------------
+// The requests of several clients of one constituent group (link_transmission, link_waits, link_next_transmission: one
+// takes part in the arbitration at a time, the others wait in arrival order), and TS 24.581 clause 6.3.2.3 at the
+// split: the passive transmission request queue moved to the group's own transmission control.
+void ConstituentRequestsWait() {
+  using namespace mcx::transmission;
+  auto server = make_server();
+  serve_user(*server, alice, alice_sip);
+  serve_user(*server, bob, bob_sip);
+  auto session = std::make_shared<McServer::Session>();
+  session->group = "sip:temp@mcx.test";
+  session->uri = "sip:mcvideo@mcx.test;mcptt-session=wait";
+  session->adhoc = true; // no group document to ask for
+  session->policy = Json::object();
+  const std::string south = "sip:south@mcx.test";
+  session->members = {alice, bob, south};
+  server->cfg_["mcvideo"]["floor_queue"] = true;
+  session->arbitrator = server->make_media_control(session->members, server->floor_options());
+  server->sessions_[session->group] = session;
+  std::map<std::string, std::unique_ptr<UdpSocket>> sockets;
+  const auto join = [&](const std::string &user, bool link) {
+    auto leg = std::make_shared<McServer::Leg>();
+    leg->dialog = "leg-" + user;
+    leg->user = user;
+    leg->session = session;
+    leg->active = true;
+    leg->function_link = link;
+    leg->local.queueing = true;
+    leg->local.floor_ssrc = static_cast<std::uint32_t>(100 + sockets.size());
+    auto &socket = sockets[user] = std::make_unique<UdpSocket>("127.0.0.1", 0);
+    MediaDescription remote;
+    remote.control = MediaControl::transmission;
+    remote.address = remote.floor_address = "127.0.0.1";
+    remote.floor_port = socket->port();
+    remote.floor_ssrc = 7;
+    remote.queueing = true;
+    leg->remote = remote;
+    leg->floor = std::make_unique<UdpSocket>("127.0.0.1", 0);
+    server->legs_[leg->dialog] = leg;
+    session->dialogs.insert(leg->dialog);
+    return leg;
+  };
+  const auto received = [&](const std::string &user) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::vector<Packet> out;
+    while (const auto datagram = sockets.at(user)->receive()) out.push_back(decode(datagram->bytes));
+    return out;
+  };
+  const auto send = [&](const std::shared_ptr<McServer::Leg> &leg, Packet packet) {
+    packet.ssrc = leg->local.floor_ssrc;
+    sockaddr_in source{};
+    source.sin_family = AF_INET;
+    source.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    source.sin_port = htons(sockets.at(leg->user)->port());
+    server->transmission_packet(*leg, Datagram{encode(packet), source});
+  };
+  // The one answer with this client's Track Info, of this type.
+  const auto answered = [](const std::vector<Packet> &packets, Type type, std::uint32_t reference) {
+    return std::any_of(packets.begin(), packets.end(), [&](const Packet &packet) {
+      const auto *track = find(packet, Field::TrackInfo);
+      return packet.type == type && track && read_track_info(*track).references == std::vector{reference};
+    });
+  };
+  const auto has = [](const std::vector<Packet> &packets, Type type) {
+    return std::any_of(packets.begin(), packets.end(), [&](const Packet &packet) { return packet.type == type; });
+  };
+  const auto from = [](Type type, std::uint32_t reference, const std::string &user, bool queueing = true) {
+    Packet packet{type, false, 0, {track_info_field({static_cast<std::uint8_t>(queueing), "unknown", {reference}})}};
+    if (type == Type::Request) packet.fields.push_back(user_id_field(user));
+    return packet;
+  };
+  auto link = join(south, true);
+  auto viewer = join(alice, false);
+  (void)viewer;
+  const std::string dave = "sip:dave@south.test", erin = "sip:erin@south.test", frank = "sip:frank@south.test";
+  send(link, from(Type::Request, 11, dave));
+  check(answered(received(south), Type::Granted, 11), "the first client of the group is granted");
+  send(link, from(Type::Request, 22, erin));
+  auto out = received(south);
+  check(out.size() == 1 && answered(out, Type::QueuePositionInfo, 22) &&
+            read_queue_info(*find(out[0], Field::QueueInfo)).position == 1,
+        "the second waits: Queue Position Info, place 1");
+  send(link, from(Type::Request, 33, frank));
+  out = received(south);
+  check(answered(out, Type::QueuePositionInfo, 33) && read_queue_info(*find(out[0], Field::QueueInfo)).position == 2,
+        "the third behind it");
+  send(link, from(Type::Request, 44, "sip:grace@south.test", false));
+  out = received(south);
+  check(answered(out, Type::Rejected, 44) && read_reject_cause(*find(out[0], Field::RejectCause)).cause == 1,
+        "one that does not queue is rejected: cause #1");
+  send(link, from(Type::QueuePositionRequest, 33, frank));
+  out = received(south);
+  check(answered(out, Type::QueuePositionInfo, 33) && read_queue_info(*find(out[0], Field::QueueInfo)).position == 2,
+        "its place asked for");
+  check(session->arbitrator->owner() == south && link->link_talker == dave, "the first still transmits");
+  send(link, from(Type::EndRequest, 11, dave));
+  out = received(south);
+  check(answered(out, Type::EndResponse, 11) && !has(out, Type::Idle) && answered(out, Type::Granted, 22) &&
+            link->link_talker == erin,
+        "the first ends: the second granted, no Transmission Idle to the function");
+  send(link, from(Type::EndRequest, 33, frank));
+  out = received(south);
+  check(answered(out, Type::EndResponse, 33) && link->link_waiting.empty() && session->arbitrator->owner() == south,
+        "the third withdraws its request");
+  send(link, from(Type::EndRequest, 22, erin));
+  out = received(south);
+  check(answered(out, Type::EndResponse, 22) && has(out, Type::Idle) && !session->arbitrator->owner(),
+        "nobody waits: Transmission Idle");
+
+  // The split at a non-controlling function: alice waits while bob, then nobody, transmits.
+  server->legs_.erase(link->dialog);
+  session->dialogs.erase(link->dialog);
+  auto talker = join(bob, false);
+  for (const bool talking : {true, false}) {
+    auto up = join("sip:upper@mcx.test", true);
+    session->non_controlling = server->make_non_controlling();
+    session->nc_temporary = up->user;
+    session->nc_link = up->dialog;
+    session->nc_merged = true;
+    session->non_controlling->add(bob, true, "unknown", false, talking);
+    session->non_controlling->add(alice, true);
+    send(viewer, {Type::Request, false, 0, {}});
+    check(session->non_controlling->passive_queue() == std::vector<std::string>{alice} &&
+              has(received(up->user), Type::Request),
+          "alice's request is with the controlling function");
+    (void)received(alice);
+    server->link_gone(up, session);
+    out = received(alice);
+    check(!has(out, Type::Idle), "no Transmission Idle, which would end alice's 'U: queued transmission'");
+    if (talking) {
+      check(session->arbitrator->owner() == bob && has(out, Type::QueuePositionInfo), "alice is queued behind bob");
+      send(talker, {Type::EndRequest, false, 0, {}});
+      out = received(alice);
+    }
+    check(has(out, Type::Granted) && session->arbitrator->owner() == alice, "alice is granted");
+    server->pending_ = {};
+  }
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clause 20.2.2.2.8 step 4: a partner's alias is resolved by a single query (Expires zero): the one NOTIFY
+// answers the request that waits and ends the subscription, and the next request asks again.
+void AliasAskedOnce() {
+  auto server = make_server();
+  const std::string alias = "sip:duty.alias@b.test", dave = "sip:dave.mcvideo@b.test";
+  McServer::Peer partner;
+  partner.domain = "b.test";
+  server->peers_["b.test"] = partner;
+  auto &holders = server->alias_holders_[alias];
+  holders.dialog = "query";
+  int resumed = 0;
+  server->alias_waits_.push_back({{alias}, monotonic_ms() + 3000, "", [&] {
+                                    ++resumed;
+                                    check(server->functional_alias_users(alias) == std::vector{dave}, "dave has it");
+                                    check(!server->resolve_partner_aliases({alias}, "", [] {}),
+                                          "the request that goes on uses the answer, and does not ask again");
+                                  }});
+  SipMessage notify;
+  notify.method = "NOTIFY";
+  notify.dialog_id = "query";
+  notify.headers = {{"Event", "presence"}, {"Subscription-State", "terminated;reason=timeout"}};
+  FunctionalAliasStatus status;
+  status.mcvideo = true;
+  status.entity = status.tuple_id = alias;
+  status.per_alias = true;
+  status.entries.push_back({{}, dave, {}, "2030-01-01T00:00:00Z"});
+  notify.parts = {{"application/pidf+xml", functional_alias_status_xml(status)}};
+  SipResponse response;
+  check(server->partner_alias_notify(notify, response), "the NOTIFY is that of the query");
+  run_tasks(*server);
+  check(resumed == 1 && server->alias_holders_.at(alias).dialog.empty(), "the request goes on, no subscription is left");
+  check(!server->partner_alias_notify(notify, response), "another NOTIFY of that dialog is unknown");
+  server->alias_holders_.at(alias).used = monotonic_ms();
+  server->supervise_partner_aliases(monotonic_ms() + 1000);
+  check(server->alias_holders_.contains(alias), "the answer is kept for the request's own procedures");
+  server->supervise_partner_aliases(monotonic_ms() + 61000);
+  check(!server->alias_holders_.contains(alias), "and forgotten");
+}
+
+//------------------------------------------------------------------------------
 // The refusals of the non-controlling MCVideo function that no lab client can provoke (the INVITE reaching it is built
 // by the controlling function or by the client's participating function, which always offer transmission control
 // and name the feature tags), and its fallback when the controlling function refuses its own INVITE.
@@ -2469,6 +2648,8 @@ int main() {
       {"media stopped at release", MediaStoppedAtRelease},
       {"early transmission control relayed", EarlyTransmissionControlRelayed},
       {"non-controlling function", NonControllingFunction},
+      {"constituent requests wait", ConstituentRequestsWait},
+      {"alias asked once", AliasAskedOnce},
       {"non-controlling refusals", NonControllingRefusals},
       {"pair protection", PairProtection},
       {"GKTP subscriptions kept", GktpSubscriptionsKept},

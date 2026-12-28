@@ -108,6 +108,8 @@ void McvideoServer::non_controlling_transmission(Leg &leg, const transmission::P
     leg.session->nc_floor_heard = true;
     move_floor_queue(*leg.session);
   } else {
+    // Should its request still wait when the temporary group session ends (McServer::link_gone, request_again).
+    if (packet.type == transmission::Type::Request) leg.transmission_request = packet.fields;
     event("non_controlling_transmission_up",
           {{"user_id", leg.user}, {"type", static_cast<int>(packet.type)}, {"session_uri", leg.session->uri}});
     non_controlling_send(*leg.session, relay.from_client(leg.user, packet));
@@ -188,14 +190,28 @@ void McvideoServer::non_controlling_video(Leg &leg, const Datagram &datagram) {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.581 clause 6.3.2.3 (McServer::link_gone): the client's request of the passive transmission request queue, with
+// the fields of its Transmission Request, is arbitrated by the group's own transmission control.
+void McvideoServer::request_again(Leg &leg, const std::shared_ptr<Session> &session) {
+  transmission_request(leg, session,
+                       {transmission::Type::Request, false, 0,
+                        leg.transmission_request.value_or(std::vector<FloorField>{})});
+}
+
+//------------------------------------------------------------------------------
+// Helper: whether the arbitration holds a request of the leg's participant: it transmits or is queued.
+bool McvideoServer::link_engaged(const Leg &leg) {
+  const auto &arbitrator = *leg.session->arbitrator;
+  return arbitrator.is_talker(leg.user) || arbitrator.queue_position(leg.user).queue_position != 254;
+}
+
+//------------------------------------------------------------------------------
 // At the controlling function, a transmission control message on the leg to a constituent group's non-controlling
 // function (TS 24.581 clauses 6.5.4.2 to 6.5.4.5): it names the client behind that function by its Track Info field
 // and, in a Transmission Request, by its User ID. The constituent group is one transmission participant of the
-// arbitration, so one client of it has a request granted or queued at a time: that client's messages are the
+// arbitration, so one client of it has a request granted or queued there at a time: that client's messages are the
 // participant's (the Track Info and the user are kept for the answers, send_transmission_notice). A message of
-// another client of the group meanwhile is answered here, returning its own Track Info: a Transmission Request with
-// Transmission Rejected, cause #255 (other reason, clause 9.2.6.2); a Transmission End Request with Transmission End
-// Response; anything else is dropped. Returns false when the message was answered or dropped here.
+// another client of the group meanwhile is answered here (link_waits). Returns false when it was.
 bool McvideoServer::link_transmission(Leg &leg, const transmission::Packet &packet) {
   using namespace mcx::transmission;
   std::optional<TrackInfo> track;
@@ -205,27 +221,99 @@ bool McvideoServer::link_transmission(Leg &leg, const transmission::Packet &pack
     if (field.id == static_cast<std::uint8_t>(Field::UserId)) user = read_user_id(field);
   }
   if (packet.type == Type::Ack) return true;
-  auto &arbitrator = *leg.session->arbitrator;
-  // The participant is engaged for a client while its request is granted or queued.
-  const bool engaged = arbitrator.owner() == leg.user || arbitrator.queue_position(leg.user).queue_position != 254;
-  const bool same_client = !track || !leg.link_track || track->references == leg.link_track->references;
-  if (engaged && !same_client) {
-    std::vector<FloorField> fields;
-    if (packet.type == Type::Request) fields.push_back(reject_cause_field(255));
-    fields.push_back(track_info_field(*track));
-    if (packet.type == Type::Request)
-      send_transmission({Type::Rejected, false, leg.remote->floor_ssrc, std::move(fields)}, leg);
-    else if (packet.type == Type::EndRequest)
-      send_transmission({Type::EndResponse, false, leg.remote->floor_ssrc, std::move(fields)}, leg);
-    event("constituent_transmission_refused", {{"group_id", leg.user},
-                                               {"user_id", user},
-                                               {"type", static_cast<int>(packet.type)},
-                                               {"session_uri", leg.session->uri}});
+  if (track && leg.link_track && track->references != leg.link_track->references && link_engaged(leg)) {
+    link_waits(leg, packet.type, *track, user, packet.fields);
     return false;
   }
+  if (track && (packet.type == Type::Request || packet.type == Type::Release || packet.type == Type::EndRequest))
+    std::erase_if(leg.link_waiting,
+                  [&](const auto &request) { return request.track.references == track->references; });
   if (track) leg.link_track = track;
   if (!user.empty()) leg.link_talker = user;
   return true;
+}
+
+//------------------------------------------------------------------------------
+// A message of a client behind the non-controlling function while the arbitration holds the request of another one
+// (local policy, as for MCPTT: McpttServer::link_message_waits), answered with its own Track Info. A Transmission
+// Request waits on the leg in arrival order and gets Transmission Queue Position Info, its place counted after the
+// transmission request queue, when the client queues, else Transmission Rejected with cause #1 (Transmission limit
+// reached). A Transmission Release or Transmission End Request takes the waiting request away, the latter answered
+// with Transmission End Response. A Queue Position Request gets the place. Anything else has no answer.
+void McvideoServer::link_waits(Leg &leg, transmission::Type type, const TrackInfo &track, const std::string &user,
+                               const std::vector<FloorField> &fields) {
+  using namespace mcx::transmission;
+  auto &waiting = leg.link_waiting;
+  auto found = std::find_if(waiting.begin(), waiting.end(),
+                            [&](const auto &request) { return request.track.references == track.references; });
+  std::optional<FloorNotice> notice;
+  if (type == Type::Request) {
+    if (track.queueing != 1 || !leg.local.queueing || !leg.remote || !leg.remote->queueing) {
+      notice = {FloorNoticeKind::Denied, leg.user, leg.user, 1};
+    } else {
+      std::uint8_t priority = 0;
+      for (const auto &field : fields)
+        if (field.id == static_cast<std::uint8_t>(Field::Priority) && leg.local.floor_priority)
+          priority = std::min(read_priority(field), *leg.local.floor_priority);
+      if (found == waiting.end()) found = waiting.emplace(waiting.end());
+      *found = {track, user, priority, fields};
+    }
+  } else if (type == Type::Release || type == Type::EndRequest) {
+    if (found != waiting.end()) waiting.erase(found);
+    if (type == Type::EndRequest)
+      send_transmission({Type::EndResponse, false, leg.remote->floor_ssrc, {track_info_field(track)}}, leg);
+  }
+  if (!notice && (type == Type::Request || type == Type::QueuePositionRequest)) {
+    notice = {FloorNoticeKind::QueuePosition, leg.user, leg.user}; // position 254: not queued
+    if (found != waiting.end()) {
+      const auto place = leg.session->arbitrator->queued_requests().size() +
+                         static_cast<std::size_t>(found - waiting.begin()) + 1;
+      notice->priority = found->priority;
+      notice->queue_position = static_cast<std::uint8_t>(std::min<std::size_t>(place, 253));
+    }
+  }
+  if (notice) {
+    leg.link_notice_track = track;
+    send_notice(leg, *notice);
+    leg.link_notice_track.reset();
+  }
+  event("constituent_transmission_waiting", {{"group_id", leg.user},
+                                             {"user_id", user},
+                                             {"type", static_cast<int>(type)},
+                                             {"waiting", waiting.size()},
+                                             {"session_uri", leg.session->uri}});
+}
+
+//------------------------------------------------------------------------------
+// The next request that waits behind another client of the same non-controlling function (link_waits) goes to the
+// arbitration once that holds none of the constituent group; one rejected at once lets the next one ask.
+void McvideoServer::link_next_transmission(Leg &leg, const std::shared_ptr<Session> &session) {
+  while (!leg.link_waiting.empty() && current_session(session) && !link_engaged(leg)) {
+    const auto next = leg.link_waiting.front();
+    leg.link_waiting.erase(leg.link_waiting.begin());
+    leg.link_track = next.track;
+    if (!next.user.empty()) leg.link_talker = next.user;
+    event("constituent_transmission_resumed", {{"group_id", leg.user},
+                                               {"user_id", next.user},
+                                               {"waiting", leg.link_waiting.size()},
+                                               {"session_uri", session->uri}});
+    transmission_request(leg, session, {transmission::Type::Request, false, 0, next.fields});
+  }
+}
+
+//------------------------------------------------------------------------------
+// The outcome of the end of a participant's transmission or request goes out. On the leg to a non-controlling function
+// the next client that waits asks then: the function gets no Transmission Idle before, which would empty its passive
+// transmission request queue (clause 6.5.4.8 step 3) and end that client's 'U: queued transmission'.
+void McvideoServer::link_released(Leg &leg, const std::shared_ptr<Session> &session,
+                                  std::vector<FloorNotice> released) {
+  if (!leg.function_link) return notices(*session, released);
+  if (!leg.link_waiting.empty() && !link_engaged(leg))
+    std::erase_if(released, [&](const FloorNotice &notice) {
+      return notice.recipient == leg.user && notice.kind == FloorNoticeKind::Idle;
+    });
+  notices(*session, released);
+  link_next_transmission(leg, session);
 }
 
 //------------------------------------------------------------------------------

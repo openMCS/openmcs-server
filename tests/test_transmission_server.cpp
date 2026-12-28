@@ -565,6 +565,11 @@ void non_controlling() {
       {Type::MediaTransmissionNotification, true, 3,
        {transmitting_user_field("sip:alice@mcx.test"), track_info_field({0, "unknown", {4294967295u}})}});
   assert(out.downstream.size() == 1 && out.downstream[0].first == dave && out.downstream[0].second.ack_required);
+  // TS 24.581 6.5.4.9 p1 3.: with a Track Info field too, this function acknowledges it itself (Source '3', Message
+  // Type '6').
+  assert(out.upstream.size() == 1 && out.upstream[0].type == Type::Ack &&
+         read_source(*field(out.upstream[0], Field::Source)) == 3 &&
+         acknowledged_type(out.upstream[0]) == Type::MediaTransmissionNotification);
   // TS 24.581 6.5.4.9 p1 1.b.A.: one <Participant Reference>: the Track Info field is removed.
   // TS 24.581 6.5.4.9 p1 1.b.B.: the local Message Sequence Number increased by 1 (dave's first: 1).
   // TS 24.581 6.5.4.9 p1 1.d.: sent to that participant interface.

@@ -1085,9 +1085,11 @@ void CallRelease() {
 // 6.5.2.3, 6.5.4.16, 6.5.5.3.11 and 6.5.5.4.8: the group's call joins a temporary group session as a constituent
 // group (the controlling function of the temporary group invites this server's non-controlling function), and goes
 // on alone when the controlling function leaves.
-void merge_and_split(bool talking) {
+// waiting: bob's client queues, and its Floor Request is unanswered at the split.
+void merge_and_split(bool talking, bool waiting = false) {
   {
-    auto call = make_call({alice, bob});
+    auto call = make_call({alice, bob}, waiting ? std::set<std::string>{bob} : std::set<std::string>{});
+    if (waiting) call.server->service_config_["floor_queue"] = true;
     start(call);
     auto &server = *call.server;
     if (talking) {
@@ -1144,7 +1146,21 @@ void merge_and_split(bool talking) {
     check(!call.session->non_controlling && !link->floor && !link->audio && !server.legs_.contains("link-dialog"),
           "the temporary group session released: the floor control server interface and its participant interfaces "
           "end, with the link's resources");
-    if (talking) {
+    if (waiting) {
+      // TS 24.380 6.3.2.3 p3: the request of the passive floor request queue is in the group's own.
+      const auto told = received(call, bob);
+      check(!has(told, FloorType::Idle), "no Floor Idle, which would end bob's 'U: queued'");
+      if (talking) {
+        check(basic_state(call, alice) == "U: permitted" && has(told, FloorType::QueuePositionInfo) &&
+                  call.floor().queued_requests().size() == 1,
+              "bob is queued behind the talker");
+        send(call, alice, {FloorType::Release, false, 0, {}});
+        check(has(received(call, bob), FloorType::Granted), "bob is granted after the talker");
+      } else {
+        check(has(told, FloorType::Granted), "nobody talks: bob is granted");
+      }
+      check(basic_state(call, bob) == "U: permitted", "bob: 'U: permitted'");
+    } else if (talking) {
       // TS 24.380 6.5.5.4.8 p1 4.
       check(basic_state(call, alice) == "U: permitted", "the talker: 'U: permitted'");
       // TS 24.380 6.5.5.3.11 p1 5.
@@ -1158,6 +1174,8 @@ void merge_and_split(bool talking) {
 }
 void MergeAndSplitTalking() { merge_and_split(true); }
 void MergeAndSplitIdle() { merge_and_split(false); }
+void MergeAndSplitQueued() { merge_and_split(true, true); }
+void MergeAndSplitWaiting() { merge_and_split(false, true); }
 
 //------------------------------------------------------------------------------
 // TS 24.380 clause 6.5.5.6.2 (MCPTT call release step 2 at the non-controlling function): the client's floor
@@ -1236,6 +1254,8 @@ int main() {
                                         {"CallRelease", CallRelease},
                                         {"MergeAndSplitTalking", MergeAndSplitTalking},
                                         {"MergeAndSplitIdle", MergeAndSplitIdle},
+                                        {"MergeAndSplitQueued", MergeAndSplitQueued},
+                                        {"MergeAndSplitWaiting", MergeAndSplitWaiting},
                                         {"ParticipantInterfaceReleased", ParticipantInterfaceReleased},
                                     });
 }

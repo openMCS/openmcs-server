@@ -518,7 +518,16 @@ def main():
         )
         wait('TM-03 released', lambda: not call_on(controller, merge_tgi).get('floor_owner'), 30)
 
-        # TM-04 the temporary group ends: the call of south goes on with its own floor control.
+        # TM-04 the temporary group ends: the call of south goes on with its own floor control. Dave talks meanwhile and
+        # carol waits in the passive floor request queue of mcptt-south.
+        command('client-d', 'ptt /artifacts/speech/merge-hold.wav')
+        wait('TM-04 dave talks', lambda: status('client-d').get('talking'), 20)
+        command('client-c', 'ptt /artifacts/speech/bravo.wav')
+        wait(
+            'TM-04 carol waits',
+            lambda: status('client-c').get('floor_state') == 'Queued' and nc_call().get('passive_queue') == [ids['client-c']],
+            20,
+        )
         answer = xcap('client-a', 'temporary-delete temp-merge')
         check('TM-04 the temporary group is torn down', answer.get('status') == 200)
         wait(
@@ -540,7 +549,19 @@ def main():
                 for entry in events('mcptt-south', ['non_controlling_split'])
             ),
         )
-        command('client-c', 'ptt /artifacts/speech/bravo.wav')
+        check(
+            'TM-04 carol\'s request moves to the active floor request queue of south (TS 24.380 clause 6.3.2.3)',
+            events('mcptt-south', ['non_controlling_split'])[-1].get('requests_moved') == [ids['client-c']],
+        )
+        check(
+            'TM-04 dave keeps the floor, now of the call of south; carol waits behind',
+            call_on('mcptt-south', south).get('floor_owner') == ids['client-d']
+            and status('client-d').get('talking')
+            and status('client-c').get('floor_state') == 'Queued',
+        )
+        command('client-d', 'release')
+        wait('TM-04 carol is granted next', lambda: status('client-c').get('pending_floor_confirmation'), 20)
+        command('client-c', 'floor-confirm')
         wait(
             'TM-04 the call of south has its own floor control again',
             lambda: call_on('mcptt-south', south).get('floor_owner') == ids['client-c'],

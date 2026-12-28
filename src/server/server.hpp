@@ -410,12 +410,13 @@ protected:
 
     // At the controlling function: the Floor Requests of other clients behind the same non-controlling function, made
     // while the constituent group's floor participant holds the floor or a queued request for another client (local
-    // policy, src/mcptt/floor_control.cpp); each is passed to the arbitration in turn once that one ends. Kept in
+    // policy, src/mcptt/floor_control.cpp; Transmission Requests: src/mcvideo/non_controlling.cpp); each is passed to the arbitration in turn once that one ends. Kept in
     // arrival order. link_notice_track: the Track Info a notice to one of them carries (send_floor_notice).
     struct LinkWaiting {
       TrackInfo track;
       std::string user;
       std::uint8_t priority{};
+      std::vector<FloorField> fields; // MCVideo: those of the Transmission Request
     };
 
     std::vector<LinkWaiting> link_waiting;
@@ -1381,7 +1382,8 @@ protected:
   }
 
   // ---- Functional aliases of a partner system (alias_partners.cpp): TS 24.379 clauses 9A.2.2.2.6 to 9A.2.2.2.8 ----
-  // This server's subscription to the users that have activated a partner's alias (clause 9A.2.2.2.8).
+  // This server's subscription to the users that have activated a partner's alias (clause 9A.2.2.2.8); for MCVideo
+  // the answer to its last single query (TS 24.281 clause 20.2.2.2.8).
   struct AliasHolders {
     std::string dialog;
     std::vector<std::string> users;
@@ -1397,10 +1399,12 @@ protected:
     std::function<void()> resume;
   };
   std::vector<AliasWait> alias_waits_;
+  bool aliases_answered_ = false; // while requests go on with the answer they waited for (resume_alias_waits)
   bool alias_elsewhere(const std::string &alias) const;
   std::vector<std::pair<std::string, bool>> pass_on_aliases(const std::string &id,
                                                             const FunctionalAliasRequest &request, bool deactivate);
   std::uint64_t alias_refresh_ms() const;
+  bool alias_asked_once() const;
   bool resolve_partner_aliases(const std::set<std::string> &aliases, const std::string &dialog,
                                std::function<void()> resume);
   bool hold_for_aliases(const SipMessage &message, const User &user, const std::string &event_name,
@@ -3086,6 +3090,10 @@ protected:
   // TS 24.380 clause 6.5.2.3.3 steps 2 and 3: the active floor request queue of a joined call goes to the controlling
   // function, once it can take it (Session::nc_queue).
   virtual void move_floor_queue(Session &session);
+  // TS 24.380 clause 6.3.2.3 (TS 24.581 clause 6.3.2.3) at the split of a joined call: the client's request of the
+  // passive request queue (its last one, Leg::floor_request or Leg::transmission_request) is one to the group's own
+  // floor (transmission) control.
+  virtual void request_again(Leg &leg, const std::shared_ptr<Session> &session) = 0;
   void non_controlling_output(const Session &session, NonControllingFloor::Output output);
   // TS 24.380 clauses 6.5.4.12 and 6.5.4.13: RTP media at the non-controlling function.
   void non_controlling_audio(Leg &leg, const Datagram &datagram);

@@ -831,6 +831,11 @@ NonControllingTransmission::Output NonControllingTransmission::from_controlling(
       passive_queue_.clear();
       break;
     case Type::MediaTransmissionNotification:
+      // Clause 6.5.4.9 step 1: to the client its Track Info names; step 3 is not limited to a notification without that
+      // field: this function's own Transmission control ack goes up too.
+      deliver(out, client, *participant, packet);
+      acknowledge(out, received);
+      break;
     case Type::Revoked:
     case Type::QueuePositionInfo:
     case Type::EndResponse: deliver(out, client, *participant, packet); break;

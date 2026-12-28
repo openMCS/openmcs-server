@@ -101,6 +101,10 @@ private:
 
   void remote_transmission(Leg &leg, const mcx::transmission::Packet &packet);
 
+  // TS 24.581 clauses 6.3.5.3.4 and 6.3.5.4.4: a Transmission Request.
+  void transmission_request(Leg &leg, const std::shared_ptr<Session> &session,
+                            const mcx::transmission::Packet &packet);
+
   // ---- Non-controlling MCVideo function of an MCVideo group (non_controlling.cpp): TS 24.581 clause 6.5 ----
   // TS 24.581 clauses 6.5.4 and 6.5.5: a transmission control message at the non-controlling function, from a client
   // of the group or from the controlling function; the relayed messages are sent on (non_controlling_send).
@@ -109,8 +113,14 @@ private:
   // TS 24.581 clauses 6.5.4.12 and 6.5.4.13: video at the non-controlling function.
   void non_controlling_video(Leg &leg, const Datagram &datagram);
   // At the controlling function: a transmission control message on the leg to a non-controlling function names the
-  // client behind it; false when it was answered or dropped here.
+  // client behind it; false when it was answered here (the client waits on the leg, Leg::link_waiting). The next one
+  // that waits asks once the arbitration holds no request of the constituent group (link_released, after an end).
   bool link_transmission(Leg &leg, const mcx::transmission::Packet &packet);
+  void link_waits(Leg &leg, mcx::transmission::Type type, const TrackInfo &track, const std::string &user,
+                  const std::vector<FloorField> &fields);
+  [[nodiscard]] static bool link_engaged(const Leg &leg);
+  void link_next_transmission(Leg &leg, const std::shared_ptr<Session> &session);
+  void link_released(Leg &leg, const std::shared_ptr<Session> &session, std::vector<FloorNotice> released);
 
   // ---- Video relay (video_media.cpp): TS 24.581 clause 6.3 ----
   void video_packet(Leg &leg, const Datagram &datagram);
@@ -187,6 +197,7 @@ private:
   void non_controlling_unpermitted(Leg &leg) override;
   void non_controlling_leave(Session &session, const std::string &client) override;
   void move_floor_queue(Session &session) override;
+  void request_again(Leg &leg, const std::shared_ptr<Session> &session) override;
 
   //------------------------------------------------------------------------------
   // TS 24.281 clause 12.2.3.2.5 step 2: a one-from-server video pull streams its recording; TS 24.581 clause 6.3.6.3.5:

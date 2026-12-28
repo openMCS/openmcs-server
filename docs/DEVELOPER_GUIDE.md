@@ -612,9 +612,7 @@ TS 24.379 describes call setup and release as procedures. OpenMCS keeps their st
 
 ### 5.6 Known gaps against the server state machines
 
-- The non-controlling function's floor control (clause 6.5), and with it the floor requests of a temporary group's
-  constituent groups in 'G: Initialising' (clause 6.3.4.8.4 steps 1 and 2, unit tests only), multi-talker and dual
-  floor control are not implemented ([limitations](LIMITATIONS.md)).
+The deviations and the procedures not done are in the [limitations](LIMITATIONS.md).
 
 ## 6. Security and protection layers
 
@@ -744,8 +742,9 @@ then reads:
     `src/server/alias_partners.cpp`, TS 24.379 clauses 9A.2.2.2.6 to 9A.2.2.2.8). Its owner lists the partner's users
     in the alias's `users`; the partner lists the same alias in its own `functional_aliases`, with those of its users
     who may activate it and the owner's `allow_takeover`. Each system thus checks its own users, and the owner has the
-    last word. A partner is told who has an alias if its users may activate it. `alias_refresh_s` beside `partners`
-    (default 60, the same in both systems) is the time between two refreshes of a subscription: an owner that has
+    last word. A partner is told who has an alias if its users may activate it:
+    for MCPTT by a subscription that is kept, for MCVideo by one query for each request (`Expires: 0`, TS 24.281 clause
+    20.2.2.2.8). `alias_refresh_s` beside `partners` (default 60, the same in both systems) is the time between two refreshes of a subscription: an owner that has
     restarted gets the activations again, and an owner ends those whose system has missed three refreshes.
   - `mutual_aid` of a partner's entry, the same in its entry of `partner_systems`, says what this system's groups may do
     in a regroup or temporary group of that partner (TS 24.379 clauses 10.1.1.5.2 and 16.2.3.1): `none` (default):

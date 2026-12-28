@@ -48,10 +48,10 @@ from verify_implicit_floor import floor_endpoint  # noqa: E402
 from verify_private_call import header, timed_messages  # noqa: E402
 
 # TS 24.581 tables 9.2.2.1-1 to 9.2.2.1-3: (message name, subtype).
-REQUEST, GRANTED, REJECTED, REVOKED, NOTIFICATION, IDLE = (
+REQUEST, GRANTED, QUEUED, REVOKED, NOTIFICATION, IDLE = (
     (b'MCV0', 0),
     (b'MCV1', 0),
-    (b'MCV1', 1),
+    (b'MCV1', 5),
     (b'MCV1', 4),
     (b'MCV1', 6),
     (b'MCV1', 15),
@@ -305,11 +305,11 @@ def main():
         'Transmission Requests from mcvideo-south carry the User ID and a Track Info field (TS 24.581 clause 6.5.4.2)',
         requests and all(USER_ID in p[4] and TRACK_INFO in p[4] for p in requests),
     )
-    answers = [p for p in downstream if p[3] in (GRANTED, REJECTED, REVOKED)]
+    answers = [p for p in downstream if p[3] in (GRANTED, QUEUED, REVOKED)]
     check(
-        'the Transmission Granted, Rejected and Revoked to mcvideo-south carry the Track Info back (clauses 6.5.4.6, '
-        '6.5.4.7 and 6.5.4.10)',
-        all(any(p[3] == kind for p in answers) for kind in (GRANTED, REJECTED, REVOKED))
+        'the Transmission Granted, Queue Position Info and Revoked to mcvideo-south carry the Track Info back (clauses 6.5.4.6, '
+        '6.5.4.10 and 6.5.4.11)',
+        all(any(p[3] == kind for p in answers) for kind in (GRANTED, QUEUED, REVOKED))
         and all(TRACK_INFO in p[4] for p in answers),
     )
     broadcast = [p for p in downstream if p[3] in (NOTIFICATION, IDLE)]

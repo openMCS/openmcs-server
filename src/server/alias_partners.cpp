@@ -14,6 +14,8 @@ namespace {
 constexpr std::uint64_t holders_wait_ms = 3000;
 // A subscription to an alias's users that no request has needed for this long ends.
 constexpr std::uint64_t holders_unused_ms = 600000;
+// The answer of a single query (alias_asked_once) is there for the request it was made for this long at most.
+constexpr std::uint64_t holders_answer_ms = 60000;
 // An activation of a partner's user ends when its system has missed this many refreshes.
 constexpr std::uint64_t missed_refreshes = 3;
 } // namespace
@@ -27,6 +29,11 @@ std::uint64_t McServer::alias_refresh_ms() const {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.281 clause 20.2.2.2.8 step 4: the SUBSCRIBE that resolves an alias has Expires zero: every request asks anew,
+// and one NOTIFY answers. TS 24.379 clause 9A.2.2.2.8 NOTE 6 lets MCPTT keep the subscription (4294967295).
+bool McServer::alias_asked_once() const { return svc_.service == Service::mcvideo; }
+
+//------------------------------------------------------------------------------
 // TS 24.379 clause 9A.2.2.2.8: the users of these aliases of partners are asked for where not known: a subscription
 // that names the alias in <mcptt-request-uri> and in the filter. True: `resume` runs once they are known, or have
 // taken too long; the dialog is that of a waiting INVITE. False: nothing to wait for.
@@ -38,6 +45,8 @@ bool McServer::resolve_partner_aliases(const std::set<std::string> &aliases, con
     if (partner.empty()) continue;
     auto &holders = alias_holders_[alias];
     holders.used = monotonic_ms();
+    // The answer to an earlier request; not to the one that goes on now with it.
+    if (alias_asked_once() && holders.dialog.empty() && !aliases_answered_) holders.known = false;
     if (holders.known) continue;
     wait.aliases.insert(alias);
     if (!holders.dialog.empty()) continue;
@@ -46,7 +55,7 @@ bool McServer::resolve_partner_aliases(const std::set<std::string> &aliases, con
     const auto boundary = "mcx-" + random_id();
     holders.refreshed = monotonic_ms();
     holders.dialog = sip_.subscribe(
-        peers_.at(partner).service_uri, "presence", 4294967295u,
+        peers_.at(partner).service_uri, "presence", alias_asked_once() ? 0u : 4294967295u,
         route_to(partner, {{"P-Asserted-Identity", "<" + own_service_uri() + ">"},
                            {"P-Asserted-Service", svc_.icsi},
                            {"Accept", "application/pidf+xml"}}),
@@ -148,7 +157,12 @@ bool McServer::partner_alias_notify(const SipMessage &message, SipResponse &resp
     holders.known = true;
     event("functional_alias_users", {{"alias", alias}, {"users", holders.users}});
   }
-  if (get_header(message.headers, "Subscription-State").starts_with("terminated")) alias_holders_.erase(found);
+  if (get_header(message.headers, "Subscription-State").starts_with("terminated")) {
+    if (alias_asked_once())
+      holders.dialog.clear();
+    else
+      alias_holders_.erase(found);
+  }
   schedule([this] { resume_alias_waits(); });
   return true;
 }
@@ -170,15 +184,26 @@ void McServer::resume_alias_waits() {
     }
     if (late) // nobody is known to have it, until the partner tells
       for (const auto &alias : it->aliases)
-        if (const auto held = alias_holders_.find(alias); held != alias_holders_.end()) held->second.known = true;
+        if (const auto held = alias_holders_.find(alias); held != alias_holders_.end() && !held->second.known) {
+          held->second.known = true;
+          held->second.users.clear();
+          if (alias_asked_once()) held->second.dialog.clear();
+        }
     // An alias the partner refused to tell about is asked for again by the next request only.
     for (const auto &alias : it->aliases)
       if (!alias_holders_.contains(alias)) alias_holders_[alias].known = true;
     due.push_back(std::move(*it));
     it = alias_waits_.erase(it);
   }
-  for (const auto &wait : due) wait.resume();
-  std::erase_if(alias_holders_, [](const auto &entry) { return entry.second.dialog.empty(); });
+  aliases_answered_ = true;
+  for (const auto &wait : due) try {
+      wait.resume();
+    } catch (...) {
+      aliases_answered_ = false;
+      throw;
+    }
+  aliases_answered_ = false;
+  if (!alias_asked_once()) std::erase_if(alias_holders_, [](const auto &entry) { return entry.second.dialog.empty(); });
 }
 
 //------------------------------------------------------------------------------
@@ -228,6 +253,10 @@ void McServer::supervise_partner_aliases(std::uint64_t now) {
   std::vector<std::string> refreshed;
   for (auto it = alias_holders_.begin(); it != alias_holders_.end();) {
     auto &holders = it->second;
+    if (alias_asked_once()) {
+      it = holders.known && now - holders.used > holders_answer_ms ? alias_holders_.erase(it) : std::next(it);
+      continue;
+    }
     if (now - holders.used > holders_unused_ms) {
       sip_.request_in_dialog(holders.dialog, "SUBSCRIBE", "", "",
                              {{"Event", "presence"},

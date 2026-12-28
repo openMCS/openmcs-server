@@ -234,6 +234,37 @@ def rekey(lab, label):
 
 
 # ------------------------------------------------------------------------------
+def affiliations(lab, label):
+    """TS 24.281 clauses 8.2.2.2.8 to 8.2.2.2.10: the affiliations of a partner's user seen and changed."""
+    bob, group = lab.ids['bob'], 'sip:shared@b.test'
+    seen = lambda: (lab.video('alice', 'target_affiliations') or {}).get(bob, {})  # noqa: E731
+    joined = lambda: group in lab.role_status('b', 'mcvideo-server').get('affiliations', {}).get(bob, [])  # noqa: E731
+    lab.command('alice', f'mcvideo-affiliation-subscribe {bob}')
+    lab.wait(f'{label} alice sees the affiliations of bob', lambda: bool(seen()))
+    lab.command('alice', f'mcvideo-affiliate-remote {bob} {group} deaffiliate mandatory')
+    lab.wait(f'{label} alice de-affiliates bob', lambda: not joined() and group not in str(seen()))
+    lab.command('alice', f'mcvideo-affiliate-remote {bob} {group} affiliate mandatory')
+    lab.wait(f'{label} alice affiliates bob and sees it', lambda: joined() and group in str(seen()))
+    lab.command('alice', f'mcvideo-affiliate-remote {bob} {group} deaffiliate negotiated')
+    lab.wait(f'{label} alice asks bob to de-affiliate', lambda: group in str(lab.video('bob', 'affiliation_command')))
+    lab.check(f'{label} which bob has not done yet', joined())
+    lab.command('bob', 'mcvideo-affiliation-accept')
+    lab.wait(f'{label} bob accepts', lambda: not joined())
+    lab.command('erin', f'mcvideo-affiliation-subscribe {bob}')
+    lab.wait(f'{label} erin may not see them: 403',
+             lambda: lab.logged('erin', 'mcvideo_target_affiliation_subscription', target=bob, status=403))  # fmt: skip
+
+
+# ------------------------------------------------------------------------------
+def selected_for(lab, label):
+    """TS 24.281 clause 9.2.4: the group a partner's user has selected, changed; a group of either system."""
+    for group in ('sip:shared@a.test', 'sip:shared@b.test'):
+        lab.command('alice', f'mcvideo-select-remote {lab.ids["bob"]} {group}')
+        lab.wait(f'{label} alice selects {group} for bob, who is affiliated to it',
+                 lambda: lab.video('bob', 'selected_group') == group and group in lab.video('bob', 'affiliations', []))
+
+
+# ------------------------------------------------------------------------------
 def body(lab):
     """The checks in order."""
     lab.ready()
@@ -243,6 +274,8 @@ def body(lab):
     prearranged(lab, 'IVG-04', 'a.test', 'bob', 'alice')
     chat(lab, 'IVG-05', 'a.test')
     chat(lab, 'IVG-06', 'b.test')
+    affiliations(lab, 'IVG-12')
+    selected_for(lab, 'IVG-13')
     for number, domain, sender, manual, other in ((7, 'a.test', 'carol', 'heidi', 'bob'), (8, 'b.test', 'bob', 'grace', 'alice')):
         queue(lab, f'IVG-0{number} queue:', domain)
         reception(lab, f'IVG-0{number} reception:', sender, manual, other)

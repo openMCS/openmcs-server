@@ -33,6 +33,7 @@ class McpttServer final : public McServer {
   bool link_message_waits(Leg &leg, const Session &session, const MediaPlaneController &arbitrator, FloorType type,
                           const TrackInfo &track, const std::string &user, std::uint8_t priority);
   void link_next_waiting(Leg &leg, const std::shared_ptr<Session> &session, MediaPlaneController &arbitrator);
+  void request_again(Leg &leg, const std::shared_ptr<Session> &session) override;
 
   // floor_request() and initiator_floor_request() (floor_control.cpp): TS 24.380 clause 4.1.1.4, the effective floor
   // priority and pre-emption level of a floor request.

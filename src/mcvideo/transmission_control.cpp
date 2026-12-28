@@ -107,7 +107,7 @@ void McvideoServer::send_transmission_notice(Leg &leg, const FloorNotice &notice
   // function carries the request's Track Info, by which that function finds the client; Transmission Idle without
   // one goes to all its clients (clause 6.5.4.8 step 2).
   if (leg.function_link && leg.link_track && packet.type != Type::Idle)
-    packet.fields.push_back(track_info_field(*leg.link_track));
+    packet.fields.push_back(track_info_field(leg.link_notice_track ? *leg.link_notice_track : *leg.link_track));
   // TS 24.581 clause 6.3.5.4.4 p6 1.b.ii. and third paragraph 2.a.iii.: a participant's own Transmission Request with a
   // Track Info field gets it back in the Transmission Queue Position Info or Transmission Reject answering it.
   else if (!leg.function_link && leg.request_track && returns_request_track(packet.type))
@@ -302,6 +302,84 @@ std::vector<FloorField> McvideoServer::transmitter_fields(const std::shared_ptr<
 }
 
 //------------------------------------------------------------------------------
+// TS 24.581 clauses 6.3.5.3.4 and 6.3.5.4.4 with 6.3.4.3.3 and 6.3.4.4.7A: a Transmission Request of a participant, or
+// of the client a constituent group's participant stands for: rejected, or arbitrated.
+void McvideoServer::transmission_request(Leg &leg, const std::shared_ptr<Session> &session,
+                                         const mcx::transmission::Packet &packet) {
+  using namespace mcx::transmission;
+  auto &arbitrator = *session->arbitrator;
+  // TS 24.581 clause 6.5.2.3.3 step 2.a.i.: the request's fields, should it be queued when the call is joined to a
+  // temporary group session (move_floor_queue).
+  if (!leg.function_link) leg.transmission_request = packet.fields;
+  // A constituent group's participant stands for its members (its non-controlling function checks them).
+  if (!session->private_call && !session->adhoc && !leg.function_link &&
+      !member(group_profile(session->group), leg.user) && !regroup_participant(session->group, leg.user)) {
+    disconnect_user(leg.user, session);
+    return;
+  }
+  // TS 24.581 clause 6.3.4.4.2 step 3g: the Functional Alias ID of the request, for the Media Transmission
+  // Notification of the transmission it may bring (transmission_notification).
+  if (const auto *alias = find(packet, Field::FunctionalAlias))
+    leg.transmission_alias.assign(alias->value.begin(), alias->value.end());
+  else
+    leg.transmission_alias.clear();
+  // TS 24.581 clause 6.3.5.4.4 p6 1.b.ii.: the request's Track Info field, for the answers that return it
+  // (send_transmission_notice). On the leg to a non-controlling function link_transmission keeps it (link_track).
+  if (const auto *track = find(packet, Field::TrackInfo); track && !leg.function_link)
+    leg.request_track = read_track_info(*track);
+  else
+    leg.request_track.reset();
+  // TS 24.581 clause 6.3.4.3.3 p1 1.a., 2.a.i.A. and 2.b.: in 'G: Transmit Idle' the request of the only MCVideo
+  // client in the call is rejected with cause #3 (Only one participant), the state kept.
+  if (!arbitrator.owner() && only_participant_rejected(active_participants(*session), false)) {
+    send_notice(leg, {FloorNoticeKind::Denied, leg.user, "", 3});
+    event("transmission_rejected", {{"user_id", leg.user}, {"cause", 3}});
+    return;
+  }
+  // TS 24.581 clauses 6.3.5.3.4 and 6.3.5.4.4 (second paragraph): in a broadcast group call only the initiator
+  // transmits: another participant's request is rejected with cause #5 (Receive only) and its state kept ('U: not
+  // permitted and Transmit Idle' or 'U: not permitted and Transmit Taken'). Clauses 6.3.4.3.3 step 1b and 6.3.4.4.7A
+  // step 1b with the "receive only" transmission priority of clause 6.3.5.4.4 (third paragraph, step 1a ii): a
+  // participant whose <entry> in the group document has <on-network-recvonly> (TS 24.481) is rejected with cause #5
+  // too (steps 2a i of those clauses), the Track Info of a request relayed by a non-controlling function returned
+  // with it (send_transmission_notice; clause 6.3.5.4.4 third paragraph step 2a iii).
+  if (receive_only(leg, *session)) {
+    send_notice(leg, {FloorNoticeKind::Denied, leg.user, "", 5});
+    event("transmission_rejected", {{"user_id", leg.user}, {"cause", 5}, {"broadcast", session->broadcast}});
+    return;
+  }
+  std::uint8_t priority = 0;
+  if (const auto *field = find(packet, Field::Priority))
+    priority = leg.local.floor_priority ? std::min(read_priority(*field), *leg.local.floor_priority) : 0;
+  // TS 24.581 clause 4.1.1.2: a request of a user in the emergency (or imminent peril)
+  // state of the call pre-empts a normal transmission, as for floor control.
+  const auto &current_priority = call_priority(*session);
+  const bool emergency_request = current_priority.emergency_users.contains(leg.user);
+  const bool imminent_request = !current_priority.emergency && current_priority.imminent_users.contains(leg.user);
+  const std::uint8_t preemptive = emergency_request ? 3 : imminent_request ? 2 : 0;
+  // Lab-only (tc-reject): the request is rejected with the cause the operator gave (TS 24.581 clause 9.2.6.2),
+  // the transmission state unchanged.
+  if (const auto armed = tc_reject_.find(leg.user); armed != tc_reject_.end() && arbitrator.owner() != leg.user) {
+    const auto cause = armed->second;
+    tc_reject_.erase(armed);
+    send_transmission({Type::Rejected, false, leg.remote->floor_ssrc, {reject_cause_field(cause)}}, leg);
+    event("transmission_rejected", {{"user_id", leg.user}, {"cause", cause}, {"lab", true}});
+    return;
+  }
+  // TS 24.581 clause 6.3.4.4.8: Transmission Granted again, with the transmission time still left; clause 6.3.5.5.7
+  // step 1b (as clause 6.3.4.4.5 step 1): timer T4 (Transmission Grant) is stopped.
+  if (arbitrator.owner() == leg.user) {
+    arbitrator.stop_grant_timer();
+    send_notice(leg, {FloorNoticeKind::Granted, leg.user, leg.user, 0, leg.granted_priority, 254,
+                      arbitrator.talk_time_remaining(monotonic_ms())});
+  } else
+    notices(*session, arbitrator.request(leg.user, monotonic_ms(), priority,
+                                         leg.local.queueing && leg.remote->queueing, preemptive));
+  event("transmission_requested",
+        {{"user_id", leg.user}, {"owner", arbitrator.owner().value_or("")}, {"preemptive", preemptive}});
+}
+
+//------------------------------------------------------------------------------
 // TS 24.581 clauses 6.3.4 and 6.3.5: a transmission control message from a participant (Transmission Request,
 // Transmission Release, Transmission End Request, Receive Media Request, ...).
 void McvideoServer::transmission_packet(Leg &leg, const Datagram &datagram) {
@@ -359,81 +437,13 @@ void McvideoServer::transmission_packet(Leg &leg, const Datagram &datagram) {
     event("transmission_ack_sent", {{"user_id", leg.user}, {"type", static_cast<int>(packet.type)}});
   }
   switch (packet.type) {
-  case Type::Request: {
-    // TS 24.581 clause 6.5.2.3.3 step 2.a.i.: the request's fields, should it be queued when the call is joined to a
-    // temporary group session (move_floor_queue).
-    if (!leg.function_link) leg.transmission_request = packet.fields;
-    // A constituent group's participant stands for its members (its non-controlling function checks them).
-    if (!session->private_call && !session->adhoc && !leg.function_link &&
-        !member(group_profile(session->group), leg.user) && !regroup_participant(session->group, leg.user)) {
-      disconnect_user(leg.user, session);
-      return;
-    }
-    // TS 24.581 clause 6.3.4.4.2 step 3g: the Functional Alias ID of the request, for the Media Transmission
-    // Notification of the transmission it may bring (transmission_notification).
-    if (const auto *alias = find(packet, Field::FunctionalAlias))
-      leg.transmission_alias.assign(alias->value.begin(), alias->value.end());
-    else
-      leg.transmission_alias.clear();
-    // TS 24.581 clause 6.3.5.4.4 p6 1.b.ii.: the request's Track Info field, for the answers that return it
-    // (send_transmission_notice). On the leg to a non-controlling function link_transmission keeps it (link_track).
-    if (const auto *track = find(packet, Field::TrackInfo); track && !leg.function_link)
-      leg.request_track = read_track_info(*track);
-    else
-      leg.request_track.reset();
-    // TS 24.581 clause 6.3.4.3.3 p1 1.a., 2.a.i.A. and 2.b.: in 'G: Transmit Idle' the request of the only MCVideo
-    // client in the call is rejected with cause #3 (Only one participant), the state kept.
-    if (!arbitrator.owner() && only_participant_rejected(active_participants(*session), false)) {
-      send_notice(leg, {FloorNoticeKind::Denied, leg.user, "", 3});
-      event("transmission_rejected", {{"user_id", leg.user}, {"cause", 3}});
-      break;
-    }
-    // TS 24.581 clauses 6.3.5.3.4 and 6.3.5.4.4 (second paragraph): in a broadcast group call only the initiator
-    // transmits: another participant's request is rejected with cause #5 (Receive only) and its state kept ('U: not
-    // permitted and Transmit Idle' or 'U: not permitted and Transmit Taken'). Clauses 6.3.4.3.3 step 1b and 6.3.4.4.7A
-    // step 1b with the "receive only" transmission priority of clause 6.3.5.4.4 (third paragraph, step 1a ii): a
-    // participant whose <entry> in the group document has <on-network-recvonly> (TS 24.481) is rejected with cause #5
-    // too (steps 2a i of those clauses), the Track Info of a request relayed by a non-controlling function returned
-    // with it (send_transmission_notice; clause 6.3.5.4.4 third paragraph step 2a iii).
-    if (receive_only(leg, *session)) {
-      send_notice(leg, {FloorNoticeKind::Denied, leg.user, "", 5});
-      event("transmission_rejected", {{"user_id", leg.user}, {"cause", 5}, {"broadcast", session->broadcast}});
-      break;
-    }
-    std::uint8_t priority = 0;
-    if (const auto *field = find(packet, Field::Priority))
-      priority = leg.local.floor_priority ? std::min(read_priority(*field), *leg.local.floor_priority) : 0;
-    // TS 24.581 clause 4.1.1.2: a request of a user in the emergency (or imminent peril)
-    // state of the call pre-empts a normal transmission, as for floor control.
-    const auto &current_priority = call_priority(*session);
-    const bool emergency_request = current_priority.emergency_users.contains(leg.user);
-    const bool imminent_request = !current_priority.emergency && current_priority.imminent_users.contains(leg.user);
-    const std::uint8_t preemptive = emergency_request ? 3 : imminent_request ? 2 : 0;
-    // Lab-only (tc-reject): the request is rejected with the cause the operator gave (TS 24.581 clause 9.2.6.2),
-    // the transmission state unchanged.
-    if (const auto armed = tc_reject_.find(leg.user); armed != tc_reject_.end() && arbitrator.owner() != leg.user) {
-      const auto cause = armed->second;
-      tc_reject_.erase(armed);
-      send_transmission({Type::Rejected, false, leg.remote->floor_ssrc, {reject_cause_field(cause)}}, leg);
-      event("transmission_rejected", {{"user_id", leg.user}, {"cause", cause}, {"lab", true}});
-      break;
-    }
-    // TS 24.581 clause 6.3.4.4.8: Transmission Granted again, with the transmission time still left; clause 6.3.5.5.7
-    // step 1b (as clause 6.3.4.4.5 step 1): timer T4 (Transmission Grant) is stopped.
-    if (arbitrator.owner() == leg.user) {
-      arbitrator.stop_grant_timer();
-      send_notice(leg, {FloorNoticeKind::Granted, leg.user, leg.user, 0, leg.granted_priority, 254,
-                        arbitrator.talk_time_remaining(monotonic_ms())});
-    } else
-      notices(*session, arbitrator.request(leg.user, monotonic_ms(), priority,
-                                           leg.local.queueing && leg.remote->queueing, preemptive));
-    event("transmission_requested",
-          {{"user_id", leg.user}, {"owner", arbitrator.owner().value_or("")}, {"preemptive", preemptive}});
+  case Type::Request:
+    transmission_request(leg, session, packet);
+    if (leg.function_link) link_next_transmission(leg, session);
     break;
-  }
   case Type::Release:
     leg.released_floor = arbitrator.owner() == leg.user;
-    notices(*session, arbitrator.release(leg.user, monotonic_ms()));
+    link_released(leg, session, arbitrator.release(leg.user, monotonic_ms()));
     event("transmission_released", {{"user_id", leg.user}});
     break;
   case Type::EndRequest: {
@@ -456,7 +466,7 @@ void McvideoServer::transmission_packet(Leg &leg, const Datagram &datagram) {
     }
     leg.sends_without_permission = false;
     leg.released_floor = permitted;
-    notices(*session, arbitrator.release(leg.user, monotonic_ms()));
+    link_released(leg, session, arbitrator.release(leg.user, monotonic_ms()));
     // Without the permission, the participant is told the transmission state: Transmission Idle in 'G: Transmit Idle'
     // (clauses 6.3.5.3.7 step 2 and 6.3.5.7.4 step 2: 'U: not permitted and Transmit Idle'), the Media Transmission
     // Notification of the transmission in 'G: Transmit Taken' (clauses 6.3.5.4.5 steps 2 and 4 and 6.3.5.7.4 step 3:
@@ -568,7 +578,7 @@ void McvideoServer::transmission_packet(Leg &leg, const Datagram &datagram) {
     // queued request granted).
     if (tc_ending_.erase(leg.user)) {
       leg.released_floor = arbitrator.owner() == leg.user;
-      notices(*session, arbitrator.release(leg.user, monotonic_ms()));
+      link_released(leg, session, arbitrator.release(leg.user, monotonic_ms()));
       event("transmission_ended", {{"user_id", leg.user}, {"by", "server"}});
     }
     break;

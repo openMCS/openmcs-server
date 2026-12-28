@@ -255,6 +255,47 @@ class InterconnectVideoLab(InterconnectLab):
                                       for user in (sender, *viewers)))  # fmt: skip
 
     # ------------------------------------------------------------------------------
+    def sound(self, label, sender, viewers):
+        """The sender's pictures come with sound: every viewer gets the frames that were sent."""
+        viewers = [user for user in viewers if user not in self.without_camera]
+        if sender in self.without_camera:
+            return
+        self.command(sender, 'mcvideo-sound on')
+        self.command(sender, 'mcvideo-transmit')
+        self.wait(f'{label} {sender} may transmit', lambda: self.video(sender, 'transmitting'))
+
+        def equal(user):
+            sent, received = self.video(sender, 'sent_sound') or {}, self.video(user, 'received_sound') or {}
+            common = [stamp for stamp in received if stamp in sent]
+            return len(common) >= 50 and all(sent[stamp] == received[stamp] for stamp in common)
+
+        self.wait(f'{label} the sound of {sender} received by {", ".join(viewers)}, as it was sent',
+                  lambda: all(equal(user) for user in viewers))  # fmt: skip
+        self.command(sender, 'mcvideo-sound off')
+        self.command(sender, 'mcvideo-end')
+        self.wait(f'{label} {sender} ends the transmission',
+                  lambda: not any(self.video(user, 'transmitting') or self.video(user, 'transmitter')
+                                  for user in (sender, *viewers)))  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def queued(self, label, first, second):
+        """The second user asks while the first transmits, and is told a place in the queue."""
+        self.command(first, 'mcvideo-transmit')
+        self.wait(f'{label} {first} transmits', lambda: self.video(first, 'transmitting'))
+        self.command(second, 'mcvideo-transmit')
+        self.wait(f'{label} {second} waits', lambda: self.video(second, 'queue_position') == 1
+                  and self.video(first, 'transmitting') and not self.video(second, 'transmitting'))  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def follows(self, label, first, second):
+        """The first user ends the transmission; the second, who waited, transmits next, and ends too."""
+        self.command(first, 'mcvideo-end')
+        self.wait(f'{label} {first} ends, {second} is next',
+                  lambda: self.video(second, 'transmitting') and not self.video(first, 'transmitting'))  # fmt: skip
+        self.command(second, 'mcvideo-end')
+        self.wait(f'{label} {second} ends', lambda: not self.video(second, 'transmitting'))
+
+    # ------------------------------------------------------------------------------
     def hang_up(self, label, *users):
         """These users leave the call; then no call is left."""
         for user in users:

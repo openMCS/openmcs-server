@@ -33,14 +33,14 @@ The scenario makes 38 checks and the wire verifier 16. Over TLS the wire checks 
 |---|---|
 | MV-TM-01 | The four clients are MCVideo authorised and affiliated to their constituent group at the server controlling it |
 | MV-TM-02 | client-a forms a temporary group of north and south and calls it: north is invited directly, south by one INVITE to `mcvideo-south`, which starts the call of south. client-c is granted the transmission through `mcvideo-south`; its video reaches client-a, client-b and client-d, and north is told client-c transmits. client-a transmits and south receives it. Tearing the temporary group down ends the call everywhere |
-| MV-TM-03 | With a call of south in progress and client-c transmitting, client-a calls a new temporary group with an implicit transmission request: `mcvideo-south` answers "transmit-taken" and reports client-c by SIP INFO; `mcvideo-server` caches the request, grants the initiator and revokes client-c through `mcvideo-south`; client-c and client-d stay in the same call. Then client-d transmits to both groups, and a request of client-c meanwhile is rejected to it alone with cause #255 |
-| MV-TM-04 | The temporary group is torn down: the call ends for north, the call of south goes on with its own transmission control |
-| MV-TM-05 | Captured at `mcvideo-server` (`verify_mcvideo_temporary_group_merge.py`): the INVITEs to `mcvideo-south` and their answers, the SIP INFO request and its body, no INVITE from the controlling function to a member of south, and on the link Track Info in the Transmission Requests and in the Granted, Rejected and Revoked answering them, none in Transmission Idle and Media Transmission Notification |
+| MV-TM-03 | With a call of south in progress and client-c transmitting, client-a calls a new temporary group with an implicit transmission request: `mcvideo-south` answers "transmit-taken" and reports client-c by SIP INFO; `mcvideo-server` caches the request, grants the initiator and revokes client-c through `mcvideo-south`; client-c and client-d stay in the same call. Then client-d transmits to both groups, and a request of client-c meanwhile waits, and is granted when client-d ends |
+| MV-TM-04 | The temporary group is torn down: the call ends for north, the call of south goes on with its own transmission control: client-d, who transmits, keeps the permission, and client-c, who waits, is next (TS 24.581 §6.3.2.3) |
+| MV-TM-05 | Captured at `mcvideo-server` (`verify_mcvideo_temporary_group_merge.py`): the INVITEs to `mcvideo-south` and their answers, the SIP INFO request and its body, no INVITE from the controlling function to a member of south, and on the link Track Info in the Transmission Requests and in the Granted, Queue Position Info and Revoked answering them, none in Transmission Idle and Media Transmission Notification |
 
 ## Coverage gaps
 
 | Area | Gap |
 |---|---|
-| Queueing through the non-controlling function | Queue Position Request and Info are unit tested only |
-| Protection | The link between the functions runs clear |
+| Queueing through the non-controlling function | Queue Position Request is unit tested only |
+| Protection | The link between the functions runs clear here; protected between two systems (`interconnect_video_regroup_scenario`) |
 | Emergency | Temporary group sessions with an emergency or imminent peril state are not exercised |

@@ -424,26 +424,42 @@ def main():
             40,
         )
         # One client of the constituent group holds its participant at a time (project rule: the group is one
-        # transmission participant): carol's request meanwhile is rejected, with her Track Info, to her alone.
+        # transmission participant): carol's request waits behind dave's.
         command('client-c', 'mcvideo-transmit')
         wait(
-            'MV-TM-03 a request of another member of south meanwhile is rejected to it alone (cause #255)',
-            lambda: any(
-                entry.get('user_id') == ids['client-c']
-                for entry in events(controller, ['constituent_transmission_refused'])
-            )
-            and status('client-c').get('mcvideo_reject_cause') == 255
+            'MV-TM-03 a request of another member of south meanwhile waits: it is told its place',
+            lambda: status('client-c').get('mcvideo_queue_position') == 1
+            and link(merge_tgi).get('waiting') == [ids['client-c']]
             and transmitting('client-d'),
             20,
         )
         command('client-d', 'mcvideo-end')
         wait(
+            'MV-TM-03 once dave ends, carol transmits',
+            lambda: transmitting('client-c')
+            and not transmitting('client-d')
+            and link(merge_tgi).get('talker') == ids['client-c']
+            and not link(merge_tgi).get('waiting'),
+            30,
+        )
+        command('client-c', 'mcvideo-end')
+        wait(
             'MV-TM-03 ended',
-            lambda: not transmitting('client-d') and not call_on(controller, merge_tgi).get('floor_owner'),
+            lambda: not transmitting('client-c') and not call_on(controller, merge_tgi).get('floor_owner'),
             30,
         )
 
-        # MV-TM-04 the temporary group ends: the call of south goes on with its own transmission control.
+        # MV-TM-04 the temporary group ends: the call of south goes on with its own transmission control. Dave
+        # transmits meanwhile and carol waits in the passive transmission request queue of mcvideo-south.
+        command('client-d', 'mcvideo-transmit')
+        wait('MV-TM-04 dave transmits', lambda: transmitting('client-d'), 20)
+        command('client-c', 'mcvideo-transmit')
+        wait(
+            'MV-TM-04 carol waits',
+            lambda: status('client-c').get('mcvideo_queue_position') == 1
+            and nc_call().get('passive_queue') == [ids['client-c']],
+            20,
+        )
         answer = xcap('client-a', 'temporary-delete temp-merge')
         check('MV-TM-04 the temporary group is torn down', answer.get('status') == 200)
         wait(
@@ -463,9 +479,16 @@ def main():
                 for entry in events('mcvideo-south', ['non_controlling_split'])
             ),
         )
-        command('client-c', 'mcvideo-transmit')
+        check(
+            'MV-TM-04 carol\'s request moves to the active transmission request queue (TS 24.581 clause 6.3.2.3)',
+            events('mcvideo-south', ['non_controlling_split'])[-1].get('requests_moved') == [ids['client-c']]
+            and call_on('mcvideo-south', south).get('floor_owner') == ids['client-d']
+            and transmitting('client-d')
+            and not transmitting('client-c'),
+        )
+        command('client-d', 'mcvideo-end')
         wait(
-            'MV-TM-04 the call of south has its own transmission control again',
+            'MV-TM-04 the call of south has its own transmission control again: carol is granted next',
             lambda: call_on('mcvideo-south', south).get('floor_owner') == ids['client-c'] and transmitting('client-c'),
             30,
         )

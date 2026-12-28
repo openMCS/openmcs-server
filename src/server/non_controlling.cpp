@@ -1038,6 +1038,7 @@ void McServer::link_gone(const std::shared_ptr<Leg> &leg, const std::shared_ptr<
   const auto temporary = std::exchange(session->nc_temporary, {});
   // TS 24.380 clause 6.5.5.4.8 (TS 24.581 clause 6.5.5.4.8): the client permitted to send media at the split.
   const auto talker = session->non_controlling ? session->non_controlling->talker() : std::nullopt;
+  const auto waiting = session->non_controlling ? session->non_controlling->passive_queue() : std::vector<std::string>{};
   // The clients take a Floor Taken or Idle only with a newer Message Sequence Number (clause 8.2.3.10).
   if (session->non_controlling)
     for (const auto &other : session_legs(*session))
@@ -1083,7 +1084,19 @@ void McServer::link_gone(const std::shared_ptr<Leg> &leg, const std::shared_ptr<
       // the talker as permitted ('G: Floor Taken'), and the other clients enter 'U: not permitted and Floor Taken'
       // (clause 6.5.5.3.11 step 5): none is told the floor is idle.
       split_keeps_permission(*session, *talker);
-    } else {
+    }
+    // TS 24.380 clause 6.3.2.3 (TS 24.581 clause 6.3.2.3): "Any floor request in the passive floor request queue is
+    // moved to the active floor request queue": in their order, behind the talker; without one the first is granted,
+    // and no Floor Idle goes out before, which would end the clients' 'U: queued'.
+    std::vector<std::string> moved;
+    for (const auto &user : waiting)
+      for (const auto &other : session_legs(*session)) {
+        if (other->function_link || other->user != user || !other->active || user == talker) continue;
+        request_again(*other, session);
+        moved.push_back(user);
+        break;
+      }
+    if (!session->arbitrator->owner()) {
       bool told = false;
       for (const auto &other : session_legs(*session))
         if (other->active) {
@@ -1098,6 +1111,7 @@ void McServer::link_gone(const std::shared_ptr<Leg> &leg, const std::shared_ptr<
     session->normal_since = monotonic_ms();
     event("non_controlling_split", {{"group_id", session->group},
                                     {"temporary_group_id", temporary},
+                                    {"requests_moved", moved},
                                     {"group_call_timer",
                                      session->policy.value("maximum_duration_ms", 3600000u) ? "started" : "not started"},
                                     {"maximum_duration_ms", session->policy.value("maximum_duration_ms", 3600000u)}});
@@ -1185,6 +1199,8 @@ void McServer::non_controlling_floor(Leg &leg, const FloorPacket &packet) {
     leg.session->nc_floor_heard = true;
     move_floor_queue(*leg.session);
   } else {
+    // Should its request still wait when the temporary group session ends (link_gone, request_again).
+    if (packet.type == FloorType::Request) leg.floor_request = packet;
     event("non_controlling_floor_up",
           {{"user_id", leg.user}, {"type", static_cast<int>(packet.type)}, {"session_uri", leg.session->uri}});
     non_controlling_output(*leg.session, relay.from_client(leg.user, packet));

@@ -282,6 +282,17 @@ void McpttServer::link_next_waiting(Leg &leg, const std::shared_ptr<Session> &se
 }
 
 //------------------------------------------------------------------------------
+// TS 24.380 clause 6.3.2.3 (McServer::link_gone): the client's floor request of the passive floor request queue, with
+// the Floor Priority of its Floor Request, is arbitrated by the group's own floor control.
+void McpttServer::request_again(Leg &leg, const std::shared_ptr<Session> &session) {
+  std::uint8_t priority = 0;
+  if (leg.floor_request)
+    for (const auto &field : leg.floor_request->fields)
+      if (field.id == static_cast<unsigned>(FloorFieldId::FloorPriority)) priority = read_priority(field);
+  floor_request(leg, session, *session->arbitrator, priority);
+}
+
+//------------------------------------------------------------------------------
 // TS 24.380 clauses 6.3.5.3.4 and 6.3.5.4.4: a Floor Request from a participant: a member no longer in the group is
 // disconnected; a request in an ambient listening call (TS 23.379 clause 10.14.1), from a broadcast receiver
 // (clause 6.3.5.3.4 steps 1 and 2) or a receive-only user is denied; otherwise it is arbitrated with its effective

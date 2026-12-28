@@ -62,7 +62,7 @@ LAB_ADMIN_IMAGE=openmcx/openmcx-admin:develop
 To check that the agent is connected and can use Docker, run the `lab-smoke` job (a few seconds).
 
 To run the lab stages on any server branch, start the `lab-manual` job with parameters. `SERVER_REF` is the branch;
-`LAB_SELECT`, `LAB_TUTORIALS` and `RUN_ANDROID` make a short run. The stages use the `tools/jenkins` of `main`, where
+`LAB_SELECT`, `LAB_TUTORIALS`, `RUN_SERVER`, `RUN_TUTORIALS` and `RUN_ANDROID` make a short run. The stages use the `tools/jenkins` of `main`, where
 the job reads its Jenkinsfile, so the branch under test need not have them.
 
 ## Pull requests
@@ -81,6 +81,12 @@ Only the label as an owner set it counts: the last one to set it must be an admi
 gets a new run. To run the same commit again, an owner removes the label and sets it again. The *Re-run* button of a
 check does nothing: GitHub would have to call the lab machine.
 
+A pull request of **openmcs-client** runs the same way, with the same label and the same rules, once the App is
+installed on that repository and `GITHUB_CLIENT_REPO` is set (below). Its run (`CLIENT_PR`, `CLIENT_SHA`) builds the
+images of the client's commit and of the server's `main`, then runs the Android regression: stages 8 and 11, about
+half an hour. To run the server regression or the tutorials on a client pull request too, start `lab-manual` by hand
+with `CLIENT_PR` and `CLIENT_SHA`: by default it runs all four stages, all reported to the pull request.
+
 A pull request from a fork is never run by the timer: after the label was set, its author could push code that would
 run on the lab machine. Run it by hand with `lab-manual` once its change has been read.
 
@@ -94,6 +100,7 @@ the lab machine and only `github-checks` reads it; Jenkins never sees it. In `~/
 ```sh
 GITHUB_APP_ID=<the app's App ID>
 GITHUB_APP_KEY=/home/<you>/.openmcx-secrets/jenkins-github-app.pem    # mode 600
+GITHUB_CLIENT_REPO=openMCS/openmcs-client                             # optional: the client's pull requests too
 ```
 
 Then run `tools/jenkins/jenkins service` again, which also installs the timer.

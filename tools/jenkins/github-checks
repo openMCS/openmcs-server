@@ -28,7 +28,8 @@ reason, never a path, a log or a trace; those stay on the lab machine. The check
 which only the lab machine reaches.
 
 Settings (environment): GITHUB_APP_ID, GITHUB_APP_KEY (the app's private key file), GITHUB_REPO (owner/name,
-default openMCS/openmcs-server), GITHUB_CHECK_SHA (the commit, for start, finish and finish-open), JOB_NAME and
+default openMCS/openmcs-server), LAB_STAGES (the stages poll queues, by number, default "8 9 10 11"; a pull request of
+openmcs-client runs 8 and 11), GITHUB_CHECK_SHA (the commit, for start, finish and finish-open), JOB_NAME and
 BUILD_NUMBER (named in the summaries, from Jenkins). The key is read here only; it is never printed nor passed to
 Jenkins.
 """
@@ -141,8 +142,10 @@ class Repo:
     def permission(self, user):
         return self.api('GET', f'/collaborators/{user}/permission').get('permission')
 
-    def queue(self, sha):
+    def queue(self, sha, numbers):
         for name in STAGES:
+            if name.split(' ', 1)[0] not in numbers:
+                continue
             self.api('POST', '/check-runs', {'name': name, 'head_sha': sha, 'status': 'queued'})
 
 
@@ -365,6 +368,7 @@ def main(argv):
     if command == 'poll':
         label = os.environ.get('LAB_LABEL', 'lab')
         trigger_role = os.environ.get('LAB_TRIGGER_ROLE', 'admin')
+        numbers = os.environ.get('LAB_STAGES', '8 9 10 11').split()
         for pr in repo.api('GET', '/pulls?state=open&base=main&per_page=100'):
             if label not in [lb['name'] for lb in pr['labels']]:
                 continue
@@ -388,7 +392,7 @@ def main(argv):
                 # Ran already: again only when the label was set again after that run.
                 if labelled_at <= max(r['started_at'] or r['completed_at'] for r in runs.values()):
                     continue
-            repo.queue(sha)
+            repo.queue(sha, numbers)
             print(number, sha)
         return 0
     sha = os.environ['GITHUB_CHECK_SHA']

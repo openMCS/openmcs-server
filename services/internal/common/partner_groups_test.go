@@ -13,6 +13,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -182,6 +183,69 @@ func TestPartnerGroupKey(t *testing.T) {
 	if _, err := key(); !errors.Is(err, errPartnerKeyRefused) {
 		t.Errorf("a refused key: %v", err)
 	}
+}
+
+// ------------------------------------------------------------------------------
+// TS 33.180 clause 5.7.2: a member of this system who has just left a partner's group does not get its new key from a
+// member list still held as fresh; without a list as recent as the key nobody gets it.
+func TestPartnerGroupKeyAfterMemberLeft(t *testing.T) {
+	home, _ := partnerTestGMS(t, "a.test")
+	away, _ := partnerTestGMS(t, "b.test")
+	id, listed := uint32(7), true
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /internal/gktp", func(writer http.ResponseWriter, _ *http.Request) {
+		writeJSON(writer, http.StatusOK, map[string]any{"document": "gktp"})
+	})
+	mux.HandleFunc("GET "+groupsAUID+"/global/byGroupID/{group}", func(writer http.ResponseWriter, request *http.Request) {
+		if !listed {
+			writer.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		home.serveGroupDocument(writer, request, request.PathValue("group"), true)
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+	interconnectGMS(home, away, server)
+	interconnectGMS(away, home, server)
+	keys := testKeyServer(t, nil)
+	defer keys.Close()
+	away.cfg.Endpoints = Endpoints{GMS: "https://gms.example.org", KMS: keys.URL}
+	away.cfg.Issuer, away.cfg.KeyClients = keys.URL, []KeyClient{testGMSKeyClient}
+	away.cfg.ServerClientID, away.cfg.ServerSecret, away.cfg.ServiceURI = "server", "secret", "sip:mcptt@b.test"
+	away.cfg.Users = []User{{MCPTTID: "sip:bob@b.test"}, {MCPTTID: "sip:dave@b.test"}}
+	clock := time.Unix(2000, 0)
+	away.now = func() time.Time { return clock } // stands still: the list stays fresh
+	away.keyTool = func(request map[string]any) (json.RawMessage, error) {
+		if request["op"] == "gktp-open" {
+			return json.Marshal(map[string]any{"key": strings.Repeat("01", 16), "random": strings.Repeat("02", 16), "id": id,
+				"valid_from": 1000, "valid_to": 5000})
+		}
+		return json.Marshal(map[string]any{"document": "for " + request["recipient"].(string)})
+	}
+	handler := newGroupKeyHandler(away, keys.Client(), time.Hour)
+	ask := func(user string) int {
+		request := httptest.NewRequest(http.MethodGet, "/internal/gktp?group_id="+url.QueryEscape(sharedGroup)+"&user_id="+url.QueryEscape(user), nil)
+		asNetworkEntity(request, "server", "secret", "sip:mcptt@b.test")
+		recorder := httptest.NewRecorder()
+		handler(recorder, request)
+		return recorder.Code
+	}
+	members := func(ids ...string) { home.cfg.Groups[0].Members = append([]string{"sip:alice@a.test"}, ids...) }
+	expect := func(step string, bob, dave int) {
+		t.Helper()
+		if d, b := ask("sip:dave@b.test"), ask("sip:bob@b.test"); d != dave || b != bob {
+			t.Errorf("%s: bob %d, dave %d", step, b, d)
+		}
+	}
+	members("sip:bob@b.test", "sip:dave@b.test")
+	expect("both members", 200, 200)
+	members("sip:bob@b.test")
+	id = 8
+	expect("dave has left", 200, 403)
+	id, listed = 9, false
+	expect("a new key without the list", 503, 403)
+	listed = true
+	expect("the list again", 200, 403)
 }
 
 // ------------------------------------------------------------------------------

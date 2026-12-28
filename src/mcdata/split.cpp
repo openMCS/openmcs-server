@@ -1151,10 +1151,17 @@ std::optional<PeerUser> DataServer::PartsGlue::registration_user_by_id(const std
 
 //------------------------------------------------------------------------------
 // TS 24.282 clause 8.3.3.3 steps 4 and 5: an MCData group of the GMS, the user one of its MCData members.
-bool DataServer::PartsGlue::registration_group_allowed(const std::string &group, const std::string &id,
-                                                       const std::string &) {
-  const auto document = server_.group_document(group);
-  return document && document->contains("mcdata") && listed(document->at("mcdata").value("members", Json::array()), id);
+GroupAdmission DataServer::PartsGlue::registration_group_allowed(const std::string &group, const std::string &id,
+                                                                 const std::string &) {
+  try {
+    const auto document = server_.group_document(group);
+    return document && document->contains("mcdata") &&
+                   listed(document->at("mcdata").value("members", Json::array()), id)
+               ? GroupAdmission::allowed
+               : GroupAdmission::refused;
+  } catch (const GroupDocumentUnavailable &error) {
+    return error.status >= 400 && error.status < 500 ? GroupAdmission::refused : GroupAdmission::unavailable;
+  }
 }
 
 //------------------------------------------------------------------------------

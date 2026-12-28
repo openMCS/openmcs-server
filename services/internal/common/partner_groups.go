@@ -56,6 +56,7 @@ type partnerDocument struct {
 	XML     []byte `json:"xml"`
 	ETag    string `json:"etag"`
 	checked time.Time
+	stale   bool // a newer group key came since: the members are to be read again before it is given out
 }
 
 // ------------------------------------------------------------------------------
@@ -268,12 +269,35 @@ func (svc *service) partnerDocument(partner *PartnerSystem, id string) (*storedG
 		doc.checked = now
 		if err := svc.fetchPartnerDocument(partner, doc); err != nil {
 			svc.logEvent("partner_group_failed", map[string]any{"group": id, "partner": partner.Domain, "error": err.Error()})
+			if doc.stale {
+				doc.checked = time.Time{}
+			}
+		} else {
+			doc.stale = false
 		}
 	}
 	if len(doc.XML) == 0 {
 		return nil, false
 	}
 	return &storedGroupDocument{ID: id, Document: documentName(id), XML: doc.XML}, true
+}
+
+// ------------------------------------------------------------------------------
+// Helper: a new key of a partner's group: its members may have changed, and the stored copy is asked for again.
+func (svc *service) partnerMembersChanged(id string) {
+	doc := svc.partnerHolder(id)
+	doc.mu.Lock()
+	defer doc.mu.Unlock()
+	doc.checked, doc.stale = time.Time{}, true
+}
+
+// ------------------------------------------------------------------------------
+// Helper: whether the stored copy is older than the group's key, the partner's GMS not having answered since.
+func (svc *service) partnerMembersStale(id string) bool {
+	doc := svc.partnerHolder(id)
+	doc.mu.Lock()
+	defer doc.mu.Unlock()
+	return doc.stale
 }
 
 // ------------------------------------------------------------------------------
@@ -367,6 +391,7 @@ func (svc *service) partnerGroupKey(ctx context.Context, partner *PartnerSystem,
 	if record.ID == held.ID {
 		return held, nil
 	}
+	svc.partnerMembersChanged(group)
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return record, err

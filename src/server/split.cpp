@@ -80,13 +80,16 @@ std::optional<PeerUser> McServer::PartsGlue::registration_user_by_id(const std::
 //------------------------------------------------------------------------------
 // TS 24.379 clause 9.2.2.3.3 steps 4 and 5: an affiliation to a group of the GMS controlled here, of a member of the
 // group (or of a regroup the peer vouches for).
-bool McServer::PartsGlue::registration_group_allowed(const std::string &group, const std::string &id,
-                                                     const std::string &peer) {
-  if (!server_.group_controller(group).empty()) return false;
+GroupAdmission McServer::PartsGlue::registration_group_allowed(const std::string &group, const std::string &id,
+                                                               const std::string &peer) {
+  if (!server_.group_controller(group).empty()) return GroupAdmission::refused;
   try {
-    return server_.member(server_.group_profile(group), id) || server_.regroup_vouched(group, peer);
-  } catch (const std::exception &) { // no group document
-    return false;
+    return server_.member(server_.group_profile(group), id) || server_.regroup_vouched(group, peer)
+               ? GroupAdmission::allowed
+               : GroupAdmission::refused;
+  } catch (const std::exception &) { // no group document, or the GMS does not answer
+    const auto status = server_.group_document_status(group);
+    return status >= 400 && status < 500 ? GroupAdmission::refused : GroupAdmission::unavailable;
   }
 }
 

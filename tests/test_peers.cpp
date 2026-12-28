@@ -209,7 +209,7 @@ public:
   std::vector<Published> published;
   std::vector<std::string> calls;
   bool publish_fails = false;
-  bool accepts = true;
+  bool accepts = true, gms_down = false;
   std::uint64_t refresh_ms = 0;
 
   std::vector<BodyPart> seal_for_client(const std::string & /*sip*/, std::vector<BodyPart> parts) override {
@@ -271,10 +271,13 @@ public:
     return found == users.end() ? std::nullopt : std::optional(found->second);
   }
 
-  bool registration_group_allowed(const std::string &group, const std::string & /*id*/,
-                                  const std::string & /*peer*/) override {
-    return allowed_groups.contains(group);
+  GroupAdmission registration_group_allowed(const std::string &group, const std::string & /*id*/,
+                                            const std::string & /*peer*/) override {
+    if (gms_down) return GroupAdmission::unavailable;
+    return allowed_groups.contains(group) ? GroupAdmission::allowed : GroupAdmission::refused;
   }
+
+  [[nodiscard]] std::string registration_warning(std::string_view text) const override { return std::string(text); }
 
   bool deaffiliation_refused(const std::string & /*id*/, const std::string &group) override {
     return forbidden_deaffiliations.contains(group);
@@ -423,6 +426,18 @@ void RegistrationRefresh() {
   assert(fixture.host.published.size() == first);
   fixture.service.refresh(1060000);
   assert(fixture.host.published.size() == 2 * first);
+  // The owning server is out of reach or cannot read the group document: the affiliation stays and is published again.
+  SipResponse failure;
+  for (const int status : {408, 480, 500, 503}) {
+    failure.status_code = status;
+    fixture.host.published.back().handler(failure);
+  }
+  assert(fixture.host.calls.back() == "seal ctl"); // the publications only
+  fixture.service.refresh(1120000);
+  assert(fixture.host.published.size() == 3 * first);
+  failure.status_code = 403; // a refusal ends it, on a refresh too
+  fixture.host.published.back().handler(failure);
+  assert(fixture.host.calls.back() == "removed " + fixture.alice.id + " group-b");
 }
 
 //------------------------------------------------------------------------------
@@ -470,6 +485,12 @@ void Clause_9_2_2_3_3_Receive() {
   fixture.host.users["sip:carol@mcx.example"] = {"sip:carol@mcx.example", "c", "", std::time(nullptr) + 600, {}};
   assert(fixture.service.receive(peer_publish("group-1", "sip:carol@mcx.example", "4294967295", {"c"}), "part")
              .status_code == 403);
+  // The group document cannot be read: 480 with warning 114, and the user's entry stays.
+  fixture.host.gms_down = true;
+  response = fixture.service.receive(peer_publish("group-1", bob, "4294967295", {"client-b"}), "part");
+  assert(response.status_code == 480 && std::string(get_header(response.headers, "Warning")).starts_with("114 "));
+  assert(fixture.host.users.at(bob).groups.contains("group-1") && fixture.host.calls.empty());
+  fixture.host.gms_down = false;
   // Step 10 a0, then step 10 a).
   fixture.host.forbidden_deaffiliations = {"group-1"};
   assert(fixture.service.receive(peer_publish("group-1", bob, "0", {}), "part").status_code == 403);

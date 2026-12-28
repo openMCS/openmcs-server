@@ -40,6 +40,10 @@ struct PeerUser {
 };
 
 //------------------------------------------------------------------------------
+// The outcome of TS 24.379 clause 9.2.2.3.3 steps 4 and 5; unavailable: the group document could not be read just now.
+enum class GroupAdmission { allowed, refused, unavailable };
+
+//------------------------------------------------------------------------------
 // What peer registration needs from its server besides ServiceHost, called per request.
 class PeerRegistrationHost : public virtual ServiceHost {
 public:
@@ -64,7 +68,10 @@ public:
   virtual std::optional<PeerUser> registration_user_by_id(const std::string &id) = 0;
   // TS 24.379 clause 9.2.2.3.3 steps 4 and 5: whether a peer may affiliate the user to the group (a group of the GMS
   // controlled here, the user a member).
-  virtual bool registration_group_allowed(const std::string &group, const std::string &id, const std::string &peer) = 0;
+  virtual GroupAdmission registration_group_allowed(const std::string &group, const std::string &id,
+                                                    const std::string &peer) = 0;
+  // The value of a Warning header field with the text, from this server.
+  [[nodiscard]] virtual std::string registration_warning(std::string_view text) const = 0;
   // TS 24.379 clause 9.2.2.3.3 step 10 a0: whether the group document forbids the user's de-affiliation.
   virtual bool deaffiliation_refused(const std::string &id, const std::string &group) = 0;
   // TS 24.379 clause 9.2.2.3.3 steps 10 a) and 11: the user, served by the peer at the client, is affiliated to the

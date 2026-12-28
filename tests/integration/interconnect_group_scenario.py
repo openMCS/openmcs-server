@@ -139,15 +139,6 @@ def members_at_home(lab, members):
 
 
 # ------------------------------------------------------------------------------
-def selectable(lab, user, group):
-    """The user selects the group and is affiliated to it; one refused is to ask again."""
-    lab.command(user, f'group {group}')
-    time.sleep(1)
-    status = lab.status(user)
-    return status.get('affiliated') and status.get('group_id') == group
-
-
-# ------------------------------------------------------------------------------
 def rekey(lab, label):
     """A membership change at the home GMS gives the members of both systems a new key, and the one who left none
     (TS 33.180 clauses 5.7.2 and 11.1.2.2)."""
@@ -169,11 +160,17 @@ def rekey(lab, label):
         lab.wait(f'{label} released', lab.idle)
     finally:
         members_at_home(lab, MEMBERS)
-    # Refused until the GMS of dave's system has the member list from the home GMS again.
-    lab.wait(f'{label} dave back: may select the group', lambda: selectable(lab, 'dave', 'sip:shared@a.test'), 30)
-    select(lab, f'{label} dave back:', 'sip:shared@a.test')
-    lab.wait(f'{label} dave back: a third key in both systems',
-             lambda: shared_key(lab, MEMBERS) not in (None, first, second), 60)  # fmt: skip
+    group = 'sip:shared@a.test'
+
+    def back():
+        """dave selects the group again, refused until the GMS of dave's system has the member list from the home GMS."""
+        if lab.last_event('dave', 'group_key_', group) != 'group_key_installed':
+            lab.command('dave', f'group {group}')
+            time.sleep(1)
+        return shared_key(lab, MEMBERS) not in (None, first, second)
+
+    lab.wait(f'{label} dave back: a third key in both systems', back, 60)
+    select(lab, f'{label} dave back:', group)
 
 
 # ------------------------------------------------------------------------------

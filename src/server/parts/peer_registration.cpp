@@ -107,6 +107,10 @@ void PeerRegistration::publish_group(const std::string &id, const std::string &c
                         host_.registration_confirmed(id, group, affiliate);
                         return;
                       }
+                      // A refresh changes nothing the owning server has accepted before: while that server is out of
+                      // reach or cannot read the group document, the affiliation stays, and the next refresh repeats it.
+                      if (refresh && affiliate && (status == 408 || status == 480 || (status >= 500 && status < 600)))
+                        return;
                       // What was published matches the outcome: the user's change below publishes nothing.
                       if (affiliate) {
                         if (const auto found = published_.find(id); found != published_.end())
@@ -217,7 +221,15 @@ SipResponse PeerRegistration::receive(const SipMessage &message, const std::stri
   if (const auto user = host_.registration_user_by_id(id);
       user && user->peer.empty() && user->expires > std::time(nullptr))
     return refuse("user served here");
-  if (!host_.registration_group_allowed(group, id, peer)) return refuse("unknown group or not a member"); // 4, 5
+  switch (host_.registration_group_allowed(group, id, peer)) { // 4, 5
+  case GroupAdmission::allowed: break;
+  case GroupAdmission::refused: return refuse("unknown group or not a member");
+  case GroupAdmission::unavailable:
+    // Neither step applies: nothing is known of the group. As clause 6.3.5.2 step 3) for a call.
+    response.status_code = 480;
+    response.headers = {{"Warning", host_.registration_warning("114 unable to retrieve group document")}};
+    return refuse("group document unavailable");
+  }
   const bool removing = *expires == 0;
   const bool applies = document->group_id == group && document->user_id == id && // steps 7 and 8
                        document->mcvideo == (service_.service == Service::mcvideo) &&

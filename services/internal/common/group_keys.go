@@ -351,6 +351,20 @@ func newGroupKeyHandler(svc *service, client *http.Client, lifetime time.Duratio
 			writeJSON(writer, 503, map[string]string{"error": code})
 			return
 		}
+		// TS 33.180 clause 5.7.2: a partner's GMS gives a new key when a member leaves: only the members of a list as
+		// recent as the key get it.
+		if partner == nil && svc.groupPartner(group.ID) != nil {
+			current, ok := svc.group(group.ID)
+			if svc.partnerMembersStale(group.ID) {
+				writeJSON(writer, 503, map[string]string{"error": "group_members_unavailable"})
+				return
+			}
+			group = svc.keyGroup(current)
+			if known, member := svc.groupKeyMember(group, user); !ok || !known || !member {
+				writeJSON(writer, 403, map[string]string{"error": "group_membership_required"})
+				return
+			}
+		}
 		// TS 24.481 clauses 7.7.2 and 7.7.8 (TS 33.180 clause 7.3.3.2): while the group is a constituent group of a
 		// temporary group with protected media (its <on-network-regrouped>), the temporary group's GMK, for this member
 		// of it, in an <on-network-regrouped-GKTPs> of <GMK-GKTPs>.
@@ -359,6 +373,10 @@ func newGroupKeyHandler(svc *service, client *http.Client, lifetime time.Duratio
 			if temporary, ok := svc.group(group.RegroupedBy.TGI); ok && temporary.ProtectMedia && slices.Contains(temporary.TemporaryConstituents, group.ID) {
 				temporary = svc.keyGroup(temporary)
 				if _, in := svc.groupKeyMember(temporary, user); in {
+					if svc.groupPartner(temporary.ID) != nil && svc.partnerMembersStale(temporary.ID) {
+						writeJSON(writer, 503, map[string]string{"error": "group_members_unavailable"})
+						return
+					}
 					tepoch, err := partnerTemporary, error(nil)
 					if svc.groupPartner(temporary.ID) == nil {
 						tepoch, err = groupKeyEpoch(svc.dataDir, temporary, now, lifetime)

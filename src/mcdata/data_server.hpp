@@ -1680,7 +1680,8 @@ class DataServer {
     void registration_confirmed(const std::string &id, const std::string &group, bool affiliate) override;
     [[nodiscard]] bool registration_accepted() const override;
     std::optional<PeerUser> registration_user_by_id(const std::string &id) override;
-    bool registration_group_allowed(const std::string &group, const std::string &id, const std::string &peer) override;
+    GroupAdmission registration_group_allowed(const std::string &group, const std::string &id,
+                                              const std::string &peer) override;
     bool deaffiliation_refused(const std::string &id, const std::string &group) override;
     void peer_affiliation(const std::string &id, const std::string &client, const std::string &peer,
                           const std::string &group, bool affiliated) override;
@@ -1688,6 +1689,9 @@ class DataServer {
     [[nodiscard]] Json location_settings() const override;
 
     [[nodiscard]] std::string location_warning(std::string_view text) const override {
+      return server_.warning_value(text);
+    }
+    [[nodiscard]] std::string registration_warning(std::string_view text) const override {
       return server_.warning_value(text);
     }
 

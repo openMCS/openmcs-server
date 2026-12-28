@@ -30,6 +30,9 @@ With --migration alice may migrate from system a to system b (TS 24.379 clause 7
 With --mcvideo each system also has an MCVideo server (TS 24.281), on the common network as well, and all users and the
 shared groups have MCVideo: the interconnect_video_* scenarios. With --migration too, alice migrates with both services.
 
+With --mcdata the MCData servers (TS 24.282) are on the common network as well, and the first two users of each system
+have MCData in the shared groups and with the partner's users: the interconnect_data_* scenarios.
+
 The options after prepare's own go to both labs, for example --images TAG --client-image IMAGE --private-call.
 """
 
@@ -50,8 +53,8 @@ SYSTEMS = {
 ROLES = ['client-a', 'client-b', 'client-c', 'client-d']
 # The services a partner system reaches. The CRL point: a certificate's CRL is fetched by whoever checks it.
 SHARED = ['mcptt-server', 'gms', 'idms', 'crl']
-# The MC service servers of a system that have partners: the service -> its server; the second with --mcvideo.
-SERVERS = {'mcptt': 'mcptt-server', 'mcvideo': 'mcvideo-server'}
+# The MC service servers of a system that have partners: the service -> its server; the others with --mcvideo and --mcdata.
+SERVERS = {'mcptt': 'mcptt-server', 'mcvideo': 'mcvideo-server', 'mcdata': 'mcdata-server'}
 # With gateways: the service -> its name on the common network, where it has a certificate of that name.
 EXCHANGES = {'mcptt-gateway': 'sip-exchange', 'mcvideo-gateway': 'video-exchange', 'http-proxy': 'http-exchange'}
 GATEWAY_PORT = 5061
@@ -254,7 +257,8 @@ def alias_rights(directory):
     for key in SYSTEMS:
         path = directory / key / 'generated/site.json'
         site = load(path)
-        site['functional_aliases'] = []
+        # Those of --mcdata's own scenarios stay (prepare-prearranged-test.py, add_mcdata_policy).
+        site['functional_aliases'] = [alias for alias in site.get('functional_aliases', []) if 'mcdata_users' in alias]
         for owner, system in SYSTEMS.items():
             users = ids['a'] + ids['b'] if owner == key else ids[key]
             alias = lambda name: f'sip:{name}.alias@{system["domain"]}'
@@ -323,6 +327,36 @@ def video_rights(directory):
         if 'adhoc_group_call' in site.get('service_config', {}).get('mcvideo', {}):
             site['service_config']['mcvideo']['adhoc_group_call']['max_participants'] = limit
         save(server_path, server)
+        save(path, site)
+
+
+# ------------------------------------------------------------------------------
+def data_rights(directory):
+    """MCData between the systems (TS 24.282, TS 24.484 clause 10.3): the first two users of each system, by their MCData
+    IDs, are the MCData members of the shared groups and may send to the partner's users and hear from them. What
+    --mcdata gives a system's own users and groups stays as its own scenarios expect it: the first user of each may send
+    300 bytes one-to-one, the second any size."""
+    ids = {
+        key: [load(directory / key / f'generated/{role}.json')['mcdata']['user_id'] for role in ROLES] for key in SYSTEMS
+    }
+    members = ids['a'][:2] + ids['b'][:2]
+    for key in SYSTEMS:
+        path = directory / key / 'generated/site.json'
+        site = load(path)
+        for group in site['groups']:
+            if group['id'].removeprefix('sip:').split('@')[0] == 'shared':
+                group['mcdata'] = dict(
+                    members=members, sds_supported=True, allow_sds=True, transmit_all=True, fd_supported=True,
+                    allow_fd=True, allow_emergency_alert=True, allow_emergency_call=True, allow_imminent_peril=True,
+                    allow_enhanced_status=True, enhanced_status_values=[dict(id='1', value='On scene')])  # fmt: skip
+        other = ids['b' if key == 'a' else 'a']
+        for user in site['users']:
+            rights = user.get('mcdata') or {}
+            if user.get('mcdata_id') in members:
+                user['mcdata_groups'] = [f'sip:shared@{SYSTEMS["b" if key == "a" else "a"]["domain"]}']
+            for field in ('targets', 'incoming_from'):
+                if rights.get(field):
+                    rights[field] += other
         save(path, site)
 
 
@@ -497,7 +531,9 @@ def interconnect(directory, key, network, spks):
         config = load(config_path)
         config['tls']['ca_file'] = '/config/tls/ca-partners.crt'
         # The name both networks have for the server: its own clients and SIP core, and the partner, reach it by it.
-        config['sip']['advertise'] = config['media']['advertise'] = f'{name}.{domain}'
+        config['sip']['advertise'] = f'{name}.{domain}'
+        if 'media' in config:
+            config['media']['advertise'] = f'{name}.{domain}'
         # docs/DEVELOPER_GUIDE.md, "Interconnection": the partner's server, by the partner's domain.
         entry = dict(host=f'{name}.{partner}', service_uri=f'sip:{service}@{partner}', mutual_aid='groups')
         if spks[service]:
@@ -617,6 +653,8 @@ def prepare(directory, project, options, gateways=False, migrating=False):
     """Make both labs and connect them."""
     if migrating and '--pre-established' not in options:
         options = [*options, '--pre-established']  # the user also leaves a call over such a session to migrate
+    if '--mcdata' in options and (gateways or migrating):
+        raise SystemExit('--mcdata does not go with --gateways or --migration yet')
     if directory.exists():
         raise SystemExit(f'refusing to overwrite existing fixture {directory}')
     directory.mkdir(parents=True, mode=0o700)
@@ -644,16 +682,20 @@ def prepare(directory, project, options, gateways=False, migrating=False):
         video_rights(directory)
         if '--pre-established' in options:
             video_sessions(directory)
+    data = '--mcdata' in options
+    if data:
+        data_rights(directory)
     # Each service's servers have an SPK of their own.
     spks = {service: new_spk() if '--protected' in options else None for service in SERVERS
-            if service == 'mcptt' or video}  # fmt: skip
+            if service == 'mcptt' or f'--{service}' in options}  # fmt: skip
     network = f'{project}-interconnect'
     for key in SYSTEMS:
         if gateways:
             gateways_of(directory, key, network, spks)
         else:
             interconnect(directory, key, network, spks)
-    lab = dict(project=project, network=network, gateways=gateways, mcvideo=video, xml_protection='--xml-protection' in options,
+    lab = dict(project=project, network=network, gateways=gateways, mcvideo=video, mcdata=data,
+               xml_protection='--xml-protection' in options,
                protected='--protected' in options, priority='--priority' in options, tls='--debug-sip' not in options)  # fmt: skip
     if migrating:
         lab.update(migration=True, access=f'{project}-b-own')
@@ -726,8 +768,15 @@ def down(directory, lab):
 
 # ------------------------------------------------------------------------------
 def smoke(directory, lab):
-    """Each system's prearranged group call scenarios, in both systems at the same time."""
-    for scenario in ['prearranged_scenario'] + ['mcvideo_group_call_scenario'] * lab['mcvideo']:
+    """Each system's own scenarios of each service, in both systems at the same time."""
+    data = [f'mcdata_{kind}_scenario' for kind in (['protected'] if lab['protected'] else ['sds', 'media', 'fd'])]
+    for scenario in (['prearranged_scenario'] + ['mcvideo_group_call_scenario'] * lab['mcvideo']
+                     + data * lab.get('mcdata', False)):  # fmt: skip
+        if scenario.startswith('mcdata'):  # each of these expects empty inboxes and counters
+            down(directory, lab)
+            for status in directory.glob('?/artifacts/*/status.json'):
+                status.unlink()
+            up(directory, lab)
         both(lambda key: [sys.executable, str(ROOT / f'tests/integration/{scenario}.py'),  # noqa: B023
                           '--compose', str(directory / key / 'compose.json'),
                           '--artifacts', str(directory / key / 'artifacts'),
@@ -740,7 +789,7 @@ def reach(directory, lab):
     not shared."""
     # With gateways: the gateway servers, over the names and certificates of their SIP exchanges.
     through = lab.get('gateways')
-    services = SERVERS if lab.get('mcvideo') else ['mcptt']
+    services = [service for service in SERVERS if service == 'mcptt' or lab.get(service)]
     servers = [f'{service}-server' for service in services]
     hidden_names = ['sip-core', *servers, 'gms'] if through else ['sip-core']
     for key, other in (('a', 'b'), ('b', 'a')):

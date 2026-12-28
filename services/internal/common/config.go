@@ -865,7 +865,7 @@ func (cfg Config) Validate() error {
 			continue
 		}
 		for _, id := range append(append([]string{}, user.MCData.Targets...), user.MCData.IncomingFrom...) {
-			if !knownMCData[id] || id == user.MCDataID {
+			if (!knownMCData[id] && cfg.partnerOf(id) == nil) || id == user.MCDataID {
 				return fmt.Errorf("user %q has invalid MCData one-to-one entry %q", user.MCDataID, id)
 			}
 		}
@@ -911,7 +911,7 @@ func (cfg Config) Validate() error {
 		}
 		if group.MCData != nil {
 			for _, id := range append(append([]string{}, group.MCData.Members...), group.MCData.TransmitMembers...) {
-				if !knownMCData[id] {
+				if !knownMCData[id] && cfg.partnerOf(id) == nil { // a partner system's user may be a member
 					return fmt.Errorf("group %q has unknown MCData member %q", group.ID, id)
 				}
 			}
@@ -999,7 +999,7 @@ func (cfg Config) Validate() error {
 			}
 		}
 		for _, id := range fa.MCDataUsers {
-			if !known(mcdataIDs, id) {
+			if !known(mcdataIDs, id) && cfg.partnerOf(id) == nil {
 				return fmt.Errorf("functional alias %q has unknown MCData user %q", fa.ID, id)
 			}
 		}

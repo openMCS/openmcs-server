@@ -224,7 +224,18 @@ SipResponse DataServer::peer_request(const SipMessage &request, const std::strin
       const auto info = mcdata::parse_info(info_part->body);
       const auto *user = by_id(info.request_uri);
       terminating = (user && user->peer.empty()) || (is_partner(peer) && info.request_type.starts_with("one-to-one-"));
+      // A partner's user releases a distribution controlled here: <mcdata-request-uri> names its originator (TS 24.282
+      // clause 13.2.1.2 step 5a).
+      if (is_partner(peer) && !info.calling_user.empty())
+        if (const auto *released = transfer_released(part(request, mcdata::signalling_mime));
+            released && released->peer.empty())
+          terminating = false;
     }
+  if (is_partner(peer) && request.method == "MESSAGE") {
+    auto linked = request;
+    if (auto refused = partner_file_links(linked, peer)) return *refused;
+    return terminating ? peer_terminating(linked, peer) : peer_originating(linked, peer);
+  }
   return terminating ? peer_terminating(request, peer) : peer_originating(request, peer);
 }
 
@@ -302,6 +313,10 @@ SipResponse DataServer::peer_terminating(const SipMessage &request, const std::s
   // from the requested one).
   if (!info.user_requested_priority) info.user_requested_priority = info.used_priority;
   const auto reason = reason_text(std::string(get_header(request.headers, "Reason")));
+  if (type == mcdata::MessageType::FdSignalling && is_partner(peer))
+    partner_transfer(peer, info, signalling->body, info.calling_user, target->id);
+  if (type == mcdata::MessageType::FdNetworkNotification && is_partner(peer))
+    partner_notification(signalling->body, target->id, peer, false);
   deliver(*target, info, binary, what, reason, [this, id = request.transaction_id](const SipResponse &answer) {
     SipResponse passed;
     passed.status_code = answer.status_code;
@@ -401,6 +416,18 @@ std::optional<SipResponse> DataServer::relay_message(const SipMessage &request, 
       // A list of several (an ad hoc group) names no one user.
     }
   auto controller = controller_of_request(info, type, target);
+  // A release of a distribution over HTTP goes to the function controlling it.
+  const auto *signalling_part = part(request, mcdata::signalling_mime);
+  if (type == mcdata::MessageType::FdHttpTermination && !participating_only())
+    if (const auto *released = transfer_released(signalling_part)) {
+      controller = released->peer;
+      // TS 24.282 clause 13.2.5.3.4.1 step 2a: <allow-release-any-user>, which a partner cannot read.
+      const auto kind = mcdata::decode_fd_http_termination(signalling_part->body).type;
+      if (!controller.empty() &&
+          (kind == mcdata::TerminationType::IntentToRelease || kind == mcdata::TerminationType::AuthorisedUserRequest) &&
+          !mcdata_rights(user.id).value("release_any_user", false))
+        return reject(403, "", user.id, "fd-termination");
+    }
   // TS 24.282 clause 10.2.4.3.1 step 4): <mcdata-controller-psi> of an FD request names the controlling function.
   if (type == mcdata::MessageType::FdSignalling && !is_partner(controller) && participating_only())
     controller = controller_of(info.controller_psi);
@@ -419,6 +446,8 @@ std::optional<SipResponse> DataServer::relay_message(const SipMessage &request, 
                                                                : payload_size(mcdata::decode_data_payload(payload->body));
     if (auto refused = partner_right_missing(user, controller, info, data, size)) return *refused;
     parts = relayed_parts(request, user);
+    if (type == mcdata::MessageType::FdNotification && is_partner(controller) && signalling_part)
+      partner_notification(signalling_part->body, user.id, controller, true);
   } catch (const GroupDocumentUnavailable &) {
     throw;
   } catch (const std::exception &) {
@@ -471,8 +500,12 @@ std::optional<SipResponse> DataServer::relay_message(const SipMessage &request, 
           // TS 24.282 clauses 8.3.2.13 and 8.3.2.14.
           if (info.alert == true && !info.adhoc_alert) end_alert_affiliation(id, info.request_uri, response.status_code / 100 == 2);
           if (response.status_code / 100 == 2 && found != users_.end() &&
-              (type == mcdata::MessageType::SdsSignalling || type == mcdata::MessageType::FdSignalling))
+              (type == mcdata::MessageType::SdsSignalling || type == mcdata::MessageType::FdSignalling)) {
             store_relayed(copy, found->second, info);
+            if (const auto *fd = part(copy, mcdata::signalling_mime);
+                fd && type == mcdata::MessageType::FdSignalling && is_partner(controller))
+              partner_transfer(controller, info, fd->body, id, {});
+          }
         });
       });
   event("mcdata_relayed_to_controller",

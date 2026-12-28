@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -61,6 +62,11 @@ type StoredFile struct {
 	Owner       string `json:"owner"`
 	Group       string `json:"group,omitempty"`
 	Uploaded    int64  `json:"uploaded"`
+	// Between interconnected systems (partner_files.go): the partner whose content server holds the file, and its
+	// identifier there; and the partners whose content servers know this file.
+	Partner   string   `json:"partner,omitempty"`
+	PartnerID string   `json:"partner_id,omitempty"`
+	Shared    []string `json:"shared,omitempty"`
 }
 
 // ------------------------------------------------------------------------------
@@ -72,6 +78,13 @@ func (svc *service) routesContent(mux *http.ServeMux) {
 	mux.HandleFunc("HEAD /mcdata/files/{id}/{name}", svc.headFile)
 	mux.HandleFunc("GET /internal/files", svc.listFiles)
 	mux.HandleFunc("DELETE /internal/files/{id}", svc.deleteFile)
+	mux.HandleFunc("POST /internal/partner-files", svc.registerPartnerFile)
+	mux.HandleFunc("GET /partner/files/{id}", svc.describeFileForPartner)
+	mux.HandleFunc("GET /partner/files/{id}/payload", svc.sendFileToPartner)
+	mux.HandleFunc("DELETE /partner/files/{id}", svc.fileGone)
+	if len(svc.cfg.PartnerSystems) > 0 {
+		svc.every(partnerFileCheck, svc.checkPartnerFiles)
+	}
 }
 
 // ------------------------------------------------------------------------------
@@ -80,7 +93,7 @@ func (svc *service) routesContent(mux *http.ServeMux) {
 // requests keep those.
 func WithTransferDeadline(next http.Handler, timeout time.Duration) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if strings.HasPrefix(request.URL.Path, "/mcdata/files") || strings.HasPrefix(request.URL.Path, "/mcdata/remote-files") {
+		if strings.HasPrefix(request.URL.Path, "/mcdata/files") || strings.HasPrefix(request.URL.Path, "/partner/files") {
 			control := http.NewResponseController(writer)
 			_ = control.SetReadDeadline(time.Now().Add(timeout))
 			_ = control.SetWriteDeadline(time.Now().Add(timeout))
@@ -94,13 +107,18 @@ func WithTransferDeadline(next http.Handler, timeout time.Duration) http.Handler
 func (svc *service) fileDir(id string) string { return filepath.Join(svc.dataDir, "files", id) }
 
 // ------------------------------------------------------------------------------
+// Helper: whether an identifier is one of a stored file. Identifiers are generated here: 32 URL-safe base64 characters, so
+// a request can never walk out of the data directory.
+func validFileID(id string) bool {
+	const allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	return len(id) == 32 && strings.Trim(id, allowed) == ""
+}
+
+// ------------------------------------------------------------------------------
 // Helper: storedFile reads the metadata of one file; the identifier is checked against the
 // generated form so that it can never escape the data directory.
 func (svc *service) storedFile(id string) (StoredFile, error) {
-	// Identifiers are generated here: 32 URL-safe base64 characters, so a request
-	// can never walk out of the data directory.
-	const allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-	if len(id) != 32 || strings.Trim(id, allowed) != "" {
+	if !validFileID(id) {
 		return StoredFile{}, errors.New("invalid file identifier")
 	}
 	raw, err := os.ReadFile(filepath.Join(svc.fileDir(id), "meta.json"))
@@ -348,6 +366,21 @@ func (svc *service) downloadFile(writer http.ResponseWriter, request *http.Reque
 		writeJSON(writer, http.StatusForbidden, map[string]string{"error": "reception control"})
 		return
 	}
+	svc.sendFile(writer, request, file)
+}
+
+// ------------------------------------------------------------------------------
+// Helper: the content of a stored file as the answer to a GET, one of a partner fetched first (partnerPayload).
+func (svc *service) sendFile(writer http.ResponseWriter, request *http.Request, file StoredFile) {
+	if err := svc.partnerPayload(request.Context(), file); err != nil {
+		if errors.Is(err, errPartnerFileGone) {
+			writeJSON(writer, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		slog.Warn("partner file not fetched", "partner", file.Partner, "error", err)
+		writeJSON(writer, http.StatusBadGateway, map[string]string{"error": "partner content server unavailable"})
+		return
+	}
 	handle, err := os.Open(filepath.Join(svc.fileDir(file.ID), "payload"))
 	if err != nil {
 		writeJSON(writer, http.StatusNotFound, map[string]string{"error": "not_found"})
@@ -452,10 +485,7 @@ func (svc *service) deleteFile(writer http.ResponseWriter, request *http.Request
 		writeJSON(writer, http.StatusNotFound, map[string]string{"error": "not_found"})
 		return
 	}
-	if err := os.RemoveAll(svc.fileDir(file.ID)); err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]string{"error": "storage unavailable"})
-		return
-	}
+	svc.dropFile(file, "")
 	writeJSON(writer, http.StatusOK, map[string]string{"status": "deleted", "id": file.ID})
 }
 

@@ -73,6 +73,15 @@ std::optional<af::SessionRequest> DataServer::policy_request(const std::string &
   af::SessionRequest request;
   request.id_attribute.clear();
   std::string level = "normal";
+  // The end of a tunnel of IP connectivity a client has. The client may send from another port than it receives on: then
+  // any port of it.
+  const auto tunnel_end = [&](const ipconn::TunnelMedia &peer, const UdpSocket &socket, const std::string &user) {
+    request.ue_ipv4 = peer.address;
+    request.mc_id = user;
+    const bool one_port = !peer.source_port || *peer.source_port == peer.port;
+    request.flows.data = af::DataFlow{
+        {tunnel_address({}), peer.address, socket.port(), one_port ? peer.port : static_cast<std::uint16_t>(0)}, false};
+  };
   if (const auto found = media_.find(dialog); found != media_.end()) {
     const auto &leg = *found->second;
     if (leg.remote_address.empty() || leg.sdp.empty()) return std::nullopt;
@@ -91,16 +100,18 @@ std::optional<af::SessionRequest> DataServer::policy_request(const std::string &
     const std::uint16_t port = own.setup == "active" ? relay.client_media.port : 0; // 0: the client connects
     request.flows.data = af::DataFlow{{own.address, relay.client_media.address, own.port, port}, true};
     level = relay.level;
+  } else if (relayed != dialog_relays_.end() && relayed->second->tunnel && relayed->second->tunnel->established) {
+    if (dialog != relayed->second->client_dialog) return std::nullopt;
+    const auto &tunnel = *relayed->second->tunnel;
+    tunnel_end(tunnel.origin_peer, *tunnel.origin_socket, relayed->second->user);
+    level = relayed->second->level;
   } else if (const auto tunnel = ipcons_.find(dialog); tunnel != ipcons_.end() && tunnel->second->established) {
     const bool origin = tunnel->second->origin_dialog == dialog;
-    const auto &peer = origin ? tunnel->second->origin_peer : tunnel->second->target_peer;
-    const auto &socket = origin ? tunnel->second->origin_socket : tunnel->second->target_socket;
-    request.ue_ipv4 = peer.address;
-    request.mc_id = origin ? tunnel->second->originator : tunnel->second->target;
-    // The client may send from another port than it receives on: then any port of it.
-    const bool one_port = !peer.source_port || *peer.source_port == peer.port;
-    request.flows.data = af::DataFlow{
-        {tunnel_address(), peer.address, socket->port(), one_port ? peer.port : static_cast<std::uint16_t>(0)}, false};
+    const auto &session = *tunnel->second;
+    if (origin)
+      tunnel_end(session.origin_peer, *session.origin_socket, session.originator);
+    else
+      tunnel_end(session.target_peer, *session.target_socket, session.target);
   } else {
     return std::nullopt;
   }
@@ -173,7 +184,7 @@ void DataServer::policy_tick(std::uint64_t now) {
       open(dialog);
     }
   for (const auto &[dialog, relay] : dialog_relays_)
-    if (relay->media && relay->answered && !relay->policy_asked && dialog == relay->client_dialog) {
+    if ((relay->media || relay->tunnel) && relay->answered && !relay->policy_asked && dialog == relay->client_dialog) {
       relay->policy_asked = true;
       open(dialog);
     }

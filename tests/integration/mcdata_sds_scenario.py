@@ -992,6 +992,7 @@ def main():
         # message and re-delivers it at TDP1 expiry (TS 24.282 clause 12.2.2.1 steps 5 and 6, table
         # F.2.1-1).
         command('client-c', 'mcdata-storage full')
+        wait('RD-01 client-c has no storage left', lambda: status('client-c').get('mcdata_storage_limit') is not None)
         redelivered = counter('sds_redelivered')
         text = unique('redeliver')
         message = send(
@@ -1040,6 +1041,7 @@ def main():
         )
         # RD-03 group SDS: re-delivery to one member is abandoned after the attempt limit.
         command('client-c', 'mcdata-storage full')
+        wait('RD-03 client-c has no storage left', lambda: status('client-c').get('mcdata_storage_limit') is not None)
         abandoned = counter('redelivery_abandoned')
         text = unique('abandon')
         message = send('client-a', f'sds-group delivery {group} {text}', label='RD-03 group SDS accepted with 202')

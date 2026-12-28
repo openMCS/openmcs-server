@@ -81,6 +81,9 @@ type service struct {
 	// Requests to other services of this system (the content server, the
 	// notification server); replaced in tests.
 	serviceClient *http.Client
+	// Content server: the files being fetched from partner systems, by identifier (partner_files.go).
+	filesMu sync.Mutex
+	fetches map[string]*fileFetch
 	// Serialises the changes of <on-network-regrouped> elements (TS 24.481 clause 6.3.14).
 	temporaryMu sync.Mutex
 	// The group documents of partner systems (partner_groups.go).

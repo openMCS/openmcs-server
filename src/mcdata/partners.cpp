@@ -172,17 +172,18 @@ std::string DataServer::controller_of_request(const mcdata::Info &info, mcdata::
 }
 
 //------------------------------------------------------------------------------
-// TS 24.282 clause 9.2.2.4.2 steps 5 to 7: a one-to-one standalone SDS to a user of a partner system. Whether the user is
-// reachable and accepts it is known there only (clause 9.2.2.3.2), so the sender is answered once the partner has
+// TS 24.282 clauses 9.2.2.4.2 steps 5 to 7 and 10.2.4.4.2 steps 10 to 16: a one-to-one standalone SDS or an FD request
+// over HTTP (what: "sds" or "fd") to a user of a partner system. Whether the user is
+// reachable and accepts it is known there only (clauses 9.2.2.3.2 and 10.2.4.3.2), so the sender is answered once the partner has
 // answered: 202 (Accepted), the message then kept for the sender's message store (clause 21.3.1), or the partner's
 // refusal with its Warning header fields and its KMS Redirect Response (TS 33.180 clause 5.2.8.2.3).
-SipResponse DataServer::sds_to_partner(const SipMessage &request, const User &sender, const User &target,
-                                       const mcdata::Info &info, const std::vector<BodyPart> &binary,
-                                       const mcdata::SdsSignalling &message) {
-  const auto message_id = mcdata::uuid_text(message.message), conversation = mcdata::uuid_text(message.conversation);
-  deliver(target, info, binary, "sds", {},
+SipResponse DataServer::data_to_partner(const SipMessage &request, const User &sender, const User &target,
+                                        const mcdata::Info &info, const std::vector<BodyPart> &binary,
+                                        const std::string &what, const std::string &message_id,
+                                        const std::string &conversation, const std::string &file_url) {
+  deliver(target, info, binary, what, {},
           [this, id = request.transaction_id, sender = sender.id, target = target.id, info, binary, message_id,
-           conversation](const SipResponse &answer) {
+           conversation, file_url](const SipResponse &answer) {
             pending_.push_back([=, this] {
               SipResponse passed;
               passed.status_code = answer.status_code;
@@ -190,10 +191,11 @@ SipResponse DataServer::sds_to_partner(const SipMessage &request, const User &se
               if (answer.status_code / 100 == 2) {
                 passed.status_code = 202;
                 passed.reason = "Accepted";
-                store_communication(sender, {target}, info, binary, message_id, conversation, {});
+                store_communication(sender, {target}, info, binary, message_id, conversation, file_url);
               } else {
                 held_.erase({target, message_id});
                 dispatched_.erase(message_id);
+                transfers_.erase(message_id);
                 for (const auto &header : answer.headers)
                   if (header.name == "Warning") passed.headers.push_back(header);
                 if (answer.content_type == keying::krr_mime) {

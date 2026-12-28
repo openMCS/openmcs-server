@@ -62,6 +62,7 @@ Json partner_user_policy(Service service) {
             {"request_affiliated_groups", true},
             {"recommend_affiliation", true},
             {"affiliate_others", true},
+            {"release_any_user", true},
             {"functional_alias_takeover", true}};
   return {{"request_affiliated_groups", true},
           {"recommend_affiliation", true},

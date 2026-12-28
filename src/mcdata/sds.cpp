@@ -71,7 +71,9 @@ SipResponse DataServer::sds(const SipMessage &sip_request, const User &sender, m
       event("mcdata_sds_to_partner", {{"user_id", sender.id},
                                       {"target", targets.front()->id},
                                       {"message_id", mcdata::uuid_text(signalling_message.message)}});
-      return sds_to_partner(sip_request, sender, *targets.front(), info, binary, signalling_message);
+      return data_to_partner(sip_request, sender, *targets.front(), info, binary, "sds",
+                             mcdata::uuid_text(signalling_message.message),
+                             mcdata::uuid_text(signalling_message.conversation), {});
     }
   }
   for (const auto *target : targets) {

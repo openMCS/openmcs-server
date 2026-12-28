@@ -323,7 +323,8 @@ class InterconnectDataLab(InterconnectLab):
     shown = tuple(f'mcdata_{key}' for key in (
         'authorized', 'affiliations', 'last_result', 'media_result', 'media_session', 'notifications',
         'media_notifications', 'last_krr', 'pck_kms', 'alert_state', 'alerts_received', 'alert_last_result',
-        'group_emergency_state', 'group_imminent_state', 'conference', 'pre_session')) + ('last_error',)  # fmt: skip
+        'group_emergency_state', 'group_imminent_state', 'conference', 'pre_session', 'fd_last_result', 'files',
+        'files_sent', 'file_notifications', 'media_files', 'deferred_list', 'ipconn', 'ipconn_counters')) + ('last_error',)  # fmt: skip
 
     # ------------------------------------------------------------------------------
     def data(self, user, key, default=None):
@@ -392,3 +393,55 @@ class InterconnectDataLab(InterconnectLab):
                     and warning in result.get('warning', ''))  # fmt: skip
 
         self.wait(label, answered, 30)
+
+    # ------------------------------------------------------------------------------
+    def in_client(self, user, *arguments):
+        """The output of a program in the container of a user's client."""
+        system, role = USERS[user]
+        run = subprocess.run([*self.compose(system), 'exec', '-T', role, *arguments], capture_output=True, text=True,
+                             timeout=30, check=True)  # fmt: skip
+        return run.stdout
+
+    # ------------------------------------------------------------------------------
+    def make_file(self, user, label, size=600):
+        """A file of random text for a user's client to send: its name and its SHA-256 digest."""
+        name = self.unique(label) + '.txt'
+        self.in_client(user, 'sh', '-c', f'head -c {size} /dev/urandom | base64 -w0 | head -c {size} > /tmp/{name}')
+        return name, self.in_client(user, 'sha256sum', f'/tmp/{name}').split()[0]
+
+    # ------------------------------------------------------------------------------
+    def offered(self, user, name):
+        """The offer of a file a user has, or {}."""
+        return next((entry for entry in self.data(user, 'files') or [] if entry.get('name') == name), {})
+
+    # ------------------------------------------------------------------------------
+    def send_file(self, label, user, command, code=202, warning=''):
+        """A file over HTTP, answered with this status code and Warning text; its Message ID. One sent again after a KMS
+        Redirect Response has a new one."""
+        before = {entry['message_id'] for entry in self.data(user, 'files_sent') or []}
+        self.command(user, command)
+
+        def answered():
+            last = self.data(user, 'fd_last_result') or {}
+            return (last.get('message_id') not in before and last.get('status') == code
+                    and warning in (last.get('warning') or ''))  # fmt: skip
+
+        self.wait(label, answered)
+        return self.data(user, 'fd_last_result')['message_id']
+
+    # ------------------------------------------------------------------------------
+    def file_notices(self, user, message, sender):
+        """The types of another user's notifications a user has for a file."""
+        return {entry.get('type') for entry in self.data(user, 'file_notifications') or []
+                if entry.get('message_id') == message and entry.get('from') == self.ids[sender]}  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def stored(self, system):
+        """The files in a system's content server, by their names: the description, with "fetched" for one whose content
+        is there."""
+        script = ('for d in /data/files/*/; do [ -f "$d/meta.json" ] || continue; '
+                  'cat "$d/meta.json"; echo; [ -f "$d/payload" ] && echo true || echo false; done')  # fmt: skip
+        run = subprocess.run([*self.compose(system), 'exec', '-T', 'content-server', 'sh', '-c', script],
+                             capture_output=True, text=True, timeout=30, check=True)  # fmt: skip
+        lines = [json.loads(line) for line in run.stdout.splitlines() if line.strip()]
+        return {entry['name']: dict(entry, fetched=fetched) for entry, fetched in zip(lines[::2], lines[1::2], strict=True)}

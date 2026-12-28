@@ -61,6 +61,10 @@ void DataServer::tick() {
 // and TDC3 with the release intent before it (TS 24.282 clause 13.2.4.5.4.1).
 void DataServer::file_transfer_timers(std::uint64_t now, unsigned indication) {
   for (auto &[message, transfer] : transfers_) {
+    if (!transfer.peer.empty()) { // controlled by a partner system: only the record ends (partner_files.cpp)
+      if (transfer.expires <= now) transfer.expires = 0;
+      continue;
+    }
     if (transfer.tdc1 && transfer.tdc1 <= now) send_file_aggregate(message, transfer); // TDC1
     if (transfer.media_plane) {
       // TS 24.282 clause 12.2: the record only correlates the disposition notifications; once every recipient has
@@ -345,7 +349,7 @@ void DataServer::run() {
       // TS 24.282 clause 13.2.4.5.4.1: an operator announces the intent to release a transmission.
       else if (command.starts_with("release-intent ")) {
         const auto id = command.substr(15);
-        if (const auto found = transfers_.find(id); found != transfers_.end() && !found->second.intent_sent)
+        if (const auto found = transfers_.find(id); found != transfers_.end() && found->second.peer.empty() && !found->second.intent_sent)
           release_intent(id, found->second);
         else
           event("mcdata_file_stop_unknown", {{"message_id", id}});

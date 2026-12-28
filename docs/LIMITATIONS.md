@@ -806,7 +806,7 @@ What OpenMCS does not do, and the limits of what it does. What it supports is in
 - **MCData session identity** (TS 24.282 clause 4.2.2). It is a SIP URI the server assigns, not a GRUU (RFC 5627: no "gr" parameter).
 - **QoS of MCData media** (TS 24.282 clause 4.13; [policy control](POLICY.md)). Asked for the MSRP of each client and the
   tunnels of IP connectivity, not for the media of a pre-established session on split servers, and not through N33. On split
-  servers the participating server asks for the MSRP of its clients, the controlling server for the tunnels. The
+  servers the participating server asks for both. The
   Rx interface has unit tests only for MCData. TS 29.514 and TS 29.214 have no identifier of an MCData user.
 - **Functional aliases on split servers** (TS 24.282 clause 22.2.2). Functional aliases are owned by the controlling server (a participating server's `mcdata.controller`; TS 24.282
   clause 22.2.2.2.6 NOTE 5 leaves open how the owning server is found). Between the servers the per-functional alias

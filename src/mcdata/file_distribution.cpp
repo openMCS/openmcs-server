@@ -75,9 +75,13 @@ SipResponse DataServer::media_storage_discovery(const SipMessage &request, const
   if (!policy.value("transmit_data", false))
     return reject(403, "200 user not authorised to transmit data", user.id, "msf-discovery");
   // Clause 10.2.1.3.3 steps 8) to 14): passed on by a participating function; the controlling function's
-  // "msf-disc-res" comes back in a MESSAGE of its own (peer_terminating).
-  if (auto relayed = relay_message(request, user, info, mcdata::MessageType{})) return *relayed;
-  if (!info.calling_group.empty()) {
+  // "msf-disc-res" comes back in a MESSAGE of its own (peer_terminating). A user's files are uploaded to the media
+  // storage function of the user's own system, for a group of a partner system too; that system checks the group with the
+  // FD request.
+  const bool partner_group = is_partner(controller_for(info.calling_group));
+  if (!partner_group)
+    if (auto relayed = relay_message(request, user, info, mcdata::MessageType{})) return *relayed;
+  if (!info.calling_group.empty() && !partner_group) {
     // TS 24.282 clause 10.2.1.3.4 step 4.
     const auto document = group_document(info.calling_group);
     if (!document) return reject(404, unknown_group(info.calling_group), user.id, "msf-discovery");
@@ -191,8 +195,34 @@ SipResponse DataServer::fd(const SipMessage &received, const User &sender, mcdat
   transfer.signalling = binary.front().body;
 
   // TS 33.180 clause 8.3: the PCK of a one-to-one FD request travels to the recipient unchanged.
-  if (const auto *key = part(received, "application/mikey"); key && info.request_type == "one-to-one-fd")
+  if (const auto *key = part(received, "application/mikey"); key && info.request_type == "one-to-one-fd") {
+    if (auto redirected = kms_redirected(key->body, sender, targets.front()->id)) {
+      delete_file(request.file_url); // protected with a key the recipient cannot have: the sender stores it again
+      return *redirected;
+    }
     binary.push_back(*key);
+  }
+  const auto relayed = [&] {
+    last_transfer_ = message_id; // lab_hooks.hpp file-unavailable latest
+    count("fd_requests");
+    event("mcdata_fd_relayed", {{"user_id", sender.id},
+                                {"request", info.request_type},
+                                {"group_id", info.calling_group},
+                                {"recipients", transfer.recipients},
+                                {"file_url", request.file_url},
+                                {"mandatory_download", request.mandatory_download},
+                                {"message_id", message_id},
+                                {"file_bytes", size}});
+  };
+  if (!group_request && is_partner(targets.front()->peer)) {
+    transfer.recipients.insert(targets.front()->id);
+    transfers_[message_id] = transfer;
+    relayed();
+    auto delivered = info;
+    delivered.called_functional_alias = called_alias;
+    return data_to_partner(received, sender, *targets.front(), delivered, binary, "fd", message_id,
+                           transfer.conversation, request.file_url);
+  }
   for (const auto *target : targets) {
     auto delivered = info;
     delivered.called_functional_alias = called_alias;
@@ -203,16 +233,7 @@ SipResponse DataServer::fd(const SipMessage &received, const User &sender, mcdat
                         request.file_url);
   }
   transfers_[message_id] = transfer;
-  last_transfer_ = message_id; // lab_hooks.hpp file-unavailable latest
-  count("fd_requests");
-  event("mcdata_fd_relayed", {{"user_id", sender.id},
-                              {"request", info.request_type},
-                              {"group_id", info.calling_group},
-                              {"recipients", transfer.recipients},
-                              {"file_url", request.file_url},
-                              {"mandatory_download", request.mandatory_download},
-                              {"message_id", message_id},
-                              {"file_bytes", size}});
+  relayed();
   SipResponse response;
   response.status_code = 202; // TS 24.282 clause 10.2.4.4.2 steps 15 and 16
   response.reason = "Accepted";
@@ -257,7 +278,7 @@ std::optional<SipResponse> DataServer::fd_one_to_one(const SipMessage &received,
     event("mcdata_fd_alias_redirect", {{"user_id", sender.id}, {"alias", target}, {"selected", users.front()}});
     return redirect;
   }
-  const auto *user = by_id(target);
+  const auto *user = target_user(target);
   if (!user) return reject(404, "", sender.id, "fd");
 
   // TS 24.282 clause 10.2.4.3.2 step 5A: the recipient's incoming communication list.
@@ -352,7 +373,7 @@ SipResponse DataServer::fd_notification(const SipMessage &request, const User &s
   }
   const auto message_id = mcdata::uuid_text(notice.message);
   const auto found = transfers_.find(message_id);
-  if (found == transfers_.end())
+  if (found == transfers_.end() || !found->second.peer.empty())
     return reject(403, "216 unable to correlate the disposition notification", sender.id, "fd-notification");
   auto &transfer = found->second;
   if (!transfer.recipients.contains(sender.id)) return reject(403, "", sender.id, "fd-notification");
@@ -461,13 +482,15 @@ void DataServer::participant_fd_notification(const std::string &recipient, const
                                                {"to", originator},
                                                {"type", static_cast<int>(type)},
                                                {"message_id", mcdata::uuid_text(notice.message)}});
-  if (!participating_only()) {
+  // To the partner that controls a group of its own or a file its user sent (partners.cpp).
+  const auto controller = controller_of_request(info, mcdata::MessageType::FdNotification, originator);
+  if (controller.empty()) {
     (void)fd_notification(request, *user, info, payload);
     return;
   }
   const auto [content_type, body] = message_body(request.parts, "mcdata-" + random_id());
-  sip_.request("MESSAGE", peers_.at(controller_).service_uri, content_type, body,
-               towards_peer(controller_, {{"Accept-Contact", "*;+g.3gpp.mcdata.fd;require;explicit"},
+  sip_.request("MESSAGE", peers_.at(controller).service_uri, content_type, body,
+               towards_peer(controller, {{"Accept-Contact", "*;+g.3gpp.mcdata.fd;require;explicit"},
                                           {"Accept-Contact", "*;+g.3gpp.icsi-ref=\"" + url_encode(mcdata::fd_icsi) +
                                                                  "\";require;explicit"},
                                           {"P-Asserted-Service", mcdata::fd_icsi}}),
@@ -555,13 +578,19 @@ SipResponse DataServer::fd_termination(const User &sender, const BodyPart &signa
   const auto found = transfers_.find(message_id);
 
   // TS 24.282 clause 10.2.4.4.2 step 11b: no transmission with this Conversation ID and Message ID.
-  if (found == transfers_.end() || found->second.conversation != mcdata::uuid_text(request.conversation) ||
+  if (found == transfers_.end() || !found->second.peer.empty() ||
+      found->second.conversation != mcdata::uuid_text(request.conversation) ||
       (!request.file_url.empty() && request.file_url != found->second.file_url))
     return reject(404, "224 No transmission available", sender.id, "fd-termination");
   auto &transfer = found->second;
 
   // <allow-release-any-user> (TS 24.282 clause 13.2.5.3.4.1 step 2a, "based on configuration").
-  const bool release_any = profile(sender.id).value("mcdata", Json::object()).value("release_any_user", false);
+  // A user of a partner system, whose own system checked it (relay_message): in the groups the user is a member of.
+  bool release_any = profile(sender.id).value("mcdata", Json::object()).value("release_any_user", false);
+  if (is_partner(sender.peer))
+    release_any = release_any && !transfer.group.empty() &&
+                  listed(group_document(transfer.group).value_or(Json::object()).value("mcdata", Json::object())
+                             .value("members", Json::array()), sender.id);
   SipResponse response;
   switch (request.type) {
   case mcdata::TerminationType::IntentToRelease:
@@ -735,7 +764,7 @@ void DataServer::send_termination(const std::string &id, const mcdata::FdHttpTer
 // file and telling the originator that the transmission was stopped.
 bool DataServer::stop_transmission(const std::string &message_id, const std::string &reason) {
   const auto found = transfers_.find(message_id);
-  if (found == transfers_.end()) return false;
+  if (found == transfers_.end() || !found->second.peer.empty()) return false;
   auto &transfer = found->second;
   const auto originator = transfer.originator;
   const auto conversation = transfer.conversation;

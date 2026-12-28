@@ -102,7 +102,7 @@ def interconnected(name, flags, scenarios, tags=()):
 
 
 # The scenarios of MCData between two interconnected systems.
-DATA = ['interconnect_data_private_scenario', 'interconnect_data_group_scenario']
+DATA = ['interconnect_data_private_scenario', 'interconnect_data_group_scenario', 'interconnect_data_files_scenario']
 
 # The scenarios of MCVideo calls between two interconnected systems.
 VIDEO_CALLS = ['interconnect_video_private_scenario', 'interconnect_video_group_scenario']

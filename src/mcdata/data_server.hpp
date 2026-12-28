@@ -357,6 +357,8 @@ class DataServer {
     // The FD SIGNALLING PAYLOAD as delivered to the recipients (TS 24.282 clause 11.3.3.2: the Deferred FD signalling
     // payload of a recipient's deferred list).
     std::string signalling;
+    // The partner system that controls the distribution (partner_files.cpp); empty: this server.
+    std::string peer;
   };
 
   std::map<std::string, FileTransfer> transfers_;
@@ -1262,7 +1264,7 @@ class DataServer {
 
   Json ipconn_config() const { return cfg_.at("mcdata").value("ipconn", Json::object()); }
 
-  std::string tunnel_address() const;
+  std::string tunnel_address(const std::string &peer) const;
 
   void ipcon_invite_target(const std::shared_ptr<IpconSession> &tunnel, const mcdata::Info &info,
                            const std::string &sip, const std::string &originator_sip);
@@ -1589,9 +1591,17 @@ class DataServer {
   std::deque<std::string> partner_session_order_;
   std::string session_alias(const std::string &peer, const std::string &identity);
   User *target_user(const std::string &id);
-  SipResponse sds_to_partner(const SipMessage &request, const User &sender, const User &target,
-                             const mcdata::Info &info, const std::vector<BodyPart> &binary,
-                             const mcdata::SdsSignalling &message);
+  SipResponse data_to_partner(const SipMessage &request, const User &sender, const User &target,
+                              const mcdata::Info &info, const std::vector<BodyPart> &binary, const std::string &what,
+                              const std::string &message_id, const std::string &conversation,
+                              const std::string &file_url);
+  // Files between interconnected systems (partner_files.cpp).
+  std::string partner_file(const std::string &peer, const std::string &url);
+  std::optional<SipResponse> partner_file_links(SipMessage &request, const std::string &peer);
+  void partner_transfer(const std::string &peer, const mcdata::Info &info, const std::string &signalling,
+                        const std::string &originator, const std::string &recipient);
+  const FileTransfer *transfer_released(const BodyPart *signalling) const;
+  void partner_notification(const std::string &signalling, const std::string &user, const std::string &peer, bool sent);
   std::optional<SipResponse> partner_caller_refused(const User &target, const std::string &peer,
                                                     const mcdata::Info &info);
   std::optional<SipResponse> partner_right_missing(const User &user, const std::string &peer, const mcdata::Info &info,
@@ -1635,9 +1645,11 @@ class DataServer {
     std::function<void()> pending_update;
     mcdata::Info info;      // terminating side: the MCData-Info of the controlling function's INVITE
     std::string signalling; // and the FD SIGNALLING PAYLOAD of a file distribution
-    // The MSRP media of the communication (split_media.cpp), none for a tunnel of IP connectivity: this function's ends
+    // The tunnel of IP connectivity (split_media.cpp), "origin" being the client's side and "target" the controlling
+    // function's; or the MSRP media of the communication: this function's ends
     // and the relay between them; what the client's and the controlling function's SDP said; for policy control
     // (policy.cpp) the priority level.
+    std::shared_ptr<IpconSession> tunnel;
     std::shared_ptr<msrp::Endpoint> client_endpoint, controller_endpoint;
     std::shared_ptr<MediaRelay> media;
     MsrpMedia client_media, controller_media;
@@ -1648,6 +1660,8 @@ class DataServer {
   // ---- The MSRP media at the participating function (split_media.cpp) ----
   std::string relay_media_offer(const std::shared_ptr<DialogRelay> &relay, const std::string &sdp, bool from_client);
   std::string relay_media_answer(const std::shared_ptr<DialogRelay> &relay, const std::string &sdp, bool from_client);
+  std::string tunnel_offer(DialogRelay &relay, const std::string &sdp, bool from_client);
+  std::string tunnel_answer(DialogRelay &relay, const std::string &sdp, bool from_client);
   static std::string relay_media_again(const DialogRelay &relay, const std::string &sdp, bool from_client);
   std::shared_ptr<MediaRelay> media_relay(const std::string &user, const std::string &peer,
                                           const std::string &request_type, std::shared_ptr<msrp::Endpoint> client,

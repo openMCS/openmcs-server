@@ -95,7 +95,7 @@ std::shared_ptr<MediaRelay> DataServer::media_relay(const std::string &user, con
 // connectivity, clause 20) goes on as received. Throws when the offer cannot be used.
 std::string DataServer::relay_media_offer(const std::shared_ptr<DialogRelay> &relay, const std::string &sdp,
                                           bool from_client) {
-  if (!has_msrp(sdp)) return sdp;
+  if (!has_msrp(sdp)) return tunnel_offer(*relay, sdp, from_client);
   const auto offer = parse_msrp_sdp(sdp);
   const auto offered = msrp::parse_uri(offer.path);
   const auto tls = offer.secure ? msrp_tls(offer) : std::nullopt;
@@ -124,12 +124,40 @@ std::string DataServer::relay_media_offer(const std::shared_ptr<DialogRelay> &re
 }
 
 //------------------------------------------------------------------------------
+// TS 24.282 clause 20.3.0a: the SDP offer of a tunnel of IP connectivity as passed on: this function's address and ports
+// in place of those received, the datagrams relayed between the two sides (relay_media_tick, TS 24.582 clause 13.2).
+// Another SDP stays as it is.
+std::string DataServer::tunnel_offer(DialogRelay &relay, const std::string &sdp, bool from_client) {
+  if (sdp.find("udp MCDATA") == std::string::npos) return sdp;
+  const auto offered = ipconn::parse_tunnel_sdp(sdp);
+  auto tunnel = std::make_shared<IpconSession>();
+  tunnel->origin_socket = std::make_unique<UdpSocket>(tunnel_address({}), 0);
+  tunnel->target_socket = std::make_unique<UdpSocket>(tunnel_address(relay.peer), 0);
+  const auto client_port = tunnel->origin_socket->port(), controller_port = tunnel->target_socket->port();
+  tunnel->origin_sdp = ipconn::tunnel_sdp({tunnel_address({}), client_port, client_port}, 1);
+  tunnel->target_sdp = ipconn::tunnel_sdp({tunnel_address(relay.peer), controller_port, controller_port}, 1);
+  (from_client ? tunnel->origin_peer : tunnel->target_peer) = offered;
+  relay.tunnel = std::move(tunnel);
+  return from_client ? relay.tunnel->target_sdp : relay.tunnel->origin_sdp;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.282 clause 20.3.0b: the SDP answer likewise; the tunnel carries traffic from then on.
+std::string DataServer::tunnel_answer(DialogRelay &relay, const std::string &sdp, bool from_client) {
+  auto &tunnel = *relay.tunnel;
+  (from_client ? tunnel.origin_peer : tunnel.target_peer) = ipconn::parse_tunnel_sdp(sdp);
+  tunnel.established = true;
+  return from_client ? tunnel.target_sdp : tunnel.origin_sdp;
+}
+
+//------------------------------------------------------------------------------
 // TS 24.282 clauses 9.2.3.3.2, 9.2.4.3.2 and 10.2.5.3.2 with TS 24.582 clauses 6.2.1.2, 6.2.1.3, 6.2.2.2, 6.2.2.3, 7.2.2
 // and 7.2.3: the SDP answer passed on in the same way, and the connections with both sides: this function connects to a
 // side that answered "a=setup:passive" and is connected to by one that answered "active"; towards the side that made
 // the offer it takes the role the answer has (an offer that only connects is always listened for).
 std::string DataServer::relay_media_answer(const std::shared_ptr<DialogRelay> &relay, const std::string &sdp,
                                            bool from_client) {
+  if (relay->tunnel) return tunnel_answer(*relay, sdp, from_client);
   if (!relay->media || !has_msrp(sdp)) return sdp;
   auto &answered = from_client ? relay->client_media : relay->controller_media;
   auto &offerer = from_client ? relay->controller_media : relay->client_media;
@@ -196,6 +224,7 @@ std::string DataServer::relay_media_answer(const std::shared_ptr<DialogRelay> &r
 // The SDP of a request or response within the two dialogs (a re-INVITE or UPDATE and its answer): the connections stay,
 // with this function's address, MSRP URI and role as they are towards the side it goes to.
 std::string DataServer::relay_media_again(const DialogRelay &relay, const std::string &sdp, bool from_client) {
+  if (relay.tunnel) return from_client ? relay.tunnel->target_sdp : relay.tunnel->origin_sdp;
   if (!relay.media || !has_msrp(sdp)) return sdp;
   return relay_sdp(sdp, from_client ? relay.media->controller_own : relay.media->client_own);
 }
@@ -217,6 +246,14 @@ void DataServer::relay_media_tick(std::uint64_t now) {
   for (const auto &[dialog, relay] : dialog_relays_)
     if (relay->media && dialog == relay->client_dialog) relays.push_back(relay);
   for (const auto &relay : relays) relay->media->tick(now);
+  for (const auto &[dialog, relay] : dialog_relays_)
+    if (relay->tunnel && relay->tunnel->established && dialog == relay->client_dialog) {
+      auto &tunnel = *relay->tunnel;
+      ipcon_relay(tunnel, *tunnel.origin_socket, tunnel.origin_peer, *tunnel.target_socket, tunnel.target_peer,
+                  tunnel.to_target);
+      ipcon_relay(tunnel, *tunnel.target_socket, tunnel.target_peer, *tunnel.origin_socket, tunnel.origin_peer,
+                  tunnel.to_origin);
+    }
   for (std::size_t at = 0; at < draining_relays_.size();) {
     draining_relays_[at].relay->media->tick(now);
     if (!draining_relays_[at].relay->media->drained() && now < draining_relays_[at].deadline) {

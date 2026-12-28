@@ -354,6 +354,9 @@ def data_rights(directory):
                 # The group whose key protects the payloads of ad hoc group communications: of every user.
                 group['mcdata'] = dict(members=everyone, sds_supported=True, allow_sds=True, transmit_all=True,
                                        fd_supported=True, allow_fd=True)  # fmt: skip
+        # The partner's media storage function (reference point MCData-FD-6, TS 23.282 clause 6.6.3.1.4).
+        partner = site['partner_systems'][0]
+        partner['content_server'] = f'https://content-server.{partner["domain"]}:8443'
         other = ids['b' if key == 'a' else 'a']
         for user in site['users']:
             rights = user.get('mcdata') or {}
@@ -367,6 +370,12 @@ def data_rights(directory):
             if rights.get('incoming_from'):  # not from the partner's third user, whom it refuses
                 rights['incoming_from'] += other[:2] + other[3:]
         save(path, site)
+    # The IP applications behind the clients of system b are in a network of their own (TS 24.582 clause 13.1.1).
+    for role in ROLES:
+        path = directory / f'b/generated/{role}.json'
+        config = load(path)
+        config['mcdata']['ipconn']['address'] = config['mcdata']['ipconn']['address'].replace('10.77.0.', '10.78.0.')
+        save(path, config)
 
 
 # ------------------------------------------------------------------------------
@@ -526,12 +535,13 @@ def interconnect(directory, key, network, spks):
     compose = load(path)
     servers = {service: name for service, name in SERVERS.items() if service in spks}
     compose['networks']['interconnect'] = dict(name=network, external=True)
-    for name in dict.fromkeys([*SHARED, *servers.values()]):
+    content = ['content-server'] if 'mcdata' in servers else []
+    for name in dict.fromkeys([*SHARED, *servers.values(), *content]):
         alias = dict(aliases=[f'{name}.{domain}'])
         compose['services'][name]['networks'] = {'mcx': dict(alias, gw_priority=1), 'interconnect': alias}
     compose['services']['kms']['networks'] = {'mcx': dict(aliases=[f'kms.{domain}'])}
     bundle = partner_bundle(directory, key)
-    for name in (*servers.values(), 'gms'):
+    for name in (*servers.values(), 'gms', *content):
         compose['services'][name]['volumes'].append(bundle)
     save(path, compose)
     partner = SYSTEMS['b' if key == 'a' else 'a']['domain']

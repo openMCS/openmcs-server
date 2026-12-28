@@ -28,8 +28,10 @@ type PartnerSystem struct {
 	// Clauses 6.2.5.1 and 6.2.5.2: the public service identity for accessing documents of the partner's GMS, an entry
 	// of this GMS's authorized GMS list.
 	GMSServiceURI string `json:"gms_service_uri,omitempty"`
-	// The secret both GMSs authenticate with (HTTP Basic, the user name being the sender's domain): the partner's
-	// X-3GPP-Asserted-Identity is trusted with it only.
+	// The partner's MCData content server (partner_files.go), its HTTPS address; empty: no files are exchanged.
+	ContentServer string `json:"content_server,omitempty"`
+	// The secret both GMSs, and both content servers, authenticate with (HTTP Basic, the user name being the sender's
+	// domain): the partner's X-3GPP-Asserted-Identity is trusted with it only.
 	Secret string `json:"secret,omitempty"`
 	// The CAs of the partner GMS's certificate (a PEM file); this system's CA when empty.
 	CAFile string `json:"ca_file,omitempty"`
@@ -217,6 +219,9 @@ func (cfg Config) validatePartnerSystems() error {
 		}
 		if err := partner.UEInitConfig.validate(); err != nil {
 			return fmt.Errorf("partner system %q: %w", domain, err)
+		}
+		if partner.ContentServer != "" && (!strings.HasPrefix(partner.ContentServer, "https://") || len(partner.Secret) < 16) {
+			return fmt.Errorf("partner system %q: the content server needs an https address and a secret of 16 characters or more", domain)
 		}
 		if partner.GMS == "" {
 			continue

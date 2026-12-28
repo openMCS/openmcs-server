@@ -40,7 +40,7 @@ SipResponse DataServer::ipcon_invite(const SipMessage &request, const User &user
   // The one-to-one lists of TS 24.282 clause 11.1, as for the other one-to-one communications.
   if (const auto list = policy.value("targets", Json::array()); !list.empty() && !listed(list, target))
     return reject(403, "229 one-to-one MCData communication not authorised to the targeted user", user.id, what);
-  const auto *recipient = by_id(target);
+  const auto *recipient = target_user(target);
   if (!recipient) return reject(404, "", user.id, what); // TS 24.282 clause 20.3.2 step 4
 
   // The called user's incoming list (TS 24.282 clause 20.3.2).
@@ -65,14 +65,14 @@ SipResponse DataServer::ipcon_invite(const SipMessage &request, const User &user
   tunnel->origin_dialog = request.dialog_id;
   tunnel->identity = session_identity({});
   tunnel->origin_peer = offer;
-  const auto address = tunnel_address();
+  const auto address = tunnel_address(user.peer), target_address = tunnel_address(recipient->peer);
   tunnel->origin_socket = std::make_unique<UdpSocket>(address, 0);
-  tunnel->target_socket = std::make_unique<UdpSocket>(address, 0);
+  tunnel->target_socket = std::make_unique<UdpSocket>(target_address, 0);
 
   // TS 24.282 clauses 20.3.0a, 20.4.0a and 20.4.0b: this server's address and ports replace the clients'.
   const auto origin_port = tunnel->origin_socket->port(), target_port = tunnel->target_socket->port();
   tunnel->origin_sdp = ipconn::tunnel_sdp({address, origin_port, origin_port}, 1);
-  tunnel->target_sdp = ipconn::tunnel_sdp({address, target_port, target_port}, 1);
+  tunnel->target_sdp = ipconn::tunnel_sdp({target_address, target_port, target_port}, 1);
   tunnel->deadline = monotonic_ms() + ipconn_config().value("setup_ms", 30000u);
   ipcons_[request.dialog_id] = tunnel;
 
@@ -157,8 +157,10 @@ std::optional<SipResponse> DataServer::alias_redirect(const User &user, const mc
 
 //------------------------------------------------------------------------------
 // Helper: the address the tunnel sockets use: the media address when the server has
-// one of its own, else its SIP address.
-std::string DataServer::tunnel_address() const {
+// one of its own, else its SIP address. Towards a partner system (peer): that of the network it is reached by.
+std::string DataServer::tunnel_address(const std::string &peer) const {
+  if (is_partner(peer))
+    if (auto own = partner_media_address(peers_.at(peer)); !own.empty()) return own;
   const auto media = cfg_.at("mcdata").value("media", Json::object()).value("advertise", std::string{});
   return resolve_ipv4(media.empty() ? cfg_.at("sip").at("advertise").get<std::string>() : media);
 }

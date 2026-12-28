@@ -343,6 +343,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         src/mcdata/media_delivery.cpp
         src/mcdata/media_relay.cpp
         src/mcdata/media_session.cpp
+        src/mcdata/partner_files.cpp
         src/mcdata/partners.cpp
         src/mcdata/policy.cpp
         src/mcdata/regroup.cpp

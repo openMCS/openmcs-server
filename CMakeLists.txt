@@ -40,50 +40,51 @@ target_link_libraries(mcx_dependencies INTERFACE
     ${AMRWB_DEC} ${AMRWB_ENC} Threads::Threads)
 
 if(BUILD_TESTING)
+    include(tests/descriptions.cmake)
     add_executable(test_admission tests/test_admission.cpp)
     target_include_directories(test_admission PRIVATE include)
-    add_test(NAME admission COMMAND test_admission)
+    mcx_add_test(admission COMMAND test_admission)
     add_executable(test_dependencies tests/test_dependencies.cpp)
     target_link_libraries(test_dependencies PRIVATE mcx_resiprocate mcx_dependencies)
-    add_test(NAME dependencies COMMAND test_dependencies)
+    mcx_add_test(dependencies COMMAND test_dependencies)
     # The request values of the servers (src/server/request_values.hpp, header only).
     add_executable(test_server_values tests/test_server_values.cpp)
     target_include_directories(test_server_values PRIVATE src/server)
-    add_test(NAME server_values COMMAND test_server_values)
+    mcx_add_test(server_values COMMAND test_server_values)
     # The lifetime of the MCData server's media-plane transfer record (src/mcdata/transfer_record.hpp, header only).
     add_executable(test_transfer_record tests/test_transfer_record.cpp)
     target_include_directories(test_transfer_record PRIVATE src/mcdata)
-    add_test(NAME transfer_record COMMAND test_transfer_record)
+    mcx_add_test(transfer_record COMMAND test_transfer_record)
     # The MCData server's authorisation and media plane decisions (src/mcdata/media_rules.hpp, header only).
     add_executable(test_media_rules tests/test_media_rules.cpp)
     target_include_directories(test_media_rules PRIVATE src/mcdata)
-    add_test(NAME media_rules COMMAND test_media_rules)
+    mcx_add_test(media_rules COMMAND test_media_rules)
     add_executable(test_media_relay tests/test_media_relay.cpp src/mcdata/media_relay.cpp)
     target_include_directories(test_media_relay PRIVATE src/mcdata)
     target_link_libraries(test_media_relay PRIVATE mcx_core)
-    add_test(NAME media_relay COMMAND test_media_relay)
+    mcx_add_test(media_relay COMMAND test_media_relay)
     # The MCData controlling function's priority indications (src/mcdata/priority_rules.hpp, header only).
     add_executable(test_priority_rules tests/test_priority_rules.cpp)
     target_include_directories(test_priority_rules PRIVATE src/mcdata)
-    add_test(NAME priority_rules COMMAND test_priority_rules)
+    mcx_add_test(priority_rules COMMAND test_priority_rules)
     # The end-to-end security of MCData ad hoc groups (src/mcdata/adhoc_security.hpp, header only).
     add_executable(test_mcdata_adhoc_security tests/test_mcdata_adhoc_security.cpp)
     target_include_directories(test_mcdata_adhoc_security PRIVATE src/mcdata include)
     target_link_libraries(test_mcdata_adhoc_security PRIVATE mcx_core)
-    add_test(NAME mcdata_adhoc_security COMMAND test_mcdata_adhoc_security)
+    mcx_add_test(mcdata_adhoc_security COMMAND test_mcdata_adhoc_security)
     # The latching of a client's media addresses (include/mcx/latching.hpp, header only; RFC 4961).
     add_executable(test_latching tests/test_latching.cpp)
     target_include_directories(test_latching PRIVATE include)
-    add_test(NAME latching COMMAND test_latching)
+    mcx_add_test(latching COMMAND test_latching)
     # The MCData server's lab-only reactions (src/mcdata/lab_hooks.hpp, header only).
     add_executable(test_lab_hooks tests/test_lab_hooks.cpp)
     target_include_directories(test_lab_hooks PRIVATE src/mcdata)
-    add_test(NAME lab_hooks COMMAND test_lab_hooks)
+    mcx_add_test(lab_hooks COMMAND test_lab_hooks)
     # The decisions of the MCData server features of step 6 package D (src/mcdata/server_features.hpp, header only).
     add_executable(test_mcdata_features tests/test_mcdata_features.cpp)
     target_include_directories(test_mcdata_features PRIVATE src/mcdata)
     target_link_libraries(test_mcdata_features PRIVATE mcx_dependencies)
-    add_test(NAME mcdata_features COMMAND test_mcdata_features)
+    mcx_add_test(mcdata_features COMMAND test_mcdata_features)
 endif()
 
 add_library(mcx_keying src/security/keying.cpp src/security/key_documents.cpp src/security/eccsi.cpp
@@ -102,7 +103,12 @@ if(BUILD_TESTING)
     foreach(component floor multi_talker pre_established refer ice_sdp media video transmission protocol mcdata msrp ipconn http http_crl certificate_profile security protected_call private_call adhoc_call xml_security transport_keys location warning seal_location srtcp_index floor_rekey group_dynamic_data priority_receipt remote_floor non_controlling acknowledged_call)
         add_executable(test_${component} tests/test_${component}.cpp)
         target_link_libraries(test_${component} PRIVATE mcx_core)
-        add_test(NAME ${component} COMMAND test_${component})
+        # Skipped (exit 77) when libsrtp lacks OpenMCS's patch (dependencies/libsrtp), as on an older development image.
+        set(properties)
+        if(component MATCHES "^(srtcp_index|floor_rekey)$")
+            set(properties PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
+        mcx_add_test(${component} COMMAND test_${component} ${properties})
     endforeach()
     # The MC service information documents the protocol library writes, validated against TS 24.379 / TS 24.281
     # annex F.1.2 (tests/schemas).
@@ -110,20 +116,18 @@ if(BUILD_TESTING)
     target_link_libraries(test_service_info_schema PRIVATE mcx_keying mcx_core)
     add_executable(test_group_document tests/test_group_document.cpp)
     target_link_libraries(test_group_document PRIVATE mcx_core)
-    add_test(NAME group_document COMMAND test_group_document ${CMAKE_CURRENT_SOURCE_DIR}/tests/group_documents)
-    add_test(NAME service_info_schema COMMAND test_service_info_schema ${CMAKE_CURRENT_SOURCE_DIR}/tests/schemas)
-    # Skipped (exit 77) when libsrtp lacks OpenMCS's patch (dependencies/libsrtp), as on an older development image.
-    set_tests_properties(srtcp_index floor_rekey PROPERTIES SKIP_RETURN_CODE 77)
+    mcx_add_test(group_document COMMAND test_group_document ${CMAKE_CURRENT_SOURCE_DIR}/tests/group_documents)
+    mcx_add_test(service_info_schema COMMAND test_service_info_schema ${CMAKE_CURRENT_SOURCE_DIR}/tests/schemas)
     add_executable(test_key_client tests/test_key_client.cpp src/security/key_client.cpp)
     target_link_libraries(test_key_client PRIVATE mcx_keying mcx_core)
-    add_test(NAME key_client COMMAND test_key_client)
+    mcx_add_test(key_client COMMAND test_key_client)
     add_executable(test_kms_xml_signature tests/test_kms_xml_signature.cpp)
     target_link_libraries(test_kms_xml_signature PRIVATE mcx_keying mcx_core)
-    add_test(NAME kms_xml_signature COMMAND test_kms_xml_signature)
+    mcx_add_test(kms_xml_signature COMMAND test_kms_xml_signature)
     foreach(component keying key_documents uid_form)
         add_executable(test_${component} tests/test_${component}.cpp)
         target_link_libraries(test_${component} PRIVATE mcx_keying)
-        add_test(NAME ${component} COMMAND test_${component})
+        mcx_add_test(${component} COMMAND test_${component})
     endforeach()
     # The ECCSI and SAKKE primitives (src/security/ibe.hpp, private) and the RFC 6507 and RFC 6508 test vectors. The
     # known-answer hooks (caller-chosen ephemerals) are compiled into this test's own copy of the sources only, never
@@ -132,13 +136,13 @@ if(BUILD_TESTING)
     target_include_directories(test_ibe PRIVATE src/security)
     target_compile_definitions(test_ibe PRIVATE MCX_IBE_KNOWN_ANSWER)
     target_link_libraries(test_ibe PRIVATE OpenSSL::Crypto)
-    add_test(NAME ibe COMMAND test_ibe)
+    mcx_add_test(ibe COMMAND test_ibe)
     # Hostile inputs to the primitives: malformed and off-subgroup points, out-of-range values, inconsistent KMS
     # secrets, mutated signatures and Encapsulated Data.
     add_executable(test_ibe_hostile tests/test_ibe_hostile.cpp)
     target_include_directories(test_ibe_hostile PRIVATE src/security)
     target_link_libraries(test_ibe_hostile PRIVATE mcx_keying)
-    add_test(NAME ibe_hostile COMMAND test_ibe_hostile)
+    mcx_add_test(ibe_hostile COMMAND test_ibe_hostile)
 endif()
 
 # IMS AKA in the UE (TS 33.203): the software ISIM on hostap's MILENAGE, vendored unmodified in dependencies/hostap
@@ -166,7 +170,7 @@ if(BUILD_TESTING)
     target_include_directories(test_ims_aka PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/security ${CMAKE_CURRENT_SOURCE_DIR}/src/security/hostap
         ${CMAKE_CURRENT_SOURCE_DIR}/dependencies/hostap)
     target_link_libraries(test_ims_aka PRIVATE mcx_ims_aka)
-    add_test(NAME ims_aka COMMAND test_ims_aka)
+    mcx_add_test(ims_aka COMMAND test_ims_aka)
 endif()
 
 # N5: the MC service server in the 5GC AF role (TS 29.514 Npcf_PolicyAuthorization), used by the MCPTT and MCVideo
@@ -178,7 +182,7 @@ target_compile_options(mcx_af PRIVATE -Wall -Wextra -Wpedantic)
 if(BUILD_TESTING)
     add_executable(test_af tests/test_af.cpp)
     target_link_libraries(test_af PRIVATE mcx_af)
-    add_test(NAME af COMMAND test_af)
+    mcx_add_test(af COMMAND test_af)
 endif()
 
 add_library(mcx_diameter src/common/diameter.cpp src/common/rx_dictionary.cpp)
@@ -196,13 +200,13 @@ target_link_libraries(mcx-user-db PRIVATE mcx_diameter)
 if(BUILD_TESTING)
     add_executable(test_diameter tests/test_diameter.cpp)
     target_link_libraries(test_diameter PRIVATE mcx_diameter)
-    add_test(NAME diameter_sctp COMMAND test_diameter $<TARGET_FILE:mcx-user-db>)
-    set_tests_properties(diameter_sctp PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+    mcx_add_test(diameter_sctp COMMAND test_diameter $<TARGET_FILE:mcx-user-db>
+        PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
     add_executable(test_rx tests/test_rx.cpp)
     target_include_directories(test_rx PRIVATE src/common)
     target_link_libraries(test_rx PRIVATE mcx_rx)
-    add_test(NAME rx COMMAND test_rx)
-    set_tests_properties(rx PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    mcx_add_test(rx COMMAND test_rx
+        PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
     # The SIP engine on reSIProcate (src/sip/) and its stack-independent helpers (src/sip_common/).
@@ -347,20 +351,21 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
     if(BUILD_TESTING)
         add_executable(test_sip tests/test_sip.cpp)
         target_link_libraries(test_sip PRIVATE mcx_sip)
-        add_test(NAME sip_api COMMAND test_sip)
+        mcx_add_test(sip_api COMMAND test_sip)
         # RFC 3264 section 8: the "o=" line of a dialog's SDP (SdpOrigin, src/sip_common/sip_common.hpp).
         add_executable(test_sdp_origin tests/test_sdp_origin.cpp)
         target_link_libraries(test_sdp_origin PRIVATE mcx_sip)
-        add_test(NAME sdp_origin COMMAND test_sdp_origin)
-        add_test(NAME sip_tls COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_sip_tls.py $<TARGET_FILE:test_sip>)
-        add_test(NAME sip_tcp COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_sip_tls.py $<TARGET_FILE:test_sip> tcp)
+        mcx_add_test(sdp_origin COMMAND test_sdp_origin)
+        mcx_add_test(sip_tls COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_sip_tls.py $<TARGET_FILE:test_sip>
+            PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}")
+        mcx_add_test(sip_tcp COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_sip_tls.py $<TARGET_FILE:test_sip> tcp
+            PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}")
         # reSIProcate looks for TLS certificates in $HOME/.sipCerts and logs when it is missing.
-        set_tests_properties(sip_tls sip_tcp PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}")
         # The service profiles (include/mcx/service.hpp) and the service parts (src/server/parts).
         foreach(component service location_service peers peer_protection alias_registry served_users settings_subscriptions affiliation_subscriptions runtime_parts service_config_client group_document_subscriber subscription_protection transmission_server)
             add_executable(test_${component} tests/test_${component}.cpp)
             target_link_libraries(test_${component} PRIVATE mcx_service_parts)
-            add_test(NAME ${component} COMMAND test_${component})
+            mcx_add_test(${component} COMMAND test_${component})
         endforeach()
         # TS 24.281: the MCVideo server (McvideoServer on the shared core McServer) built from its sources but main.cpp,
         # constructed without starting its SIP engine, its member functions driven directly.
@@ -377,7 +382,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         target_include_directories(test_mcvideo_server PRIVATE src/mcvideo)
         target_link_libraries(test_mcvideo_server PRIVATE mcx_server_core OpenSSL::SSL)
         set_target_properties(test_mcvideo_server PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
-        add_test(NAME mcvideo_server COMMAND test_mcvideo_server)
+        mcx_add_test(mcvideo_server COMMAND test_mcvideo_server)
         # TS 24.379 / TS 24.380: the MCPTT server (McpttServer on the shared core McServer) built from its sources but
         # main.cpp, constructed without starting its SIP engine (tests/support/mcptt_server_harness.hpp), its member
         # functions driven directly; each test in a process of its own (one freeDiameter core per process).
@@ -388,18 +393,18 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
             # mcx_resiprocate: the headers of the SIP engine's implementation (src/sip/resip_impl.hpp).
             target_link_libraries(test_${component} PRIVATE mcx_server_core mcx_resiprocate OpenSSL::SSL)
             set_target_properties(test_${component} PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
-            add_test(NAME ${component} COMMAND test_${component})
+            mcx_add_test(${component} COMMAND test_${component})
         endforeach()
         # TS 24.581 clauses 6.3.6 and 6.3.7: the MCVideo reception control state machines (plain logic).
         add_executable(test_reception_control tests/test_reception_control.cpp src/mcvideo/reception_control.cpp)
         target_include_directories(test_reception_control PRIVATE src/mcvideo)
-        add_test(NAME reception_control COMMAND test_reception_control)
+        mcx_add_test(reception_control COMMAND test_reception_control)
         add_executable(test_runtime tests/test_runtime.cpp)
         target_link_libraries(test_runtime PRIVATE mcx_sip)
-        add_test(NAME runtime_identity COMMAND test_runtime)
+        mcx_add_test(runtime_identity COMMAND test_runtime)
         add_executable(test_multicast tests/test_multicast.cpp)
         target_link_libraries(test_multicast PRIVATE mcx_sip)
-        add_test(NAME multicast COMMAND test_multicast)
+        mcx_add_test(multicast COMMAND test_multicast)
         # TS 24.380 clauses 8.4 to 8.6, TS 24.581 clauses 9.3 to 9.5, TS 24.379 and TS 24.281 annex F.2: the MBMS and
         # MBS subchannel control messages, the MBMS notifications and the MBMS usage information bodies.
         # RFC 8445 and RFC 5389: OpenMCS's ICE agent (src/media/ice.cpp) and its STUN messages (src/media/stun.cpp,
@@ -407,27 +412,27 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         add_executable(test_stun tests/test_stun.cpp)
         target_include_directories(test_stun PRIVATE src/media)
         target_link_libraries(test_stun PRIVATE mcx_sip)
-        add_test(NAME stun COMMAND test_stun)
+        mcx_add_test(stun COMMAND test_stun)
         add_executable(test_ice tests/test_ice.cpp)
         target_include_directories(test_ice PRIVATE tests src/media)
         target_link_libraries(test_ice PRIVATE mcx_sip)
-        add_test(NAME ice COMMAND test_ice)
-        set_tests_properties(ice PROPERTIES TIMEOUT 60)
+        mcx_add_test(ice COMMAND test_ice
+            PROPERTIES TIMEOUT 60)
         add_executable(test_mbms tests/test_mbms.cpp)
         target_link_libraries(test_mbms PRIVATE mcx_core)
-        add_test(NAME mbms COMMAND test_mbms)
+        mcx_add_test(mbms COMMAND test_mbms)
         # TS 33.203 clauses 6.3 and 7.1: the IMS AKA UE's ESP SAs and policies over NETLINK_XFRM (src/security/xfrm.cpp);
         # without CAP_NET_ADMIN the test checks the refusal only.
         add_executable(test_xfrm tests/test_xfrm.cpp)
         target_link_libraries(test_xfrm PRIVATE mcx_sip)
-        add_test(NAME xfrm COMMAND test_xfrm)
+        mcx_add_test(xfrm COMMAND test_xfrm)
         # TS 24.229 clause 5.1.1 and TS 33.203 clause 7: the IMS AKA UE against the raw P-CSCF of
         # tests/run_ims_aka.py, over ESP (needs CAP_NET_ADMIN in its own network namespace; skipped without).
         add_executable(test_ims_aka_sip tests/test_ims_aka_sip.cpp)
         target_link_libraries(test_ims_aka_sip PRIVATE mcx_sip)
-        add_test(NAME ims_aka_sip COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ims_aka.py
-                 $<TARGET_FILE:test_ims_aka_sip>)
-        set_tests_properties(ims_aka_sip PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+        mcx_add_test(ims_aka_sip COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ims_aka.py
+                 $<TARGET_FILE:test_ims_aka_sip>
+            PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
     endif()
     install(TARGETS openmcx-mcptt-server openmcx-mcvideo-server openmcx-mcdata-server mcx-user-db mcx-keytool RUNTIME DESTINATION bin)
 endif()

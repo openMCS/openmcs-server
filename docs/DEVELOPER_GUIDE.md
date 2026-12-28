@@ -892,7 +892,7 @@ check `/readyz` over HTTPS. The SIP core is checked by its listening port, `mcx-
 `tests/test_*.cpp` are plain programs with `assert` (built with `NDEBUG` undefined), registered with CTest in
 `CMakeLists.txt`: most in a `foreach(component ...)` list per library they link. To add one, create
 `tests/test_<name>.cpp` and add `<name>` to the list of the library it needs, or add its own `add_executable` and
-`add_test`. Name the test functions after the clause they prove (`docs/CODING_STYLE.md` section 2.2).
+`mcx_add_test`; say in a few words what it checks in `tests/descriptions.cmake`, which `ctest` prints. Name the test functions after the clause they prove (`docs/CODING_STYLE.md` section 2.2).
 
 The Go tests are `*_test.go` beside their code and run with `go test ./...` in `services/`.
 

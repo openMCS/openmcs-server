@@ -194,6 +194,8 @@ class InterconnectVideoLab(InterconnectLab):
     """The same lab with --mcvideo, for scenarios of MCVideo (TS 24.281): video instead of speech."""
 
     service = 'mcvideo'
+    # Users whose client sends no pictures (the Android app's test container).
+    without_camera = ()
     shown = tuple(f'mcvideo_{key}' for key in (
         'affiliations', 'group', 'call_state', 'call_type', 'peer', 'transmitting', 'transmitter', 'frames_sent',
         'frames_received', 'undecoded', 'priority', 'group_key_id', 'private_key_id', 'receiving', 'reject_cause',

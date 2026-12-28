@@ -780,7 +780,7 @@ then reads:
     partner here and `spk` the SPK of the server and its gateway; `media.video_port` of the gateway is its first port for
     video. Each service has a gateway of its own. Several partners may have one gateway: they share its
     address, and are told apart by the asserted URI (`peer_at` with the P-Asserted-Identity).
-- `openmcx-gateway` (TS 24.379 and TS 24.281 clause 6.8; `src/gateway/`), the exit and entry point of the system for one
+- `openmcx-gateway` (TS 24.379 clause 6.8, TS 24.281 clause 6.9; `src/gateway/`), the exit and entry point of the system for one
   service, `gateway.service` (`mcptt`, the default, or `mcvideo`): a back-to-back user agent with one SIP engine per side
   and a relay of RTP (video and its audio too) and floor or transmission control. The servers do not know
   about it. Nothing of one side reaches the other but the service: new dialogs, addresses, ports and SDP, the asserted

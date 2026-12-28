@@ -117,7 +117,8 @@ def body(lab):
 
     lab.command('alice', f'mcvideo-private {lab.ids["bob"]} auto no-control')
     lab.wait('IVP-05 without transmission control: active', lambda: active(lab, 'alice', 'bob'))
-    before = {user: lab.video(user, 'frames_received', 0) for user in ('alice', 'bob')}
+    before = {user: lab.video(user, 'frames_received', 0) for user, sender in (('alice', 'bob'), ('bob', 'alice'))
+              if sender not in lab.without_camera}  # fmt: skip
     lab.wait('IVP-05 video in both directions at once',
              lambda: all(lab.video(user, 'frames_received', 0) >= before[user] + 15 for user in before), 40)  # fmt: skip
     lab.hang_up('IVP-05', 'alice')

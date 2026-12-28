@@ -88,8 +88,11 @@ def late_entry(lab, label, domain, caller):
     before = lab.video('dave', 'frames_received', 0)
     lab.command('dave', f'mcvideo-group {group} affiliate')
     lab.wait(f'{label} dave enters late', lambda: in_call(lab, group, MEMBERS), 30)
-    lab.wait(f'{label} dave sees the transmission', lambda: lab.video('dave', 'frames_received', 0) != before
-             and lab.equal_pictures(caller, 'dave') >= 5, 40)  # fmt: skip
+    if caller in lab.without_camera:
+        lab.wait(f'{label} dave is told who transmits', lambda: lab.video('dave', 'transmitter') == lab.ids[caller])
+    else:
+        lab.wait(f'{label} dave sees the transmission', lambda: lab.video('dave', 'frames_received', 0) != before
+                 and lab.equal_pictures(caller, 'dave') >= 5, 40)  # fmt: skip
     lab.command(caller, 'mcvideo-end')
     lab.pictures(label, 'dave', rest('dave'))
     lab.hang_up(label, 'carol', 'dave', 'bob', 'alice')

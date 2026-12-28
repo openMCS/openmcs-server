@@ -93,7 +93,7 @@ to the lab, for the check of both (regression lab `crl-distribution-point`).
 | `adhoc [broadcast] [emergency\|imminent] <id>…`, `adhoc criteria affiliated:<group>`; `adhoc-modify add\|remove <id>…`; `adhoc-alert <criteria>\|cancel` | Ad hoc group call and alert | [ad hoc](../tests/mcptt/ADHOC_CALL_TEST.md) |
 | `remote-group-call <remote> <group>`, `remote-call <remote> <target> [mode] [silent]` | Ask another user's device to place a call | [remotely initiated](../tests/mcptt/REMOTE_INITIATED_TEST.md) |
 | `fa activate\|takeover\|deactivate <alias>`, `fa use <alias>`, `private-fa <alias>`, `first-to-answer-fa <alias>` | Functional aliases | [functional aliases](../tests/mcptt/FUNCTIONAL_ALIAS_TEST.md) |
-| `migrate <domain>`, `return` | Go over to a partner system that the user profile names, and back | |
+| `migrate <domain>`, `return` | Go over to a partner system that the user profile names, and back, with MCVideo when it is configured there | |
 | `deaffiliate`, `quit` | Leave the group, stop the client | |
 
 Rights come from the users' rulesets in `config/lab.json` (for example `private_call`); private calls need no
@@ -107,6 +107,9 @@ tools/interconnect-lab.py up
 tools/interconnect-lab.py run interconnect_migration_scenario
 tools/interconnect-lab.py down
 ```
+
+With `--mcvideo` both systems have MCVideo too: video calls and shared groups between them, and `migrate` takes MCVideo
+along (`interconnect_video_migration_scenario`).
 
 The configuration it writes is described in [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md), "Interconnection"; the regression
 has the labs under the tag `interconnect`.

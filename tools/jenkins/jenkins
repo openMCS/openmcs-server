@@ -22,6 +22,9 @@
 #   LAB_KAMAILIO_IMAGE, LAB_ADMIN_IMAGE   images the lab runs use instead of the develop ones on Docker Hub, optional
 #   GITHUB_APP_ID, GITHUB_APP_KEY         the lab's GitHub App and its private key file, for poll and the checks
 #   GITHUB_REPO                           the repository polled                default openMCS/openmcs-server
+#   GITHUB_CLIENT_REPO                    the client repository, polled too, once the App is installed on it, e.g.
+#                                         openMCS/openmcs-client; its pull requests run stages 8 and 11
+#                                                                         default none: not polled
 #
 # The admin password is never printed: it is in $JENKINS_SECRETS/jenkins-admin-password (mode 600).
 
@@ -38,6 +41,7 @@ export LAB_AGENT_DIR=${LAB_AGENT_DIR:-$state/agent}
 export LAB_LOCKS=${LAB_LOCKS:-$state/locks}
 export LAB_BIN=${LAB_BIN:-} LAB_KAMAILIO_IMAGE=${LAB_KAMAILIO_IMAGE:-} LAB_ADMIN_IMAGE=${LAB_ADMIN_IMAGE:-}
 export GITHUB_APP_ID=${GITHUB_APP_ID:-} GITHUB_APP_KEY=${GITHUB_APP_KEY:-} GITHUB_REPO=${GITHUB_REPO:-openMCS/openmcs-server}
+export GITHUB_CLIENT_REPO=${GITHUB_CLIENT_REPO:-}
 password_file=$JENKINS_SECRETS/jenkins-admin-password
 
 compose() { docker compose -f "$here/compose.yaml" "$@"; }
@@ -56,6 +60,30 @@ reload_config() {
         python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["crumbRequestField"] + ":" + d["crumb"])')
     admin_curl -b "$jar" -H "$crumb" -X POST -o /dev/null "$url/configuration-as-code/reload"
     rm -f "$jar"
+}
+
+# Poll one repository and start lab-manual for each pull request to run: poll_repo REPO STAGES PR_PARAMETER
+# SHA_PARAMETER [NAME=VALUE...] (the last ones go to lab-manual as they are).
+poll_repo() {
+    local repo=$1 stages=$2 pr=$3 commit=$4 found number sha jar crumb parameter
+    shift 4
+    local more=()
+    for parameter in "$@"; do more+=(--data-urlencode "$parameter"); done
+    found=$(GITHUB_REPO=$repo LAB_STAGES=$stages "$here/github-checks" poll) || return 1
+    while read -r number sha; do
+        [[ -n $number ]] || continue
+        jar=$(mktemp)
+        if crumb=$(admin_curl -c "$jar" "$url/crumbIssuer/api/json" |
+            python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["crumbRequestField"] + ":" + d["crumb"])') &&
+            admin_curl -b "$jar" -H "$crumb" -X POST "$url/job/lab-manual/buildWithParameters" \
+                --data-urlencode "$pr=$number" --data-urlencode "$commit=$sha" "${more[@]}"; then
+            echo "jenkins: lab run queued for $repo #$number at ${sha:0:7}"
+        else
+            echo "jenkins: could not start the lab run of $repo #$number: its lab checks are closed as skipped" >&2
+            GITHUB_REPO=$repo GITHUB_CHECK_SHA=$sha "$here/github-checks" finish-open || true
+        fi
+        rm -f "$jar"
+    done <<< "$found"
 }
 
 wait_ready() {
@@ -149,19 +177,13 @@ status)
 poll)
     [[ -n $GITHUB_APP_ID && -r $GITHUB_APP_KEY ]] || { echo "jenkins: GITHUB_APP_ID and GITHUB_APP_KEY are not set" >&2; exit 1; }
     wait_ready
-    "$here/github-checks" poll | while read -r number sha; do
-        jar=$(mktemp)
-        crumb=$(admin_curl -c "$jar" "$url/crumbIssuer/api/json" |
-            python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["crumbRequestField"] + ":" + d["crumb"])')
-        if admin_curl -b "$jar" -H "$crumb" -X POST "$url/job/lab-manual/buildWithParameters" \
-            --data-urlencode "PR_NUMBER=$number" --data-urlencode "SERVER_SHA=$sha"; then
-            echo "jenkins: lab run queued for #$number at ${sha:0:7}"
-        else
-            echo "jenkins: could not start the lab run of #$number: its lab checks are closed as skipped" >&2
-            GITHUB_CHECK_SHA=$sha "$here/github-checks" finish-open || true
-        fi
-        rm -f "$jar"
-    done
+    # One repository that cannot be polled does not keep the other from being polled.
+    rc=0
+    poll_repo "$GITHUB_REPO" "8 9 10 11" PR_NUMBER SERVER_SHA || rc=1
+    if [[ -n $GITHUB_CLIENT_REPO ]]; then
+        poll_repo "$GITHUB_CLIENT_REPO" "8 11" CLIENT_PR CLIENT_SHA RUN_SERVER=false RUN_TUTORIALS=false || rc=1
+    fi
+    exit $rc
     ;;
 reload)
     reload_config
@@ -174,7 +196,7 @@ down)
     compose down
     ;;
 *)
-    sed -n '5,26p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,29p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

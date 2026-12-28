@@ -117,10 +117,14 @@ jobs:
           stringParam('PR_NUMBER', '', 'Pull request to test, with SERVER_SHA (set by tools/jenkins/jenkins poll); its stages are reported to GitHub')
           stringParam('SERVER_SHA', '', 'Commit of PR_NUMBER to test')
           stringParam('CLIENT_BRANCH', 'main', 'openmcs-client branch the client images and the Android regression are built from')
+          stringParam('CLIENT_PR', '', 'Pull request of openmcs-client to test, with CLIENT_SHA, against SERVER_REF (set by tools/jenkins/jenkins poll); its stages are reported to GitHub')
+          stringParam('CLIENT_SHA', '', 'Commit of CLIENT_PR to test')
           stringParam('LAB_SELECT', '', 'Server regression selection (tools/regress.py --select); empty: all')
           stringParam('LAB_ANDROID_SELECT', '', 'Android regression selection; empty: all')
           stringParam('LAB_TUTORIALS', '', 'Tutorials to run, e.g. "01 07"; empty: all')
           stringParam('KAMAILIO_IMAGE', '', 'Kamailio image of the tutorials; empty: the lab machine setting')
+          booleanParam('RUN_SERVER', true, 'Run 9 · Server Regression')
+          booleanParam('RUN_TUTORIALS', true, 'Run 10 · Tutorials')
           booleanParam('RUN_ANDROID', true, 'Run 11 · Android Regression')
         }
         definition {

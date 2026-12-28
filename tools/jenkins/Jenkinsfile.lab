@@ -1,6 +1,6 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
-// The lab run of a server pull request, on the lab agent of this machine (docs/JENKINS.md). It follows the GitHub
+// The lab run of a server or client pull request, on the lab agent of this machine (docs/JENKINS.md). It follows the GitHub
 // checks 1 to 7 (.github/workflows/ci.yml) with the stages that need the lab: 8 to 11. Each stage is a step of
 // tools/jenkins/lab-run, which also runs by hand. A failed regression stage does not stop the next ones; the lab
 // and the images of the run are removed at the end, whatever the outcome.
@@ -24,10 +24,14 @@ pipeline {
         string(name: 'PR_NUMBER', defaultValue: '', description: 'Pull request to test, with SERVER_SHA (set by tools/jenkins/jenkins poll); its stages are reported to GitHub')
         string(name: 'SERVER_SHA', defaultValue: '', description: 'Commit of PR_NUMBER to test')
         string(name: 'CLIENT_BRANCH', defaultValue: 'main', description: 'openmcs-client branch the client images and the Android regression are built from')
+        string(name: 'CLIENT_PR', defaultValue: '', description: 'Pull request of openmcs-client to test, with CLIENT_SHA, against SERVER_REF (set by tools/jenkins/jenkins poll); its stages are reported to GitHub')
+        string(name: 'CLIENT_SHA', defaultValue: '', description: 'Commit of CLIENT_PR to test')
         string(name: 'LAB_SELECT', defaultValue: '', description: 'Server regression selection (tools/regress.py --select); empty: all')
         string(name: 'LAB_ANDROID_SELECT', defaultValue: '', description: 'Android regression selection; empty: all')
         string(name: 'LAB_TUTORIALS', defaultValue: '', description: 'Tutorials to run, e.g. "01 07"; empty: all')
         string(name: 'KAMAILIO_IMAGE', defaultValue: '', description: 'Kamailio image of the tutorials; empty: the lab machine setting')
+        booleanParam(name: 'RUN_SERVER', defaultValue: true, description: 'Run 9 · Server Regression')
+        booleanParam(name: 'RUN_TUTORIALS', defaultValue: true, description: 'Run 10 · Tutorials')
         booleanParam(name: 'RUN_ANDROID', defaultValue: true, description: 'Run 11 · Android Regression')
     }
     environment {
@@ -37,12 +41,19 @@ pipeline {
         LAB_SELECT = "${params.LAB_SELECT}"
         LAB_ANDROID_SELECT = "${params.LAB_ANDROID_SELECT}"
         LAB_TUTORIALS = "${params.LAB_TUTORIALS}"
-        GITHUB_CHECK_SHA = "${params.PR_NUMBER ? params.SERVER_SHA : ''}"
+        // The pull request whose checks the stages report to, and its repository.
+        GITHUB_CHECK_SHA = "${params.CLIENT_PR ? params.CLIENT_SHA : params.PR_NUMBER ? params.SERVER_SHA : ''}"
+        GITHUB_REPO = "openMCS/${params.CLIENT_PR ? 'openmcs-client' : 'openmcs-server'}"
         LAB_KAMAILIO_IMAGE = "${params.KAMAILIO_IMAGE ?: env.LAB_KAMAILIO_IMAGE}"
     }
     stages {
         stage('Checkout') {
             steps {
+                script {
+                    if (params.PR_NUMBER && params.CLIENT_PR) {
+                        error('PR_NUMBER or CLIENT_PR, not both: the checks go to one pull request')
+                    }
+                }
                 dir('ci') { checkout scm }
                 dir('server') {
                     script {
@@ -59,7 +70,16 @@ pipeline {
                     }
                 }
                 dir('client') {
-                    git url: 'https://github.com/openMCS/openmcs-client.git', branch: params.CLIENT_BRANCH
+                    script {
+                        if (params.CLIENT_PR) {
+                            currentBuild.displayName = "#${env.BUILD_NUMBER} client PR ${params.CLIENT_PR}"
+                            checkout([$class: 'GitSCM', branches: [[name: params.CLIENT_SHA]],
+                                      userRemoteConfigs: [[url: 'https://github.com/openMCS/openmcs-client.git',
+                                                           refspec: "+refs/pull/${params.CLIENT_PR}/head:refs/remotes/origin/pr/${params.CLIENT_PR}"]]])
+                        } else {
+                            git url: 'https://github.com/openMCS/openmcs-client.git', branch: params.CLIENT_BRANCH
+                        }
+                    }
                 }
             }
         }
@@ -69,6 +89,7 @@ pipeline {
             }
         }
         stage('9 · Server Regression (TCP and TLS)') {
+            when { expression { params.RUN_SERVER } }
             steps {
                 catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                     dir('server') { sh '../ci/tools/jenkins/lab-run server-regress' }
@@ -76,6 +97,7 @@ pipeline {
             }
         }
         stage('10 · Tutorials') {
+            when { expression { params.RUN_TUTORIALS } }
             steps {
                 catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                     dir('server') { sh '../ci/tools/jenkins/lab-run tutorials' }

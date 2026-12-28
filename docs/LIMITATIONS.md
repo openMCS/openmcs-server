@@ -1,6 +1,6 @@
 # The OpenMCS limitations
 
-What the present standalone edition of OpenMCS does not do, and the limits of what it does. What it supports is in the
+What OpenMCS does not do, and the limits of what it does. What it supports is in the
 [feature list](FEATURES.md). Each item was checked against the code of release 1.0.0.
 
 ## Not in present edition

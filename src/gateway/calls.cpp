@@ -2,7 +2,7 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
 
-// The MCPTT gateway server (gateway.hpp): the calls, their changes and release, and the relay of their media.
+// The gateway server (gateway.hpp): the calls, their changes and release, and the relay of their media.
 //
 // Specifications: TS 24.379 V19.7.0 (Rel-19) clause 6.8, TS 24.380 V19.4.0 (Rel-19), TS 33.180 V19.4.0 (Rel-19) clauses
 // 9.4 and 11.1.3, RFC 3261, RFC 3262, RFC 3264, RFC 3311.
@@ -16,10 +16,10 @@ namespace {
 // How long a BYE waits for the other side's answer before it is answered all the same, before its sender gives up
 // (RFC 3261 section 17.1.2.2, 64*T1).
 constexpr std::uint64_t bye_wait_ms = 5000;
-// The calls at a time, each with a pair of ports for RTP and one for floor control on each side, unless
-// "media.calls" says otherwise.
+// The calls at a time, each with a pair of ports for RTP and one for the media plane control on each
+// side, in MCVideo another pair for the video, unless "media.calls" says otherwise.
 constexpr unsigned default_calls = 200;
-constexpr std::size_t early_floor_limit = 8;
+constexpr std::size_t early_control_limit = 8;
 constexpr std::size_t held_requests_limit = 8;
 
 //------------------------------------------------------------------------------
@@ -41,6 +41,10 @@ MediaDescription mirror(MediaDescription media, const MediaDescription &local) {
   media.audio_port = local.audio_port;
   media.rtcp_port = local.rtcp_port;
   media.floor_port = local.floor_port;
+  if (media.video && local.video) {
+    media.video->port = local.video->port;
+    media.video->rtcp_port = local.video->rtcp_port;
+  }
   return media;
 }
 
@@ -63,23 +67,30 @@ Gateway::CallPtr Gateway::make_call(Partner &partner) {
     for (const auto &[dialog, other] : calls_[at(side)]) used.insert(other->ends[at(side)].local.audio_port);
     auto &end = call->ends[at(side)];
     const auto bind = media.at("bind").get<std::string>();
-    for (unsigned slot = 0; slot < media.value("calls", default_calls) && !end.floor; ++slot) {
+    for (unsigned slot = 0; slot < media.value("calls", default_calls) && !end.sockets[audio]; ++slot) {
       end.local = local_media(cfg, 2 * slot);
       if (used.contains(end.local.audio_port)) continue;
       try {
-        end.audio = std::make_unique<UdpSocket>(bind, end.local.audio_port);
-        end.floor = std::make_unique<UdpSocket>(bind, end.local.floor_port);
+        end.sockets[control] = std::make_unique<UdpSocket>(bind, end.local.floor_port);
+        if (service_.service == Service::mcvideo) {
+          auto &own = end.local.video.emplace();
+          own.port = static_cast<std::uint16_t>(media.at("video_port").get<unsigned>() + 2 * slot);
+          own.rtcp_port = static_cast<std::uint16_t>(own.port + 1);
+          end.sockets[video] = std::make_unique<UdpSocket>(bind, own.port);
+        }
+        end.sockets[audio] = std::make_unique<UdpSocket>(bind, end.local.audio_port);
       } catch (const std::exception &) {
-        end.audio.reset(); // a port another program holds: the next pair
+        end.sockets = {}; // a port another program holds: the next slot
       }
     }
-    if (!end.floor) return nullptr;
+    if (!end.sockets[audio]) return nullptr;
   }
   return call;
 }
 
 //------------------------------------------------------------------------------
-// TS 33.180 clause 11.1.3: floor control of a protected call changes keys here, so both sides need an SPK.
+// TS 33.180 clause 11.1.3: the floor or transmission control of a protected call changes keys here, so both sides
+// need an SPK.
 bool Gateway::media_protected_alike(const Partner &partner, const MediaDescription &media) const {
   return !media.protected_media || (server_.spk && partner.peer.spk);
 }
@@ -287,7 +298,8 @@ SipResponse Gateway::call_changed(Side side, const SipMessage &message, const Ca
   const auto parts = parts_for(side, *call->partner, message.parts);
   const bool invite = message.method == "INVITE";
   if (invite && parts.empty() && own.remote->floor_ssrc == offer.floor_ssrc &&
-      own.remote->direction == offer.direction) {
+      own.remote->direction == offer.direction &&
+      (own.remote->video ? own.remote->video->direction : "") == (offer.video ? offer.video->direction : "")) {
     own.remote = offer;
     response.status_code = 200;
     response.local_media = mirror(*far.remote, own.local);
@@ -415,8 +427,7 @@ void Gateway::end_call(const CallPtr &call) {
       } catch (const std::exception &error) {
         event("call_release_failed", {{"reason", error.what()}});
       }
-    end.audio.reset();
-    end.floor.reset();
+    end.sockets = {};
   }
   event("call_ended", {{"partner", call->partner->domain}});
 }
@@ -427,20 +438,20 @@ void Gateway::relay(Call &call) {
   for (const auto side : {Side::internal, Side::external}) {
     auto &end = call.ends[at(side)];
     const bool ready = call.ends[0].remote && call.ends[1].remote;
-    // Floor control that arrived before the SDP answer goes first.
-    while (ready && !call.ended && !end.early_floor.empty()) {
-      const auto datagram = std::move(end.early_floor.front());
-      end.early_floor.pop_front();
-      relay_packet(call, side, true, datagram);
+    // Media plane control that arrived before the SDP answer goes first.
+    while (ready && !call.ended && !end.early_control.empty()) {
+      const auto datagram = std::move(end.early_control.front());
+      end.early_control.pop_front();
+      relay_packet(call, side, control, datagram);
     }
-    for (const bool floor : {false, true})
-      for (int count = 0; count < 32 && !call.ended; ++count) {
-        auto datagram = (floor ? end.floor : end.audio)->receive();
+    for (const auto stream : {audio, control, video})
+      for (int count = 0; count < 32 && !call.ended && end.sockets[stream]; ++count) {
+        auto datagram = end.sockets[stream]->receive();
         if (!datagram) break;
         if (ready)
-          relay_packet(call, side, floor, *datagram);
-        else if (floor && end.early_floor.size() < early_floor_limit)
-          end.early_floor.push_back(std::move(*datagram));
+          relay_packet(call, side, stream, *datagram);
+        else if (stream == control && end.early_control.size() < early_control_limit)
+          end.early_control.push_back(std::move(*datagram));
         else
           ++dropped_;
       }
@@ -448,30 +459,36 @@ void Gateway::relay(Call &call) {
 }
 
 //------------------------------------------------------------------------------
-// One packet to the other side, only from the media address of the SDP. TS 33.180 clause 11.1.3: floor control of a
-// protected call is taken off the SPK of one side and put under that of the other; speech passes as it is.
-void Gateway::relay_packet(Call &call, Side from, bool floor, const Datagram &datagram) {
+// One packet to the other side, only from the media address of the SDP. TS 33.180 clause 11.1.3: floor or transmission
+// control of a protected call is taken off the SPK of one side and put under that of the other; speech and video pass
+// as they are.
+void Gateway::relay_packet(Call &call, Side from, Stream stream, const Datagram &datagram) {
   const auto to = opposite(from);
-  const auto &source = *call.ends[at(from)].remote, &target = *call.ends[at(to)].remote;
-  if (!UdpSocket::matches(datagram.source, floor ? source.floor_address : source.address,
-                          floor ? source.floor_port : source.audio_port)) {
+  const auto end_of = [stream](const MediaDescription &media) -> std::pair<const std::string &, std::uint16_t> {
+    if (stream == control) return {media.floor_address, media.floor_port};
+    if (stream == video) return {media.address, media.video ? media.video->port : std::uint16_t{0}};
+    return {media.address, media.audio_port};
+  };
+  const auto &source = *call.ends[at(from)].remote;
+  const auto [address, port] = end_of(source);
+  const auto [target, target_port] = end_of(*call.ends[at(to)].remote);
+  if (!port || !target_port || !UdpSocket::matches(datagram.source, address, port)) {
     ++dropped_;
     return;
   }
   const auto key = [&](Side side) { return side == Side::internal ? server_.spk.get() : call.partner->peer.spk.get(); };
   try {
-    auto &socket = floor ? *call.ends[at(to)].floor : *call.ends[at(to)].audio;
-    const auto &address = floor ? target.floor_address : target.address;
-    const auto port = floor ? target.floor_port : target.audio_port;
-    if (floor && source.protected_media) {
-      socket.send(key(to)->protect_floor(key(from)->unprotect_floor(datagram.bytes)), address, port);
+    auto &socket = *call.ends[at(to)].sockets[stream];
+    if (stream == control && source.protected_media) {
+      socket.send(key(to)->protect_floor(key(from)->unprotect_floor(datagram.bytes)), target, target_port);
       ++rekeyed_;
-    } else
-      socket.send(datagram.bytes, address, port);
+    } else {
+      socket.send(datagram.bytes, target, target_port);
+    }
     ++forwarded_;
   } catch (const std::exception &error) {
     ++dropped_;
-    event("floor_refused", {{"partner", call.partner->domain}, {"reason", error.what()}});
+    event("media_refused", {{"partner", call.partner->domain}, {"reason", error.what()}});
   }
 }
 } // namespace mcx::gateway

@@ -8,7 +8,7 @@
 #
 #   docker build --target openmcx-mcptt-server -t openmcx-mcptt-server:TAG-centos -f docker/Dockerfile.centos .
 #
-# Targets: openmcx-mcptt-server, openmcx-mcptt-gateway, openmcx-mcvideo-server, openmcx-mcdata-server, openmcx-common (the common services
+# Targets: openmcx-mcptt-server, openmcx-gateway, openmcx-mcvideo-server, openmcx-mcdata-server, openmcx-common (the common services
 # and the key tool), openmcx-http-proxy, openmcx-user-db. The build stage compiles once for all of them.
 #
 # Packages: BaseOS, AppStream and CRB, and EPEL 10 for nlohmann JSON, the AMR-WB codecs and libidn. freeDiameter and
@@ -155,13 +155,13 @@ RUN ! ldd /usr/local/bin/openmcx-mcptt-server | grep 'not found'
 ENTRYPOINT ["/usr/local/bin/openmcx-mcptt-server"]
 
 #------------------------------------------------------------------------------
-# MCPTT gateway server (TS 24.379 clause 6.8): as the MCPTT server.
-FROM runtime AS openmcx-mcptt-gateway
+# Gateway server of MCPTT or MCVideo (TS 24.379 clause 6.8, TS 24.281 clause 6.9): as the MCPTT server.
+FROM runtime AS openmcx-gateway
 RUN microdnf install -y libxml2 openssl-libs libuuid lksctp-tools gnutls libgcrypt libidn2 \
     && microdnf clean all -y && rm -rf /var/cache/yum /var/cache/dnf
-COPY --from=build /install/stripped/openmcx-mcptt-gateway /usr/local/bin/
-RUN ! ldd /usr/local/bin/openmcx-mcptt-gateway | grep 'not found'
-ENTRYPOINT ["/usr/local/bin/openmcx-mcptt-gateway"]
+COPY --from=build /install/stripped/openmcx-gateway /usr/local/bin/
+RUN ! ldd /usr/local/bin/openmcx-gateway | grep 'not found'
+ENTRYPOINT ["/usr/local/bin/openmcx-gateway"]
 
 #------------------------------------------------------------------------------
 # MCVideo server (TS 24.281, TS 24.581): as the MCPTT server.

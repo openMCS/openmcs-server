@@ -68,7 +68,7 @@ use SIP-2. See figure 7.3.1.2-3 and its notes.
 | MCPTT-5 / MCPTT-6 | MCPTT server ↔ EPS | Not deployed for the IP-only milestone |
 | MCPTT-7 | UE media mixer ↔ media distribution function | Unicast speech path |
 | MCPTT-8 / MCPTT-9 | Multicast media / floor endpoints | Not deployed for the unicast milestone |
-| MCPTT-10 | MC gateways in different MCPTT systems | `openmcx-mcptt-gateway` (TS 24.379 clause 6.8): SIP, floor control and media |
+| MCPTT-10 | MC gateways in different MCPTT systems | `openmcx-gateway` (TS 24.379 clause 6.8): SIP, floor control and media |
 | IWF-1 | MCPTT server ↔ legacy interworking function | Legacy-system interworking outside first milestone |
 
 ## Split servers

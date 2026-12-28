@@ -2,7 +2,7 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
 
-// The MCPTT gateway server (gateway.hpp): the requests outside calls (MESSAGE, PUBLISH, ...) and the subscriptions.
+// The gateway server (gateway.hpp): the requests outside calls (MESSAGE, PUBLISH, ...) and the subscriptions.
 //
 // Specifications: TS 24.379 V19.7.0 (Rel-19) clause 6.8, RFC 3261, RFC 6665.
 

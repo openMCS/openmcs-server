@@ -22,7 +22,7 @@ reach it on one address, `externalAddress`, the tutorial's `HOST_IP`.
 | `crl` | `openmcx-common` | 8081/tcp (CRL distribution point, http; 8080 in the cluster) |
 | `mcx-user-db` | `openmcx-user-db` | |
 | `mcptt-server` | `openmcx-mcptt-server` | 4000-4099/udp (speech), 5000-5099/udp (floor control) |
-| `mcptt-gateway` (`mcptt.gateway.enabled`) | `openmcx-mcptt-gateway` | |
+| `mcptt-gateway`, `mcvideo-gateway` (`mcptt.gateway.enabled`, `mcvideo.gateway.enabled`) | `openmcx-gateway` | |
 | `mcdata-server` (`mcdata.enabled`) | `openmcx-mcdata-server` | |
 | `mcvideo-server` (`mcvideo.enabled`) | `openmcx-mcvideo-server` | 7000-7099, 7200-7299, 7400-7499/udp |
 | `mcxadmin` | `openmcx-admin` | 8446/tcp (console and activation) |
@@ -173,8 +173,8 @@ helm install openmcx helm/openmcx -n openmcx \
 
 ## Partner systems
 
-`mcptt.gateway.enabled` adds an MCPTT gateway server between this system and its partner MC systems (interconnection,
-TS 23.280 clause 10.14). The setup Job knows no partner, so you write the configuration
+`mcptt.gateway.enabled` and `mcvideo.gateway.enabled` add a gateway server of that service between this system and its
+partner MC systems (interconnection, TS 23.280 clause 10.14). The setup Job knows no partner, so you write the configuration
 ([DEVELOPER_GUIDE.md](../../docs/DEVELOPER_GUIDE.md), "Interconnection"):
 
 - a Secret (`mcptt.gateway.secretName`) with `mcptt-gateway.json` and the certificates and keys it names under
@@ -183,6 +183,8 @@ TS 23.280 clause 10.14). The setup Job knows no partner, so you write the config
   `mcptt-gateway` as `sip.listen` and `media.bind`, and the ports of `mcptt.gateway`. `status_file` is
   `/artifacts/mcptt-gateway/status.json`, `control_fifo` `/run/mcx/control`;
 - in the configuration Secret, `mcptt.interconnection` of `mcptt-server.json` and `partner_systems` of `site.json`;
+- for MCVideo the same with `mcvideo.gateway`, `mcvideo-gateway.json` (`gateway.service` is `mcvideo`, `media` has a
+  `video_port` too), `mcvideo-gateway` for `mcptt-gateway`, and `mcvideo.interconnection` of `mcvideo-server.json`;
 - in MCX Admin, the partners' domains (Users, "Partner systems").
 
 The gateway knows a partner by its address: the partner's traffic must arrive with it, and this pod's leave with the
@@ -208,6 +210,7 @@ template is rendered and checked against the Kubernetes schemas; it has not run 
 | `sipCore.tlsKeylog` | `false` | Troubleshooting only: the SIP core writes its TLS secrets to `/tmp/kamailio-tls-keylog.txt`, for Wireshark to decrypt a capture; tutorial 7, step 7. Never in production. |
 | `mcptt.pcf` | `{}` | The MCPTT server's N5 block (`pcf` of `mcptt-server.json`, [POLICY.md](../../docs/POLICY.md)), written by the setup Job; tutorial 7 sets it. |
 | `mcptt.gateway.*` | disabled | The gateway server to partner systems: `enabled`, `secretName`, `sipPort`, `rtpPort`, `floorPort`, `mediaPorts`, `service.type`, `service.annotations`. |
+| `mcvideo.gateway.*` | disabled | The same for MCVideo, with a `videoPort`. |
 | `mcdata.enabled`, `mcvideo.enabled` | `true` | The MCData and MCVideo servers. |
 | `persistence.*` | enabled, RWO | `storageClass`, `accessMode`, `sharedAccessMode`, `keep`, `sizes.<volume>`. |
 | `openshift.enabled`, `openshift.scc.create` | `false`, `true` | The chart's SecurityContextConstraints. |

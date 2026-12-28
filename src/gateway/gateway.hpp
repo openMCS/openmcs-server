@@ -2,13 +2,15 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
 
-// The MCPTT gateway server: the exit and entry point of this MC system towards its partner systems (TS 24.379 clauses
-// 5.5 and 6.8). A back-to-back user agent with a SIP engine on each side, and a relay of the RTP media and the floor
-// control, so that neither side sees an address, a host name or a dialog identifier of the other. As the IS proxy of
-// TS 33.180 clause 11.1.3 it takes the protection off under the SPK of one side and applies that of the other; speech
-// is protected end to end and passes as it is.
+// The gateway server of a service, MCPTT or MCVideo ("gateway.service"): the exit and entry point of this MC system
+// towards its partner systems (TS 24.379 clauses 5.5 and 6.8, TS 24.281 clauses 5.5 and 6.9). A back-to-back user agent
+// with a SIP engine on each side, and a relay of the RTP media and the floor or transmission control, so that neither
+// side sees an address, a host name or a dialog identifier of the other. As the IS proxy of TS 33.180 clause 11.1.3 it
+// takes the protection off under the SPK of one side and applies that of the other; speech and video are protected end
+// to end and pass as they are.
 //
-// Specifications: TS 24.379 V19.7.0 (Rel-19), TS 24.380 V19.4.0 (Rel-19), TS 33.180 V19.4.0 (Rel-19), RFC 3261.
+// Specifications: TS 24.379 V19.7.0 (Rel-19), TS 24.380 V19.4.0 (Rel-19), TS 24.281 V19.6.0 (Rel-19), TS 24.581 V19.2.0
+// (Rel-19), TS 33.180 V19.4.0 (Rel-19), RFC 3261.
 #pragma once
 
 #include "topology.hpp"
@@ -19,6 +21,7 @@
 #include "parts/peers.hpp"
 #include "parts/task_queue.hpp"
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -37,7 +40,7 @@ struct DirectionPolicy {
   bool allowed = true;
   std::optional<std::set<std::string>> session_types;
 
-  [[nodiscard]] bool permits(const SipMessage &message) const;
+  [[nodiscard]] bool permits(const SipMessage &message, const ServiceProfile &service) const;
 };
 
 //------------------------------------------------------------------------------
@@ -51,15 +54,20 @@ struct Partner {
 };
 
 //------------------------------------------------------------------------------
-// One end of a call: the dialog on its side, the far media and the gateway's own sockets there.
+// The media streams of a call: speech, the media plane control (floor or, in MCVideo, transmission control), and video.
+enum Stream : std::size_t { audio, control, video, streams };
+
+//------------------------------------------------------------------------------
+// One end of a call: the dialog on its side, the far media and the gateway's own sockets there, that of the video in
+// an MCVideo gateway only.
 struct CallEnd {
   std::string dialog;
   std::optional<MediaDescription> remote;
   MediaDescription local;
-  std::unique_ptr<UdpSocket> audio, floor;
+  std::array<std::unique_ptr<UdpSocket>, streams> sockets;
   bool confirmed = false; // its INVITE was answered with a 2xx and acknowledged
   std::deque<SipMessage> held; // the other side's INFO and MESSAGE requests that wait for that
-  std::deque<Datagram> early_floor; // floor control received before the other end's SDP answer
+  std::deque<Datagram> early_control; // media plane control received before the other end's SDP answer
 };
 
 //------------------------------------------------------------------------------
@@ -117,9 +125,10 @@ private:
   std::map<std::string, SubscriptionPtr> subscriptions_[2];
 
   Json cfg_;
+  const ServiceProfile &service_;
   bool clear_; // the debug option --disable-tls
   End sides_[2];
-  ServicePeer server_; // this system's MCPTT server
+  ServicePeer server_; // this system's server of the service
   std::map<std::string, std::unique_ptr<Partner>> partners_;
   PeerProtectionRules rules_;
   PeerProtectionCounts protection_;
@@ -176,6 +185,6 @@ private:
   void call_state(Side side, const std::string &dialog, SipCallState state);
   bool media_protected_alike(const Partner &partner, const MediaDescription &media) const;
   void relay(Call &call);
-  void relay_packet(Call &call, Side from, bool floor, const Datagram &datagram);
+  void relay_packet(Call &call, Side from, Stream stream, const Datagram &datagram);
 };
 } // namespace mcx::gateway

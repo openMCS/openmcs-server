@@ -2,7 +2,7 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
 
-// The topology hiding of the MCPTT gateway server (src/gateway/topology.hpp).
+// The topology hiding of the gateway server (src/gateway/topology.hpp).
 //
 // Specifications: TS 24.379 V19.7.0 (Rel-19) clause 6.8, TS 33.180 V19.4.0 (Rel-19) clause 11.1.3, RFC 3261.
 #ifdef NDEBUG

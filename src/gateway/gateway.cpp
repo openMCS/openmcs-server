@@ -2,7 +2,7 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
 
-// The MCPTT gateway server (gateway.hpp): its configuration, whom it admits, the protection of each side, and what of a
+// The gateway server (gateway.hpp): its configuration, whom it admits, the protection of each side, and what of a
 // message is passed to the other side.
 //
 // Specifications: TS 24.379 V19.7.0 (Rel-19) clause 6.8, TS 33.180 V19.4.0 (Rel-19) clauses 9.3 and 11.1.3, RFC 3261.
@@ -26,10 +26,19 @@ constexpr const char *signed_namespace = "urn:3gpp:ns:mcpttSignedDoc:1.0";
 constexpr std::uint64_t status_interval_ms = 1000;
 
 //------------------------------------------------------------------------------
+// Helper: the service of the gateway, "gateway.service": MCPTT unless it says "mcvideo".
+const ServiceProfile &service_of(const Json &cfg) {
+  const auto name = cfg.at("gateway").value("service", std::string(mcptt_service.name));
+  if (name == mcptt_service.name) return mcptt_service;
+  if (name == mcvideo_service.name) return mcvideo_service;
+  throw std::runtime_error("gateway.service is mcptt or mcvideo");
+}
+
+//------------------------------------------------------------------------------
 // Helper: the service information of a message, empty when it has none that can be read.
-McpttInfo info_of(const SipMessage &message) {
+McpttInfo service_info(const SipMessage &message, const ServiceProfile &service) {
   try {
-    return message_info(message);
+    return message_info(message, service);
   } catch (const std::exception &) {
     return {};
   }
@@ -58,29 +67,28 @@ bool same_host(std::string_view one, std::string_view other) {
 } // namespace
 
 //------------------------------------------------------------------------------
-bool DirectionPolicy::permits(const SipMessage &message) const {
+bool DirectionPolicy::permits(const SipMessage &message, const ServiceProfile &service) const {
   if (!allowed) return false;
-  return !session_types || message.method != "INVITE" || session_types->contains(info_of(message).session_type);
+  return !session_types || message.method != "INVITE" ||
+         session_types->contains(service_info(message, service).session_type);
 }
 
 //------------------------------------------------------------------------------
-// The configuration: "sip", "tls" and "media" as of an MCPTT server for the internal side; "external" with its own
-// three for the side of the partners; "gateway": {"service_uri": this gateway's URI towards the partners, "server":
-// {"host", "service_uri", "port", "spk"}, "partners": {domain: ...}} (setup_partner).
+// The configuration: "sip", "tls" and "media" as of a server of the service for the internal side; "external" with its
+// own three for the side of the partners; "gateway": {"service": service_of, "service_uri": this gateway's URI towards
+// the partners, "server": {"host", "service_uri", "port", "spk"}, "partners": {domain: ...}} (setup_partner).
 Gateway::Gateway(Json cfg, bool disable_tls)
-    : cfg_(std::move(cfg)), clear_(disable_tls), control_(cfg_.at("control_fifo")) {
-  rules_.protected_xml = [](std::string_view type) {
+    : cfg_(std::move(cfg)), service_(service_of(cfg_)), clear_(disable_tls), control_(cfg_.at("control_fifo")) {
+  rules_.protected_xml = [this](std::string_view type) {
     // TS 24.379 clause 6.6.2.4.1, as McServer::mcptt_xml_part.
-    static const std::set<std::string, std::less<>> types{mcptt_service.info_mime, resource_lists_mime,
-                                                          "application/pidf+xml", mcptt_service.location_mime,
-                                                          "application/conference-info+xml"};
-    return types.contains(type);
+    return type == service_.info_mime || type == resource_lists_mime || type == "application/pidf+xml" ||
+           type == service_.location_mime || type == "application/conference-info+xml";
   };
-  rules_.profile = &xmlsec::signalling_profile(mcptt_service.info_prefix);
+  rules_.profile = &xmlsec::signalling_profile(service_.info_prefix);
   rules_.signed_mime = signed_mime;
   rules_.signed_namespace = signed_namespace;
   const auto &gateway = cfg_.at("gateway");
-  server_ = configured_peer("server", gateway.at("server"), disable_tls);
+  server_ = configured_peer("server", gateway.at("server"), disable_tls, service_.service == Service::mcvideo);
   for (const auto &[domain, entry] : gateway.at("partners").items()) setup_partner(domain, entry);
   if (partners_.empty()) throw std::runtime_error("a gateway has at least one partner");
   auto internal = cfg_;
@@ -105,7 +113,7 @@ void Gateway::setup_side(Side side, const Json &cfg) {
   auto &media = end.cfg.at("media");
   media["bind"] = resolve_ipv4(media.value("bind", media.at("advertise").get<std::string>()));
   auto config = sip_config(end.cfg, clear_);
-  config.service = &mcptt_service;
+  config.service = &service_;
   config.asserts_service = true;
   // Every message names the identity of its partner (headers_for); this is for those the engine sends itself.
   config.asserted_identity = "<" + config.identity + ">";
@@ -138,7 +146,7 @@ void Gateway::setup_side(Side side, const Json &cfg) {
 // URI by which this system's server knows the partner (its "service_uri" there), "certificate_name": the DNS name its
 // certificate must have (default "host"), "outgoing" and "incoming" (policy_of), "remove": XML element names}.
 void Gateway::setup_partner(const std::string &domain, const Json &entry) {
-  auto peer = configured_peer(domain, entry, clear_);
+  auto peer = configured_peer(domain, entry, clear_, service_.service == Service::mcvideo);
   peer.domain = domain;
   Names names{server_.service_uri, entry.at("internal_uri"), cfg_.at("gateway").at("service_uri"), peer.service_uri};
   for (const auto &[other, partner] : partners_)
@@ -232,7 +240,7 @@ Partner *Gateway::admit(Side side, const SipMessage &message, SipResponse &refus
     }
     for (const auto &[domain, partner] : partners_)
       if (partner->topology.target(side, message.request_uri)) {
-        if (partner->outgoing.permits(message)) return partner.get();
+        if (partner->outgoing.permits(message, service_)) return partner.get();
         refusal = refuse(side, message, 403, "not allowed to " + domain);
         return nullptr;
       }
@@ -250,12 +258,12 @@ Partner *Gateway::admit(Side side, const SipMessage &message, SipResponse &refus
   } catch (const std::exception &) {
     // no single identity: refused below
   }
-  if (const auto reason = partner_request_refusal(partner->peer, asserted, info_of(message),
-                                                  regroup_request(message, mcptt_service))) {
+  if (const auto reason = partner_request_refusal(partner->peer, asserted, service_info(message, service_),
+                                                  regroup_request(message, service_))) {
     refusal = refuse(side, message, 403, *reason);
     return nullptr;
   }
-  if (!partner->incoming.permits(message)) {
+  if (!partner->incoming.permits(message, service_)) {
     refusal = refuse(side, message, 403, "not allowed from " + partner->domain);
     return nullptr;
   }
@@ -347,8 +355,8 @@ std::vector<int> Gateway::media_sockets() const {
   std::vector<int> sockets;
   for (const auto &[dialog, call] : calls_[at(Side::internal)])
     for (const auto &end : call->ends)
-      for (const auto *socket : {&end.audio, &end.floor})
-        if (*socket) sockets.push_back((*socket)->fd());
+      for (const auto &socket : end.sockets)
+        if (socket) sockets.push_back(socket->fd());
   return sockets;
 }
 
@@ -370,6 +378,7 @@ void Gateway::tick() {
   for (const auto &[domain, partner] : partners_) domains.push_back(domain);
   write_status(cfg_, {{"ready", true},
                       {"role", "gateway"},
+                      {"service", service_.name},
                       {"sip_transport", clear_ ? "tcp" : "tls"},
                       {"partners", domains},
                       {"calls", calls_[at(Side::internal)].size()},

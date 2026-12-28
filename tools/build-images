@@ -38,7 +38,7 @@ build() { # name, then docker build arguments
     return 1
   fi
 }
-TARGETS=(openmcx-mcptt-server openmcx-mcptt-gateway openmcx-mcvideo-server openmcx-mcdata-server openmcx-common
+TARGETS=(openmcx-mcptt-server openmcx-gateway openmcx-mcvideo-server openmcx-mcdata-server openmcx-common
   openmcx-http-proxy openmcx-user-db openmcx-all)
 DEV_IMAGE=openmcx-dev:0.7
 release_args=()

@@ -13,7 +13,7 @@ from pathlib import PurePosixPath
 # The program a service's entrypoint starts -> the docker/Dockerfile target (image name) holding it.
 PROGRAM_IMAGES = {
     'openmcx-mcptt-server': 'openmcx-mcptt-server',
-    'openmcx-mcptt-gateway': 'openmcx-mcptt-gateway',
+    'openmcx-gateway': 'openmcx-gateway',
     'openmcx-mcvideo-server': 'openmcx-mcvideo-server',
     'openmcx-mcdata-server': 'openmcx-mcdata-server',
     'mcx-common': 'openmcx-common',

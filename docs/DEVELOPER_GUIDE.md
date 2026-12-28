@@ -774,7 +774,7 @@ then reads:
   - Behind gateways (below) a partner's `host` is this system's gateway, `service_uri` the URI the gateway gave that
     partner here and `spk` the SPK of the server and its gateway. Several partners may have one gateway: they share its
     address, and are told apart by the asserted URI (`peer_at` with the P-Asserted-Identity).
-- `openmcx-mcptt-gateway` (TS 24.379 clause 6.8; `src/gateway/`), the exit and entry point of the system: a
+- `openmcx-gateway` (TS 24.379 clause 6.8; `src/gateway/`), the exit and entry point of the system: a
   back-to-back user agent with one SIP engine per side and a relay of RTP and floor control. The servers do not know
   about it. Nothing of one side reaches the other but the service: new dialogs, addresses, ports and SDP, the asserted
   identity and the Request-URI replaced, session identities replaced by aliases, also inside the XML bodies

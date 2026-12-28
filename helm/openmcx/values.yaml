@@ -94,7 +94,7 @@ mcptt:
   # as in tutorial 1. Tutorial 7 sets it (tutorials/end-to-end/07-mcx-over-oai-5g-kubernetes/openmcx-values.yaml).
   # Like the rest of the configuration it is written once, with the Secret.
   pcf: {}
-  # The MCPTT gateway server (TS 24.379 clause 6.8) to partner MC systems. README.md, "Partner systems".
+  # The gateway server (TS 24.379 clause 6.8) to partner MC systems. README.md, "Partner systems".
   gateway:
     enabled: false
     # Your Secret with mcptt-gateway.json and the certificates and keys it names; mounted on /config.
@@ -114,6 +114,19 @@ mcdata:
   enabled: true
 mcvideo:
   enabled: true
+  # The gateway server of MCVideo (TS 24.281 clause 6.9), as mcptt.gateway; its Secret has mcvideo-gateway.json.
+  gateway:
+    enabled: false
+    secretName: ""
+    # external.sip.port, and external.media.rtp_port, floor_port (transmission control) and video_port.
+    sipPort: 5072
+    rtpPort: 23000
+    floorPort: 24000
+    videoPort: 25000
+    mediaPorts: 100
+    service:
+      type: LoadBalancer
+      annotations: {}
 
 persistence:
   enabled: true
@@ -159,5 +172,5 @@ podSecurityContext: {}
 securityContext: {}
 
 # Resources per component, by name: sip-db, sip-core, idms, gms, cms, kms, lms, credentials, content-server,
-# message-store, notification-server, http-proxy, mcx-user-db, mcptt-server, mcptt-gateway, mcdata-server, mcvideo-server, mcxadmin.
+# message-store, notification-server, http-proxy, mcx-user-db, mcptt-server, mcptt-gateway, mcdata-server, mcvideo-server, mcvideo-gateway, mcxadmin.
 resources: {}

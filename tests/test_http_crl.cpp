@@ -257,6 +257,25 @@ int free_port() {
 }
 
 //------------------------------------------------------------------------------
+// Helper: returns once the test server takes connections (it is a process of its own, slow to start on a busy
+// machine); throws after 20 s.
+void wait_until_listening(int port) {
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(static_cast<std::uint16_t>(port));
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (std::chrono::steady_clock::now() < end) {
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    const bool connected = fd >= 0 && connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0;
+    if (fd >= 0) close(fd);
+    if (connected) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  throw std::runtime_error("the test server did not start");
+}
+
+//------------------------------------------------------------------------------
 // Helper: one TLS handshake of a client context with the test server: true when it completes (the server's chain
 // verified, revocation included).
 bool handshake(SSL_CTX *ctx, int port) {
@@ -304,13 +323,13 @@ int main() {
                             " && exec openssl s_server -quiet -www -accept 127.0.0.1:" + std::to_string(port) +
                             " -cert cert.pem -key key.pem >/dev/null 2>&1 & echo $! > " + dir + "/server.pid";
   if (std::system(serve.c_str()) != 0) throw std::runtime_error("test server");
-  std::this_thread::sleep_for(std::chrono::milliseconds(700));
   const auto stop = [&] {
     if (std::system(("kill $(cat " + dir + "/server.pid) 2>/dev/null; rm -rf " + dir).c_str()) != 0)
       std::cerr << "cleanup\n";
   };
 
   try {
+    wait_until_listening(port);
     auto ca_cert = read_certificate(dir + "/ca.crt");
     auto ca_key = read_key(dir + "/ca.key");
     auto other_cert = read_certificate(dir + "/other.crt");

@@ -717,6 +717,7 @@ void McServer::pre_session_unbind(const std::shared_ptr<PreSession> &session) {
   if (const auto relay = pre_session_relay(*session)) {
     session->audio = std::move(relay->audio);
     session->floor = std::move(relay->floor);
+    if (relay->video) session->video = std::move(relay->video); // MCVideo
     session->call_leg.clear();
     return;
   }

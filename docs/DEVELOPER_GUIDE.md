@@ -50,7 +50,8 @@ repository's libraries.
 
 An MCPTT or MCVideo server runs as `both` (combined participating and controlling functions, the default),
 `participating` or `controlling` (`mcptt.role` in its configuration); a lab with `--split` runs one controlling and
-two participating servers (`mcptt-server`, `mcptt-part-1`, `mcptt-part-2`).
+two participating servers (`mcptt-server`, `mcptt-part-1`, `mcptt-part-2`). A lab with `--split-migrated` runs one
+server of both roles, which holds a user as migrated to a partner system, and one participating server.
 
 ### 1.2 How they talk
 

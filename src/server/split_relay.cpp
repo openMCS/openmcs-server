@@ -375,8 +375,10 @@ SipResponse McServer::relay_outgoing(const SipMessage &message, User &user, cons
   relay->client_dialog = message.dialog_id;
   set_relay_remote(*relay, true, *message.remote_media);
   // The client's SSRC, which this server sends floor control to the client with under its CSK
-  // (relay_floor_ssrc_refused): an offer with one refused is answered 488 (RFC 3261 section 13.3.1.3).
-  if (relay_floor_ssrc_refused(*relay, true, *message.remote_media, std::nullopt, std::nullopt)) {
+  // (relay_floor_ssrc_refused): an offer with one refused is answered 488 (RFC 3261 section 13.3.1.3). In a call over
+  // the client's pre-established session the session's floor control stream goes on, as in offered_floor_ssrc_refused.
+  const auto going_on = pre_session_call_setup_ ? floor_ssrc_of(message.remote_media) : std::nullopt;
+  if (relay_floor_ssrc_refused(*relay, true, *message.remote_media, going_on, std::nullopt)) {
     response.status_code = 488;
     return response;
   }
@@ -511,6 +513,7 @@ SipResponse McServer::relay_outgoing(const SipMessage &message, User &user, cons
     if (session) { // the session's sockets back before the relay goes
       session->audio = std::move(relay->audio);
       session->floor = std::move(relay->floor);
+      if (relay->video) session->video = std::move(relay->video); // MCVideo
       session->call_leg.clear();
     }
     throw;

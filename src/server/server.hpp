@@ -632,7 +632,7 @@ protected:
       return pre_session_end_call(found->second);
     }
     // The same for the client side of a call relayed over a pre-established session (pre_session_split.cpp).
-    if (pre_session_relay_bye(dialog)) return;
+    if (pre_session_relay_bye(dialog, parts)) return;
     sip_.bye(dialog, std::move(handler), headers, parts);
   }
 
@@ -1688,7 +1688,7 @@ protected:
                                   const SipResponse &answer);
   // TS 24.380 clause 9.3.2.4.5: bye() of the client side of a relay over a session: Disconnect; true when dialog is
   // such a side.
-  bool pre_session_relay_bye(std::string_view dialog);
+  bool pre_session_relay_bye(std::string_view dialog, const std::vector<BodyPart> &parts);
   // TS 24.379 clauses 6.3.2.2.5.3 and 6.3.2.2.6.3: a call the controlling function offers to a served user with a free
   // session goes over it; false when it goes on demand (Replaces added to headers where the clauses ask for it).
   bool pre_session_relay_incoming(const std::shared_ptr<Relay> &relay, const User &user, const McpttInfo &info,

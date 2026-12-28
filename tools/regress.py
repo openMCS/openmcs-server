@@ -682,6 +682,22 @@ LABS = [
         ['mcptt', 'split'],
         call_types=True,
     ),
+    # TS 24.379 clause 17.4.2.1.1, TS 24.281 clause 22.4.2.1.1: the caller of an ad hoc group call, served by another
+    # server than the one that controls it, is told that an invited user has migrated.
+    lab(
+        'split-migrated',
+        'single',
+        ['--split-migrated', '--mcvideo', '--adhoc'],
+        ['split_migrated_scenario'],
+        ['mcptt', 'mcvideo', 'split'],
+    ),
+    lab(
+        'split-migrated-protected',
+        'single',
+        ['--split-migrated', '--mcvideo', '--adhoc'] + KEYS + XML,
+        ['split_migrated_scenario'],
+        ['mcptt', 'mcvideo', 'protected', 'split'],
+    ),
     # N5 AF role (TS 29.514): QoS requested from a recording mock PCF over HTTP/2 cleartext.
     lab(
         'pcf-n5',

@@ -49,6 +49,10 @@ void McServer::pre_session_relay_bind(const std::shared_ptr<PreSession> &session
   relay->local.floor_port = session->local.floor_port;
   relay->audio = std::move(session->audio);
   relay->floor = std::move(session->floor);
+  if (session->video && session->local.video) { // MCVideo
+    relay->local.video = session->local.video;
+    relay->video = std::move(session->video);
+  }
   session->call_leg = relay->client_dialog;
 }
 
@@ -76,6 +80,12 @@ void McServer::pre_session_relay_answered(const std::shared_ptr<Relay> &relay, c
   const auto session = found->second;
   if (answer.status_code >= 300) {
     pre_session_refer_answered(*session, answer);
+    if (pre_session_no_media_control()) { // MCVideo: no Disconnect (pre_session_answer)
+      session->control->client_released();
+      pre_session_unbind(session);
+      event("pre_session_call_refused", {{"user_id", session->user}, {"status", answer.status_code}, {"relayed", true}});
+      return;
+    }
     const auto cause =
         answer.status_code == 486 ? std::optional{PreEstablishedReasonCause::Busy} : std::nullopt;
     pre_session_send(*session, session->control->disconnect(monotonic_ms(), cause, session->uri));
@@ -102,6 +112,14 @@ void McServer::pre_session_relay_answered(const std::shared_ptr<Relay> &relay, c
   // split_relay.cpp), else the URI of its Contact.
   auto contact = answer.contact_uri;
   if (contact.empty()) contact = header_uri(get_header(response.headers, "Contact"));
+  // MCVideo: the REFER's 2xx with the session identity is the outcome, no Connect (pre_session_answer).
+  if (pre_session_no_media_control()) {
+    session->release_info_sent = false;
+    pre_session_refer_answered(*session, answer, contact);
+    pre_session_priority_reinvite(*session, answer);
+    event("pre_session_call_connected", {{"user_id", session->user}, {"session_identity", contact}, {"relayed", true}});
+    return;
+  }
   auto connect = make_originating_connect(contact, session_type, warning,
                                           get_header(response.headers, "P-Answer-State"), called_party);
   // TS 24.380 clause 8.3.4.4: a call without floor control uses the session's speech stream only.
@@ -123,7 +141,10 @@ void McServer::pre_session_relay_answered(const std::shared_ptr<Relay> &relay, c
 // TS 24.380 clause 9.3.2.4.5: the call over the session is released towards the client (the controlling function's
 // BYE, or the relay ending): Disconnect asking for an acknowledgement (T56), the session's sockets back. The client
 // side has no SIP dialog, so nothing else is sent; a side already released is done.
-bool McServer::pre_session_relay_bye(std::string_view dialog) {
+// MCVideo has no such message, as over a session on a combined server (pre_session_end_call): the release of an ambient
+// viewing call is a SIP INFO with the BYE's MCVideo-Info in the session's dialog (TS 24.281 clause 15.3.2.3), the
+// session kept; with any other call the session is released.
+bool McServer::pre_session_relay_bye(std::string_view dialog, const std::vector<BodyPart> &parts) {
   const auto relay = relays_.find(std::string(dialog));
   if (relay == relays_.end() || relay->second->pre_session.empty() || relay->second->client_dialog != dialog)
     return false;
@@ -131,6 +152,25 @@ bool McServer::pre_session_relay_bye(std::string_view dialog) {
   const auto found = pre_sessions_.find(relay->second->pre_session);
   if (found == pre_sessions_.end() || found->second->call_leg != relay->second->client_dialog) return true;
   const auto session = found->second;
+  if (pre_session_no_media_control()) {
+    bool kept = false;
+    if (const auto request = ambient_release_info(parts, svc_)) try {
+        const auto [type, body] = message_body(request->parts, "mcx-info");
+        sip_.request_in_dialog(session->dialog, "INFO", type, body, request->headers, [](const SipResponse &) {});
+        kept = true;
+      } catch (const std::exception &error) {
+        event("pre_session_ambient_release_info_failed", {{"user_id", session->user}, {"reason", error.what()}});
+      }
+    session->control->client_released();
+    pre_session_unbind(session);
+    if (!kept)
+      schedule([this, dialog = session->dialog] {
+        if (const auto again = pre_sessions_.find(dialog); again != pre_sessions_.end())
+          pre_session_end(again->second, "call released by the network (no MCVideo release over the session)");
+      });
+    event("pre_session_call_released", {{"user_id", session->user}, {"relayed", true}});
+    return true;
+  }
   if (session->control->state() == PreEstablishedServerState::InUse)
     pre_session_send(*session, session->control->disconnect(monotonic_ms()));
   pre_session_unbind(session);
@@ -152,7 +192,7 @@ bool McServer::pre_session_relay_bye(std::string_view dialog) {
 //     the 200 (OK) to the controlling function and the Connect without the I_MESSAGE (TS 24.380 clause 9.3.2.3.5), a
 //     refusal is passed on.
 // The Acknowledge of the Connect is read from the relay's control socket (pre_session_relay_control); a refused or
-// unanswered Connect ends the relay (pre_session_events: BYE to the controlling function). MCVideo has no sessions.
+// unanswered Connect ends the relay (pre_session_events: BYE to the controlling function). MCVideo calls go on demand.
 bool McServer::pre_session_relay_incoming(const std::shared_ptr<Relay> &relay, const User &user, const McpttInfo &info,
                                           std::vector<SipHeader> &headers, const std::vector<BodyPart> &parts,
                                           const std::string &contact) {

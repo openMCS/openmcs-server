@@ -6,7 +6,7 @@
 """MCVideo ad hoc group calls and emergency alerts over two interconnected systems, in a lab of tools/interconnect-lab.py
 prepare ... --mcvideo.
 
-Specifications: TS 24.281 clauses 12.1A.3, 22.3.5.2.1, 22.3.6.1, 22.3.6.2, 22.4.2.2, 22.4.4.1.1, 22.4.5.1.1, 22.4.6.1
+Specifications: TS 24.281 clauses 12.1A.3, 22.2.2.1.1, 22.3.5.2.1, 22.3.6.1, 22.3.6.2, 22.4.2.2, 22.4.4.1.1, 22.4.5.1.1, 22.4.6.1
 and 22.4.6.2.
 """
 
@@ -89,9 +89,10 @@ def modified(lab, label, caller, partner, others):
 
 
 # ------------------------------------------------------------------------------
-def alerts(lab, label, caller, colleague, partner, group):
+def alerts(lab, label, caller, colleague, partner, group, follower):
     """An ad hoc group emergency alert to users of both systems (clause 12.1A.3): acknowledged, its participants told to
-    those allowed to know, and cancelled."""
+    those allowed to know, and cancelled. The follower, one of the three, calls the alert's group first (clause 22.2.2.1.1
+    steps 10 b) NOTE 1 and d) iv)); who leaves that call leaves the alert too."""
 
     def received(user, alert):
         return alert in (lab.video(user, 'received_adhoc_alerts') or {})
@@ -105,6 +106,12 @@ def alerts(lab, label, caller, colleague, partner, group):
     lab.wait(f'{label} both acknowledge, and all are told the participants',
              lambda: {event['user_id'] for event in server_events(lab, system, 'adhoc_alert_participants_sent')
                       if event['group_id'] == alert} >= {lab.ids[user] for user in (caller, colleague, partner)})  # fmt: skip
+    others = [user for user in (caller, colleague, partner) if user != follower]
+    lab.command(follower, 'mcvideo-adhoc alert-group')
+    lab.wait(f'{label} {follower} calls the alert\'s group', lambda: in_call(lab, follower, *others), 30)
+    lab.check(f'{label} it is that group\'s call', all(lab.video(user, 'group') == alert for user in others))
+    lab.pictures(label, follower, others)
+    lab.hang_up(label, *lab.users)
     lab.command(caller, 'mcvideo-adhoc-alert cancel')
     lab.wait(f'{label} alert cancelled', lambda: not received(colleague, alert) and not received(partner, alert)
              and not lab.role_status(system, 'mcvideo-server').get('adhoc_alerts'))  # fmt: skip
@@ -126,8 +133,10 @@ def body(lab):
     by_criteria(lab, 'IVA-03', 'bob', A, 'alice', 'carol')
     modified(lab, 'IVA-04', 'alice', 'bob', ('carol', 'dave'))
     modified(lab, 'IVA-05', 'dave', 'carol', ('bob', 'alice'))
-    alerts(lab, 'IVA-06', 'alice', 'carol', 'bob', B)
-    alerts(lab, 'IVA-07', 'dave', 'bob', 'carol', A)
+    alerts(lab, 'IVA-06', 'alice', 'carol', 'bob', B, 'bob')
+    off(lab, A, 'alice')
+    alerts(lab, 'IVA-07', 'dave', 'bob', 'carol', A, 'carol')
+    alerts(lab, 'IVA-08', 'alice', 'carol', 'bob', B, 'alice')
 
 
 if __name__ == '__main__':

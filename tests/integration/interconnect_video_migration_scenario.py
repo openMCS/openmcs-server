@@ -198,6 +198,29 @@ def adhoc_call(lab, label, caller, other, heidi):
 
 
 # ------------------------------------------------------------------------------
+def alert_group_call(lab, label, heidi):
+    """carol's ad hoc group emergency alert reaches alice and bob, and alice migrates: bob, of system b, calls the alert's
+    group, a call of system a. alice is invited in system b, and bob is told so through his own server (clause
+    22.4.2.1.1, on the 302, step 2)."""
+    select(lab, label, ('alice', 'bob'), SHARED)
+    lab.command('carol', f'mcvideo-adhoc-alert affiliated:{SHARED}')
+    lab.wait(f'{label} alert of carol confirmed', lambda: lab.video('carol', 'adhoc_alert_state') == 3)
+    alert = lab.video('carol', 'adhoc_alert_group')
+    lab.wait(f'{label} bob alerted', lambda: alert in (lab.video('bob', 'received_adhoc_alerts') or {}))
+    migrate(lab, label)
+    lab.command('bob', 'mcvideo-adhoc alert-group')
+    lab.wait(f'{label} alice in the call of bob', lambda: lab.active('bob', 'alice', 'carol'), 30)
+    lab.wait(f'{label} bob told of the ID in system b',
+             lambda: any(entry.get('group') == alert and entry.get('primary_id') == lab.ids['alice']
+                         and entry.get('partner_id') == heidi for entry in lab.video('bob', 'adhoc_redirections') or []))  # fmt: skip
+    lab.pictures(label, 'bob', ['alice', 'carol'])
+    lab.hang_up(label, *lab.users)
+    lab.command('carol', 'mcvideo-adhoc-alert cancel')
+    lab.wait(f'{label} alert cancelled', lambda: not lab.role_status('a', 'mcvideo-server').get('adhoc_alerts'))
+    come_back(lab, label)
+
+
+# ------------------------------------------------------------------------------
 def alone(lab, label, reason=''):
     """alice is in system b with MCPTT alone, and told so."""
     lab.wait(f'{label} alice in b.test with MCPTT', lambda: lab.status('alice').get('migrated_to') == 'b.test'
@@ -228,6 +251,7 @@ def body(lab):
     group_call(lab, 'IVM-05 after both restarts:', *GROUPS['b'])
     come_back(lab, 'IVM-06')
     group_call(lab, 'IVM-06 returned:', *GROUPS['a'])
+    alert_group_call(lab, 'IVM-06a alert\'s group:', heidi)
     during_call(lab, 'IVM-07 during a call:', False)
     come_back(lab, 'IVM-07')
     during_call(lab, 'IVM-08 during a call over a session:', True)

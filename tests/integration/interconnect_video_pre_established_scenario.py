@@ -78,6 +78,21 @@ def body(lab):
         # The call goes on without its initiator (clause 6.3.8.1): all leave it.
         over_session(lab, f'{label} ad hoc:', caller, (partner, second, colleague),
                      f'mcvideo-adhoc {ids[partner]} {ids[second]} {ids[colleague]}', lab.users)  # fmt: skip
+    # The call on the group of an ad hoc group emergency alert (clause 22.2.2.2.1 step 9).
+    group, label = 'sip:shared@a.test', 'IVE-02a alert\'s group:'
+    for user in ('alice', 'bob'):
+        lab.command(user, f'mcvideo-group {group} affiliate')
+    lab.wait(f'{label} alice and bob affiliated',
+             lambda: all(group in lab.video(user, 'affiliations', []) for user in ('alice', 'bob')), 30)  # fmt: skip
+    for caller, other in (('bob', 'alice'), ('alice', 'bob')):
+        lab.command('carol', f'mcvideo-adhoc-alert affiliated:{group}')
+        lab.wait(f'{label} alert of carol received', lambda: lab.video('carol', 'adhoc_alert_state') == 3 and all(
+            lab.video('carol', 'adhoc_alert_group') in (lab.video(user, 'received_adhoc_alerts') or {}) for user in ('alice', 'bob')))
+        # The caller leaves first: a call that the controlling server ends takes the session with it.
+        over_session(lab, f'{label} {caller}:', caller, (other, 'carol'), 'mcvideo-adhoc alert-group',
+                     (caller, other, 'carol'))  # fmt: skip
+        lab.command('carol', 'mcvideo-adhoc-alert cancel')
+        lab.wait(f'{label} alert cancelled', lambda: not lab.role_status('a', 'mcvideo-server').get('adhoc_alerts'))
     for label, caller, partner, second in (('IVE-01', 'alice', 'dave', 'bob'), ('IVE-02', 'bob', 'carol', 'alice')):
         for kind in ('remote', 'local'):
             viewing(lab, f'{label} {kind}:', caller, partner, kind)

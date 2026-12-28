@@ -1723,6 +1723,27 @@ def add_temporary_merge(fixture, source, servers):
 
 
 # ------------------------------------------------------------------------------
+def add_migrated_user(compose, fixture, services):
+    """--split-migrated: the servers of the services start with client-d's user marked as migrated (the state file of
+    docs/DEVELOPER_GUIDE.md, "Interconnection"), the user's ID in the partner system being client-b's. No client-d: its
+    service authorisation would be the user's return."""
+    ids = {role: json.loads((fixture / f'generated/{role}.json').read_text()) for role in ('client-b', 'client-d')}
+    for service in services:
+        name = f'{service}-server'
+        state = fixture / f'generated/{service}-migration.json'
+        away = dict(partner='partner.test', partner_id=ids['client-b'][service]['user_id'], authorized=True)
+        state.write_text(json.dumps(dict(away={ids['client-d'][service]['user_id']: away}, visitors={}), indent=2) + '\n')
+        path = fixture / f'generated/{name}.json'
+        config = json.loads(path.read_text())
+        config[service]['interconnection'] = dict(state_file='/config/migration.json')
+        path.write_text(json.dumps(config, indent=2) + '\n')
+        compose['services'][name]['volumes'].append(
+            dict(type='bind', source=str(state), target='/config/migration.json', read_only=True)
+        )
+    del compose['services']['client-d']
+
+
+# ------------------------------------------------------------------------------
 def add_mcvideo_temporary_merge(fixture, source, video_servers):
     """The MCVideo groups and controlling functions of the MCVideo temporary group merge lab (TS 24.281 clauses
     9.2.1.4.1.2 and 9.2.1.5, TS 24.581 clause 6.5).
@@ -2971,6 +2992,14 @@ def main():
         '10.1.1.4.1.2)',
     )
     parser.add_argument(
+        '--split-migrated',
+        action='store_true',
+        help='mcptt-server (with --mcvideo also mcvideo-server) serves client-b and client-d and controls every call, '
+        'mcptt-part-1 (mcvideo-part-1) serves client-a and client-c. The user of client-d has migrated (TS 24.379 '
+        'clause 7A) and has the MC service ID of client-b there, which stands for one of a partner system; the lab '
+        'has no client-d',
+    )
+    parser.add_argument(
         '--mcvideo-temporary-merge',
         action='store_true',
         help='With --mcvideo and --regroup: north and south are MCVideo groups too and a second controlling MCVideo '
@@ -3310,6 +3339,14 @@ def main():
                 dict(name='mcvideo-server', role='controlling'),
                 dict(name='mcvideo-part-1', role='participating', users=['client-a', 'client-c']),
                 dict(name='mcvideo-part-2', role='participating', users=['client-b', 'client-d']),
+            ]
+    if args.split_migrated:
+        if args.split:
+            parser.error('--split-migrated has servers of its own, without --split')
+        for service in ['mcptt'] + ['mcvideo'] * args.mcvideo:
+            source['servers' if service == 'mcptt' else 'mcvideo_servers'] = [
+                dict(name=f'{service}-server', role='both', users=['client-b', 'client-d']),
+                dict(name=f'{service}-part-1', role='participating', users=['client-a', 'client-c']),
             ]
     if args.split_mcdata:
         if not args.mcdata:
@@ -3770,6 +3807,8 @@ def main():
             args.kms_via_proxy,
         )
         mount_transport_keys(compose, fixture, transport_key_roles(args))
+    if args.split_migrated:
+        add_migrated_user(compose, fixture, ['mcptt'] + ['mcvideo'] * args.mcvideo)
     client_default = compose['services']['client-a']['image']
     if args.images:
         lab_images.use_program_images(compose['services'], compose['services']['mcptt-server']['image'], args.images)
@@ -3824,7 +3863,8 @@ def main():
         core['command'] = ['-DD', '-E', '-A', 'SIP_DEBUG_NO_TLS', '-f', '/config/kamailio.cfg']
         core['healthcheck']['test'] = ['CMD-SHELL', 'nc -z 127.0.0.1 5060']
         for role in servers + data_servers + ['client-a', 'client-b', 'client-c', 'client-d'] + video_servers:
-            compose['services'][role]['command'].append('--disable-tls')
+            if role in compose['services']:
+                compose['services'][role]['command'].append('--disable-tls')
     if args.pcf:
         add_mock_pcf(compose, fixture)
     if args.rx:

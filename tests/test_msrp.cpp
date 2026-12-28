@@ -21,6 +21,7 @@
 #include <atomic>
 #include <cctype>
 #include <csignal>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -290,6 +291,15 @@ int main() {
     }
     check(received.size() == 1 && received.front().body == large && received.front().complete,
           "a chunked message is reassembled");
+    // A file of 8 MiB, the limit of the shipped configuration, and what frames it (TS 24.282 clause 10.2.5).
+    received.clear();
+    const std::string file(8 * 1024 * 1024 + 500, 'y');
+    active.send("application/vnd.3gpp.mcdata-file", file);
+    for (int attempt = 0; attempt < 40000 && received.empty() && trouble.empty(); ++attempt) {
+      active.poll();
+      passive.poll();
+    }
+    check(trouble.empty() && received.size() == 1 && received.front().body == file, "a file of 8 MiB arrives in one message");
   }
 
   // TS 24.582 clause 12: a listener that keeps listening (a pre-established session's MSRP media) takes a new
@@ -406,6 +416,31 @@ int main() {
       passive.poll();
     }
     check(sent == 1 && refusals.size() == 1, "a 200 to the next SEND completes the transfer");
+  }
+
+  // RFC 4975 section 7.1.1: a SEND without a response in time counts as answered 408; an endpoint that does not ask for
+  // refusals has lost its connection. The peer here accepts the connection and never reads.
+  for (const bool asks : {true, false}) {
+    Endpoint silent;
+    const auto local = silent.listen("127.0.0.1", {[](const Message &) {}, {}, {}, {}});
+    Endpoint active;
+    std::vector<unsigned> refusals;
+    std::string failed;
+    bool sent = false;
+    Endpoint::Callbacks mine{{}, [&](std::string_view reason) { failed = reason; }, [&] { sent = true; }, {}};
+    if (asks) mine.refused = [&](unsigned status, std::string_view) { refusals.push_back(status); };
+    active.answer_within(std::chrono::milliseconds(300));
+    active.connect(local, Uri{"127.0.0.1", random_ident(), "tcp", 0, false}, mine);
+    for (int attempt = 0; attempt < 400 && active.queued(); ++attempt) {
+      active.poll();
+      silent.poll();
+    }
+    active.send("application/vnd.3gpp.mcdata-payload", std::string(5000, 'x'));
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (refusals.empty() && failed.empty() && std::chrono::steady_clock::now() < until) active.poll();
+    check(!sent && (asks ? refusals == std::vector<unsigned>{408} && failed.empty() && active.queued() == 0
+                         : failed == "no response to an MSRP SEND" && !active.connected()),
+          "a SEND without a response in time is treated as answered 408");
   }
 
   // RFC 4975 section 7.1.2: a REPORT is not answered and is no message for the application; a SEND is answered

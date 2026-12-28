@@ -116,28 +116,17 @@ SipResponse DataServer::media_adhoc_modify(const SipMessage &request, const std:
   const auto group = leg->group;
   auto &adhoc = adhoc_groups_[group];
   const auto originator = leg->originator, key = leg->key;
-  for (const auto *user : invitable) {
-    adhoc.members.insert(user->id); // step 4 a) v): implicitly affiliated to the ad hoc group
-    pending_.push_back([this, originator, recipient = user->id, group, key] {
-      media_deliver(originator, recipient, group, {}, {}, key, "normal");
-    });
+  if (meeting) {
+    // The criteria that count from now on, for a rejoin and for who meets them later (supervise_adhoc_participants).
+    adhoc.criteria = info.participant_criteria;
+    adhoc.determined = false;
+    adhoc.checked = monotonic_ms();
   }
-  const std::string reason =
-      meeting ? "user no longer meeting the criteria" : "user removed from the adhoc group session";
-  for (const auto &id : plan.remove) {
-    adhoc.members.erase(id); // step 4 a) v)
-    std::vector<std::string> legs;
-    for (const auto &[dialog, other] : media_)
-      if (other->key == key && other->owner == id && dialog != leg->dialog) legs.push_back(dialog);
-    for (const auto &dialog : legs) {
-      if (const auto removed = media_.at(dialog); removed->originating) hand_over_origin(*removed);
-      media_.erase(dialog);
-      pending_.push_back([this, dialog, reason] {
-        end_media_leg(dialog, {{"Reason", "SIP;cause=200;text=\"" + reason + "\""},
-                               {"P-Asserted-Identity", "<" + service_uri_ + ">"}});
-      });
-    }
-  }
+  std::vector<std::string> inviting;
+  for (const auto *user : invitable) inviting.push_back(user->id);
+  adhoc_session_change(group, key, originator, inviting, plan.remove,
+                       meeting ? "user no longer meeting the criteria" : "user removed from the adhoc group session",
+                       leg->dialog);
   // Step 4 a) vi): an ongoing emergency alert of the ad hoc group follows its participants (clause 16.2A.3.3).
   std::vector<std::string> invited;
   for (const auto *user : invitable) invited.push_back(user->id);
@@ -158,6 +147,36 @@ SipResponse DataServer::media_adhoc_modify(const SipMessage &request, const std:
                       {"P-Asserted-Service", leg->file ? mcdata::fd_icsi : mcdata::sds_icsi}};
   session_contact(response, session_identity(key), leg->file ? "fd" : "sds"); // step 10
   return response;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.282 clauses 24.4.5.1.1 step 4 a) and 24.4.5.2.1 steps 4 and 5: users join the ad hoc group and are invited to its
+// session (clause 24.4.2.1.1), and others leave both (clause 24.4.3.1.2.1, the reason in the BYE). kept_dialog: the leg
+// of the user who asks, which stays.
+void DataServer::adhoc_session_change(const std::string &group, const std::string &key, const std::string &originator,
+                                      const std::vector<std::string> &invite, const std::vector<std::string> &remove,
+                                      const std::string &reason, const std::string &kept_dialog) {
+  auto &adhoc = adhoc_groups_[group];
+  for (const auto &id : invite) {
+    adhoc.members.insert(id); // step 4 a) v): implicitly affiliated to the ad hoc group
+    pending_.push_back([this, originator, id, group, key] {
+      media_deliver(originator, id, group, {}, {}, key, "normal");
+    });
+  }
+  for (const auto &id : remove) {
+    adhoc.members.erase(id); // step 4 a) v)
+    std::vector<std::string> legs;
+    for (const auto &[dialog, other] : media_)
+      if (other->key == key && other->owner == id && dialog != kept_dialog) legs.push_back(dialog);
+    for (const auto &dialog : legs) {
+      if (const auto removed = media_.at(dialog); removed->originating) hand_over_origin(*removed);
+      media_.erase(dialog);
+      pending_.push_back([this, dialog, reason] {
+        end_media_leg(dialog, {{"Reason", "SIP;cause=200;text=\"" + reason + "\""},
+                               {"P-Asserted-Identity", "<" + service_uri_ + ">"}});
+      });
+    }
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -278,7 +297,12 @@ SipResponse DataServer::pre_session_adhoc(const SipMessage &request, const User 
   if (fd) invite.parts.push_back({mcdata::signalling_mime, signalling->body}); // clause 24.2.2.2.1 step 13
   if (!refer.criteria && !refer.rejoin && info.adhoc_alert_group != true && !targets.empty())
     invite.parts.push_back({resource_lists_mime, resource_list_xml(targets)});
-  if (!participating_only() && refer.rejoin && info.participant_criteria.empty()) {
+  // The controlling function is in a partner system: of the session rejoined, or of the ad hoc group of an alert.
+  const auto session = partner_sessions_.find(refer.session_identity);
+  const auto controller = !refer.rejoin                          ? controller_of_request(info, {}, {})
+                          : session != partner_sessions_.end() ? session->second.peer
+                                                                : controller_;
+  if (controller.empty() && refer.rejoin && info.participant_criteria.empty()) {
     // Clause 24.3.4.2.1: the communication the MCData session identity names; its ad hoc group's other members are
     // the called users (as this server takes an on-demand rejoin, clause 24.4.4.1.1: a communication anew on the same
     // ad hoc group, so no resource list: adhoc_recipients makes a new group of one).
@@ -310,8 +334,8 @@ SipResponse DataServer::pre_session_adhoc(const SipMessage &request, const User 
   SipResponse waiting;
   waiting.status_code = 100;
   waiting.deferred = true;
-  if (participating_only()) {
-    pre->relay_peer = controller_;
+  if (!controller.empty()) {
+    pre->relay_peer = controller;
     pre_session_relay(pre, std::move(invite), request_type);
     return waiting;
   }

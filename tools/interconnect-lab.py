@@ -24,14 +24,15 @@ each, known to the other as sip-exchange.<domain>, and the HTTP proxy, known as 
 the GMSs are then on their own system's network only, and trust their own system's CA only.
 
 With --migration alice may migrate from system a to system b (TS 24.379 clause 7A), where the account of client-d
-(heidi) is alice's; b has no client-d then. Her client is on both systems' own networks, and knows the servers of b as
-<service>.b.test. Not with --gateways.
+(heidi) is alice's; b has no client-d then. alice's client is on both systems' own networks, and knows the servers of b
+as <service>.b.test.
 
 With --mcvideo each system also has an MCVideo server (TS 24.281), on the common network as well, and all users and the
-shared groups have MCVideo: the interconnect_video_* scenarios. With --migration too, alice migrates with both services.
+shared groups have MCVideo: the interconnect_video_* scenarios. With --migration too, alice migrates with it.
 
 With --mcdata the MCData servers (TS 24.282) are on the common network as well, and the first two users of each system
-have MCData in the shared groups and with the partner's users: the interconnect_data_* scenarios.
+have MCData in the shared groups and with the partner's users: the interconnect_data_* scenarios. With --migration too,
+alice migrates with it.
 
 The options after prepare's own go to both labs, for example --images TAG --client-image IMAGE --private-call.
 """
@@ -254,7 +255,9 @@ def alias_rights(directory):
     take-over allowed), "patrol" (two), and "closed", which the owning system gives its own users only although the other
     one lists it for its users too. A system lists a partner's alias with those of its own users who may activate it.
     The second user of each system may take an alias over and follow the users of one."""
-    ids = {key: [load(directory / key / f'generated/{role}.json')['mcptt']['user_id'] for role in ROLES[:2]] for key in SYSTEMS}
+    named = lambda key, role: load(directory / key / f'generated/{role}.json')['mcptt']['user_id']
+    ids = {key: [named(key, role) for role in ROLES[:2]] for key in SYSTEMS}
+    visitor = {'a': [], 'b': [named('b', ROLES[3])]}  # alice's account in system b (--migration) may have its "duty"
     for key in SYSTEMS:
         path = directory / key / 'generated/site.json'
         site = load(path)
@@ -264,7 +267,8 @@ def alias_rights(directory):
             users = ids['a'] + ids['b'] if owner == key else ids[key]
             alias = lambda name: f'sip:{name}.alias@{system["domain"]}'
             site['functional_aliases'] += [
-                dict(id=alias('duty'), users=users, max_simultaneous_activations=1, allow_takeover=True),
+                dict(id=alias('duty'), users=users + (visitor[key] if owner == key else []), max_simultaneous_activations=1,
+                     allow_takeover=True),  # fmt: skip
                 dict(id=alias('patrol'), users=users, max_simultaneous_activations=2),
                 dict(id=alias('closed'), users=ids[key], max_simultaneous_activations=1),
             ]
@@ -332,6 +336,19 @@ def video_rights(directory):
 
 
 # ------------------------------------------------------------------------------
+def large_files(directory):
+    """A file may have 8 MiB (<max-data-size-fd-bytes>) in both systems."""
+    for key in SYSTEMS:
+        for name, section in (('site', 'mcdata_service'), ('mcdata-server', 'mcdata')):
+            path = directory / key / f'generated/{name}.json'
+            config = load(path)
+            config[section]['max_data_size_fd_bytes'] = 8 * 1024 * 1024
+            if name == 'mcdata-server':
+                config[section]['media'] |= dict(session_ms=120000, idle_ms=120000)  # one such file, slowed down too
+            save(path, config)
+
+
+# ------------------------------------------------------------------------------
 def data_rights(directory):
     """MCData between the systems (TS 24.282, TS 24.484 clause 10.3): the first two users of each system, by their MCData
     IDs, are the MCData members of the shared groups and may send to the partner's users and hear from them, but for the
@@ -345,27 +362,49 @@ def data_rights(directory):
     for key in SYSTEMS:
         path = directory / key / 'generated/site.json'
         site = load(path)
+        # The participants of an ad hoc group before a change and those it adds are counted (clause 24.4.5.1.1 step 4 a) i)).
+        server_path = directory / key / 'generated/mcdata-server.json'
+        server = load(server_path)
+        server['mcdata']['adhoc']['max_participants'] = 8
+        save(server_path, server)
+        if 'adhoc_group_data_comn' in site.get('service_config', {}).get('mcdata', {}):
+            site['service_config']['mcdata']['adhoc_group_data_comn']['max_participants'] = 8
         for group in site['groups']:
             if group['id'].removeprefix('sip:').split('@')[0] == 'shared':
                 group['mcdata'] = dict(
                     members=members, sds_supported=True, allow_sds=True, transmit_all=True, fd_supported=True,
                     allow_fd=True, allow_emergency_alert=True, allow_emergency_call=True, allow_imminent_peril=True,
                     allow_enhanced_status=True, enhanced_status_values=[dict(id='1', value='On scene')])  # fmt: skip
-            elif group['id'].removeprefix('sip:').split('@')[0] == 'adhoc-security':
-                # The group whose key protects the payloads of ad hoc group communications: of every user.
+            elif group['id'].removeprefix('sip:').split('@')[0] in ('adhoc-security', 'regroup-preconf'):
+                # The groups whose keys protect the payloads of ad hoc group communications and regroups: of every user.
                 group['mcdata'] = dict(members=everyone, sds_supported=True, allow_sds=True, transmit_all=True,
                                        fd_supported=True, allow_fd=True)  # fmt: skip
         # The partner's media storage function (reference point MCData-FD-6, TS 23.282 clause 6.6.3.1.4).
         partner = site['partner_systems'][0]
         partner['content_server'] = f'https://content-server.{partner["domain"]}:8443'
+        # The aliases of alias_rights, for the MCData IDs of the same users.
+        by_mcptt = {user['mcptt_id']: user.get('mcdata_id') for user in site['users']}
+        by_mcptt |= {load(directory / there / f'generated/{role}.json')['mcptt']['user_id']: mcdata_id
+                     for there in SYSTEMS for role, mcdata_id in zip(ROLES, ids[there])}  # fmt: skip
+        between = [alias for alias in site['functional_aliases'] if alias['id'].split('@')[0].endswith('.alias')]
+        for alias in between:
+            alias['mcdata_users'] = [by_mcptt[user] for user in alias['users']]
         other = ids['b' if key == 'a' else 'a']
         for user in site['users']:
             rights = user.get('mcdata') or {}
+            if user.get('mcdata_id') == ids[key][1]:
+                rights.update(functional_alias_takeover=True, functional_alias_query=True)
             if user.get('mcdata_id') in members:
                 user['mcdata_groups'] = [f'sip:shared@{SYSTEMS["b" if key == "a" else "a"]["domain"]}']
+            if user.get('mcdata_id'):
+                there = SYSTEMS['b' if key == 'a' else 'a']['domain']
+                user['mcdata_groups'] = [*user.get('mcdata_groups', []), f'sip:regroup-preconf@{there}']
+            if user.get('mcdata_id') in members:
                 # Copies in the message store of the user's own system (TS 24.282 clause 21.3), once the client asks for it.
                 rights.update(store_comms=True, store_private_comms=True,
                               store_group_comms=[f'sip:shared@{system["domain"]}' for system in SYSTEMS.values()])
+                # Ad hoc group emergency alerts.
+                rights.update(adhoc_alert=True, adhoc_alert_cancel=True, adhoc_alert_participants=True)
             if rights.get('targets'):
                 rights['targets'] += other
             if rights.get('incoming_from'):  # not from the partner's third user, whom it refuses
@@ -577,6 +616,26 @@ def interconnect(directory, key, network, spks):
 
 
 # ------------------------------------------------------------------------------
+def migration_data(sites, clients, account):
+    """The MCData part: alice's account in system b has her rights of system a, and whoever may write to her there, or hear
+    from her, may do so under her ID in system b."""
+    primary, partner_id = (clients[key]['mcdata']['user_id'] for key in ('a', 'b'))
+    there = f'https://http-proxy.{SYSTEMS["b"]["domain"]}:8443'
+    own = next(user for user in sites['a']['users'] if user.get('mcdata_id') == primary)
+    account['primary_mcdata_id'] = primary
+    account['mcdata'] = {name: [entry for entry in value if entry != partner_id] if isinstance(value, list) else value
+                         for name, value in own['mcdata'].items()}  # fmt: skip
+    account['mcdata_groups'] = [f'sip:shared@{SYSTEMS["a"]["domain"]}']
+    sites['b']['endpoints'].update({kind: f'{there}/{kind}' for kind in ('content', 'msgstore', 'notification')})
+    for site in sites.values():
+        for user in site['users']:
+            for name in ('targets', 'incoming_from'):
+                rights = (user.get('mcdata') or {}).get(name) or []
+                if primary in rights and partner_id not in rights and user is not account:
+                    rights.append(partner_id)
+
+
+# ------------------------------------------------------------------------------
 def migration(directory, network):
     """alice of system a may migrate to system b (docs/DEVELOPER_GUIDE.md, "Migration")."""
     labs = {key: directory / key for key in SYSTEMS}
@@ -584,8 +643,10 @@ def migration(directory, network):
     home, there = (SYSTEMS[key]['domain'] for key in ('a', 'b'))
     clients = {key: load(labs[key] / f'generated/{role}.json') for key, role in (('a', 'client-a'), ('b', 'client-d'))}
     primary, partner_id = (clients[key]['mcptt']['user_id'] for key in ('a', 'b'))
-    video = 'mcvideo' in clients['a']
-    services = {service: server for service, server in SERVERS.items() if service == 'mcptt' or video}
+    # The services between the systems (a client has an MCData section in any lab).
+    services = {service: server for service, server in SERVERS.items() if service in clients['a']
+                and 'interconnection' in load(labs['a'] / f'generated/{server}.json')[service]}  # fmt: skip
+    video, data = 'mcvideo' in services, 'mcdata' in services
 
     # System a: what alice's client learns of system b from the user profile.
     entry = sites['a']['partner_systems'][0]
@@ -595,6 +656,8 @@ def migration(directory, network):
                  endpoints=dict(sites['b']['endpoints'], cms=f'{proxy}/cms', gms=f'{proxy}/gms'))  # fmt: skip
     if video:
         entry['mcvideo_service'] = sites['b']['mcvideo_service']
+    if data:
+        entry['mcdata_service'] = sites['b']['mcdata_service']
     next(user for user in sites['a']['users'] if user['mcptt_id'] == primary)['migrate_to'] = [there]
     # System b: the key of a's IdMS, and alice's account, which has no password.
     sites['b']['partner_systems'][0].update(issuer=sites['a']['issuer'], idms_key_file='/config/partner-oidc-public.pem')
@@ -609,7 +672,9 @@ def migration(directory, network):
             for user in site['users']:
                 if targets := user['mcvideo']['private_call'].get('targets'):
                     targets.append(clients['b']['mcvideo']['user_id'])
-    # She stays a member of the groups of both systems.
+    if data:
+        migration_data(sites, clients, account)
+    # alice stays a member of the groups of both systems.
     shared = [f'sip:{name}@{domain}' for domain in (home, there) for name in ('shared', 'shared-chat')]
     account['groups'] += shared
     for site in sites.values():
@@ -618,20 +683,27 @@ def migration(directory, network):
                 group['members'].append(partner_id)
                 if video:
                     group['mcvideo']['members'].append(clients['b']['mcvideo']['user_id'])
+                if data and 'mcdata' in group:
+                    group['mcdata']['members'].append(clients['b']['mcdata']['user_id'])
     for key, lab in labs.items():
         save(lab / 'generated/site.json', sites[key])
         for service, name in services.items():
             server = load(lab / f'generated/{name}.json')
             if key == 'b':
-                server['peers'] = {user: f'client-a.{there}' if host == 'client-a' else host
-                                   for user, host in server['peers'].items()}  # fmt: skip
-                server['peers'][clients['b'][service]['user_id']] = f'client-a.{home}'
+                if 'peers' in server:
+                    server['peers'] = {user: f'client-a.{there}' if host == 'client-a' else host
+                                       for user, host in server['peers'].items()}  # fmt: skip
+                    server['peers'][clients['b'][service]['user_id']] = f'client-a.{home}'
                 # Also with gateways: alice's client is in both systems' networks, each with servers of these names.
-                server['sip']['advertise'] = server['media']['advertise'] = f'{name}.{there}'
+                server['sip']['advertise'] = f'{name}.{there}'
+                if 'media' in server:
+                    server['media']['advertise'] = f'{name}.{there}'
+                if service == 'mcdata':
+                    server['mcdata']['fd']['content_server'] = f'{proxy}/content'
             server[service]['interconnection']['state_file'] = f'/artifacts/{name}/migration.json'
             save(lab / f'generated/{name}.json', server)
 
-    # Her client: what no document gives (partners.<domain>).
+    # alice's client: what no document gives (partners.<domain>).
     client, other = clients['a'], clients['b']
     address = f'client-a.{home}'
     core = other['sip']['core_uri'].replace('sip-core', f'sip-core.{there}')
@@ -641,6 +713,8 @@ def migration(directory, network):
         media=dict(advertise=address), trusted_core=f'sip-core.{there}', server_address=f'mcptt-server.{there}',
         tls=dict(cert_file='/config/tls/partner.crt', key_file='/config/tls/partner.key'),
         **{service: dict(group_id=other[service]['group_id']) for service in services})}  # fmt: skip
+    if data:
+        client['partners'][there]['endpoints'] = {kind: f'{proxy}/{kind}' for kind in ('msgstore', 'notification')}
     if 'security' in other:
         client['partners'][there]['security'] = other['security']
     save(labs['a'] / 'generated/client-a.json', client)
@@ -656,7 +730,7 @@ def migration(directory, network):
         for end in ('crt', 'key')]  # fmt: skip
     services = composes['b']['services']
     del services['client-d']
-    for name in ['client-a', *ACCESS, *(['mcvideo-server'] if video else [])]:
+    for name in ['client-a', *ACCESS, *(server for service, server in SERVERS.items() if service != 'mcptt' and service in clients['a'])]:
         networks = services[name].setdefault('networks', {})
         networks['mcx'] = dict(networks.get('mcx') or {}, aliases=[f'{name}.{there}'])
     # b's own client-a shares its bare name with alice's.
@@ -683,12 +757,10 @@ def migration(directory, network):
 
 
 # ------------------------------------------------------------------------------
-def prepare(directory, project, options, gateways=False, migrating=False):
+def prepare(directory, project, options, gateways=False, migrating=False, large=False):
     """Make both labs and connect them."""
     if migrating and '--pre-established' not in options:
         options = [*options, '--pre-established']  # the user also leaves a call over such a session to migrate
-    if '--mcdata' in options and migrating:
-        raise SystemExit('--mcdata does not go with --migration yet')
     if directory.exists():
         raise SystemExit(f'refusing to overwrite existing fixture {directory}')
     directory.mkdir(parents=True, mode=0o700)
@@ -719,6 +791,8 @@ def prepare(directory, project, options, gateways=False, migrating=False):
     data = '--mcdata' in options
     if data:
         data_rights(directory)
+        if large:
+            large_files(directory)
     # Each service's servers have an SPK of their own.
     spks = {service: new_spk() if '--protected' in options else None for service in SERVERS
             if service == 'mcptt' or f'--{service}' in options}  # fmt: skip
@@ -864,10 +938,11 @@ def main():
     parser.add_argument('--project', default='openmcx-interconnect', help='prepare only')
     parser.add_argument('--gateways', action='store_true', help='prepare only: interconnect through gateway servers')
     parser.add_argument('--migration', action='store_true', help='prepare only: alice may migrate to system b')
+    parser.add_argument('--large-files', action='store_true', help='prepare only: files of up to 8 MiB instead of 4000 bytes')
     args, options = parser.parse_known_args()
     directory = args.directory.resolve()
     if args.command == 'prepare':
-        prepare(directory, args.project, options, args.gateways, args.migration)
+        prepare(directory, args.project, options, args.gateways, args.migration, args.large_files)
         return
     if args.command == 'run':
         run(directory, load(directory / 'interconnect.json'), options)

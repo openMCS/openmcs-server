@@ -322,9 +322,8 @@ func (svc *service) checkUploadRequest(info fileUploadInfo) (int, error) {
 		if !ok {
 			return http.StatusNotFound, errors.New("unknown group")
 		}
-		if group.PreconfiguredUseOnly {
-			return http.StatusForbidden, errors.New("group is for preconfigured use only")
-		}
+		// A group for preconfigured use only is named for a regroup, whose configuration is that group's without this
+		// restriction (clause 23.1); the MCData server refuses a file to the group itself.
 		if group.MCData == nil || !group.MCData.AllowFD {
 			return http.StatusForbidden, errors.New("file distribution not allowed for this group")
 		}

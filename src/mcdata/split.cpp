@@ -23,6 +23,18 @@ namespace mcx {
 
 namespace {
 //------------------------------------------------------------------------------
+// Helper: the ICSI a request's Accept-Contact asks for (TS 24.282 clauses 9.2.2.3.1 step 13, 10.2.4.3.1 and annex
+// C.2): the FD or SDS subservice, IP connectivity, else MCData itself (an emergency alert, clause 16.2.2.1).
+std::string requested_icsi(const std::vector<SipHeader> &headers) {
+  for (const auto *icsi : {mcdata::fd_icsi, mcdata::sds_icsi, mcdata::ipconn_icsi})
+    for (const auto &header : headers)
+      if (header.value.find(url_encode(icsi)) != std::string::npos) return icsi;
+  return mcdata::icsi;
+}
+
+} // namespace
+
+//------------------------------------------------------------------------------
 // Helper: the header fields of a request a participating function passes on: the contact preferences (TS 24.282
 // clause 6.3.2.1 step 1, RFC 3841), the priority and the release reason; the SIP engine adds its own Contact, route
 // and session timer header fields. The Contact of an MCData session identity (isfocus) is kept.
@@ -39,18 +51,6 @@ std::vector<SipHeader> passed_on_headers(const std::vector<SipHeader> &headers) 
   }
   return result;
 }
-
-//------------------------------------------------------------------------------
-// Helper: the ICSI a request's Accept-Contact asks for (TS 24.282 clauses 9.2.2.3.1 step 13, 10.2.4.3.1 and annex
-// C.2): the FD or SDS subservice, IP connectivity, else MCData itself (an emergency alert, clause 16.2.2.1).
-std::string requested_icsi(const std::vector<SipHeader> &headers) {
-  for (const auto *icsi : {mcdata::fd_icsi, mcdata::sds_icsi, mcdata::ipconn_icsi})
-    for (const auto &header : headers)
-      if (header.value.find(url_encode(icsi)) != std::string::npos) return icsi;
-  return mcdata::icsi;
-}
-
-} // namespace
 
 //------------------------------------------------------------------------------
 // Helper: the configured peer a request came from (directly, not through the SIP core), or empty.
@@ -113,7 +113,11 @@ DataServer::User &DataServer::peer_served(const std::string &id, const std::stri
 //------------------------------------------------------------------------------
 // Helper: a user as peer registration sees it.
 PeerUser DataServer::peer_user(const User &user) const {
-  return PeerUser{user.id, user.client, user.peer, user.expires, user.groups};
+  auto groups = user.groups;
+  // A user told of a regroup a partner controls is affiliated with it (regroup_partners.cpp).
+  for (const auto &[tgi, regroup] : regroups_)
+    if (!regroup.controller.empty() && regroup.affiliated.contains(user.id)) groups.insert(tgi);
+  return PeerUser{user.id, user.client, user.peer, user.expires, groups};
 }
 
 //------------------------------------------------------------------------------
@@ -144,6 +148,10 @@ SipResponse DataServer::peer_request(const SipMessage &request, const std::strin
   const bool presence = get_header(request.headers, "Event") == "presence";
   const auto *peer_info = request.method == "MESSAGE" || presence ? part(request, mcdata::info_mime) : nullptr;
   const auto named = peer_info ? mcdata::parse_info(peer_info->body) : mcdata::Info{};
+  if (request.method == "MESSAGE")
+    if (auto handled = migration_message(named, peer)) return *handled; // clause 7A
+  if (request.method == "MESSAGE")
+    if (auto handled = criteria_message(request, named, peer)) return *handled; // clauses 24.3.5.2, 24.3.6 and 24.4.6
   // TS 24.282 clauses 17.2.2B, 17.2.3.3 and 17.2.4.2: a location configuration, a location request or a report from
   // another participating function (not the location of an alert).
   // The location of users is not exchanged with a partner system.
@@ -152,6 +160,14 @@ SipResponse DataServer::peer_request(const SipMessage &request, const std::strin
   // TS 24.282 clauses 23.2.2.4, 23.2.2.5, 23.3.2.4 and 23.3.2.5: the controlling function's notice of a regroup.
   if (request.method == "MESSAGE" && participating_only())
     if (const auto *regroup = part(request, features::regroup_mime)) return peer_regroup_notice(request, peer, *regroup);
+  // A partner creates or removes a regroup of its own, or a user of the partner asks for the removal of one of ours.
+  if (request.method == "MESSAGE" && is_partner(peer))
+    if (const auto *body = part(request, features::regroup_mime)) {
+      const auto regroup = parse_regroup(body->body, mcdata_service);
+      if (partner_of(regroup.regroup_uri) == peer) return partner_regroup(request, peer, regroup);
+      if (partner_of(named.calling_user) != peer) return reject(403, "", named.calling_user, "from a partner");
+      return peer_originating(request, peer);
+    }
   // TS 24.282 clauses 8.3.3.9 and 25.4.1: a subscription to group dynamic data or to a group session's conference events
   // that a participating function passed on.
   if (request.method == "SUBSCRIBE")
@@ -223,7 +239,8 @@ SipResponse DataServer::peer_request(const SipMessage &request, const std::strin
     if (const auto *info_part = part(request, mcdata::info_mime)) {
       const auto info = mcdata::parse_info(info_part->body);
       const auto *user = by_id(info.request_uri);
-      terminating = (user && user->peer.empty()) || (is_partner(peer) && info.request_type.starts_with("one-to-one-"));
+      terminating = (user && user->peer.empty()) || (is_partner(peer) && info.request_type.starts_with("one-to-one-")) ||
+                    migration_.away(info.request_uri);
       // A partner's user releases a distribution controlled here: <mcdata-request-uri> names its originator (TS 24.282
       // clause 13.2.1.2 step 5a).
       if (is_partner(peer) && !info.calling_user.empty())
@@ -267,9 +284,12 @@ SipResponse DataServer::peer_terminating(const SipMessage &request, const std::s
   const auto *info_part = part(request, mcdata::info_mime);
   if (!info_part) return reject(403, "199 expected MIME bodies not in the request", {}, "from a peer");
   auto info = mcdata::parse_info(info_part->body);
+  if (auto moved = adhoc_participant_moved(info)) return *moved;
   auto *target = by_id(info.request_uri);
   // TS 24.282 16.2.2.3 p1 2), 3); TS 24.282 16.2A.2.2 p2 2), 3); TS 24.282 16.2A.2.3 p1 2), 3); TS 24.282 16.2A.2.6
   // p1 2), 3); TS 24.282 24.3.2.1.2 p1 3), 4): the binding of the user named in <mcdata-request-uri>, else 404.
+  if ((!target || !target->peer.empty()) && info.request_type.starts_with("one-to-one-"))
+    return target_unavailable(info.request_uri, info.request_uri, "from a peer");
   if (!target || !target->peer.empty()) return reject(404, "", info.request_uri, "from a peer");
   if (auto refused = partner_caller_refused(*target, peer, info)) return *refused;
   if (request.method == "INVITE") return relay_invite_to_client(request, peer, *target);
@@ -442,7 +462,7 @@ std::optional<SipResponse> DataServer::relay_message(const SipMessage &request, 
     const bool data = type == mcdata::MessageType::SdsSignalling || type == mcdata::MessageType::FdSignalling;
     std::optional<std::size_t> size;
     if (const auto *payload = part(request, mcdata::payload_mime); payload && !payload->body.empty())
-      size = static_cast<std::uint8_t>(payload->body[0]) & 0x40 ? payload->body.size()
+      size = static_cast<std::uint8_t>(payload->body[0]) & 0xc0 ? payload->body.size()
                                                                : payload_size(mcdata::decode_data_payload(payload->body));
     if (auto refused = partner_right_missing(user, controller, info, data, size)) return *refused;
     parts = relayed_parts(request, user);
@@ -479,6 +499,9 @@ std::optional<SipResponse> DataServer::relay_message(const SipMessage &request, 
                 return;
               }
           }
+          // A partner that no longer knows its regroup has restarted: it is over here too.
+          if (response.status_code == 404 && is_partner(controller) && regroups_.contains(info.request_uri))
+            regroup_end_here(info.request_uri);
           if (response.status_code / 100 == 2 && regroup.action == "create")
             regroup_controllers_[regroup.regroup_uri] = controller;
           if (response.status_code / 100 == 2 && regroup.action == "remove")
@@ -946,8 +969,14 @@ std::optional<SipResponse> DataServer::relay_in_dialog(const SipMessage &request
     if (const auto *body = part(request, mcdata::info_mime)) try {
         auto info = mcdata::parse_info(body->body);
         if (info.request_uri.empty()) info.request_uri = relay->info.request_uri;
-        if (const auto *user = by_id(relay->user))
+        if (const auto *user = by_id(relay->user)) {
+          // Clause 24.4.5.1 step 3: other participants of an ad hoc group session.
+          if (is_partner(relay->peer) && (part(request, resource_lists_mime) || !info.participant_criteria.empty()) &&
+              !profile_grants(user->id, features::may_modify_adhoc))
+            return reject(403, "243 user is not authorised to initiate modify adhoc group data communication participants",
+                          user->id, "media-adhoc-modify");
           if (auto refused = partner_right_missing(*user, relay->peer, info, false)) return refused;
+        }
       } catch (const std::exception &) {
         // Unreadable: the controlling function refuses it.
       }
@@ -1200,6 +1229,7 @@ void DataServer::PartsGlue::each_registration_user(const std::function<void(cons
 // TS 24.282 clause 8.3.2.6, last paragraph: the server owning the group refused a served user's affiliation (the
 // group entry is removed, the user's subscribers told, clause 8.3.2.5) or de-affiliation (the user stays affiliated).
 void DataServer::PartsGlue::registration_refused(const std::string &id, const std::string &group, bool deaffiliation) {
+  if (server_.regroups_.contains(group)) return server_.regroup_end_here(group);
   auto *user = server_.by_id(id);
   if (!user || !user->peer.empty() || user->groups.contains(group) == deaffiliation) return;
   const auto now = static_cast<std::int64_t>(std::time(nullptr));
@@ -1213,6 +1243,12 @@ void DataServer::PartsGlue::registration_refused(const std::string &id, const st
   event(deaffiliation ? "mcdata_deaffiliation_refused" : "mcdata_affiliation_refused",
         {{"user_id", id}, {"group_id", group}, {"reason", "refused by the controlling server"}});
   server_.notify_affiliation(*user);
+}
+
+//------------------------------------------------------------------------------
+// The affiliation with a partner's regroup went with the regroup, which the partner no longer knows either.
+bool DataServer::PartsGlue::registration_group_ended(const std::string &group) const {
+  return server_.ended_regroups_.contains(group);
 }
 
 //------------------------------------------------------------------------------
@@ -1242,7 +1278,16 @@ std::optional<PeerUser> DataServer::PartsGlue::registration_user_by_id(const std
 //------------------------------------------------------------------------------
 // TS 24.282 clause 8.3.3.3 steps 4 and 5: an MCData group of the GMS, the user one of its MCData members.
 GroupAdmission DataServer::PartsGlue::registration_group_allowed(const std::string &group, const std::string &id,
-                                                                 const std::string &) {
+                                                                 const std::string &peer) {
+  // A regroup controlled here with a partner's groups or users (regroup_partners.cpp): the partner's word is enough for
+  // the affiliation to its group (clause 9.2.2.4.2 NOTE 5); a user regroup names its users.
+  if (const auto regroup = server_.regroups_.find(group); regroup != server_.regroups_.end()) {
+    const auto &state = regroup->second;
+    return state.controller.empty() && state.partners.contains(peer) && server_.partner_of(id) == peer &&
+                   (!state.groups.empty() || state.members.contains(id))
+               ? GroupAdmission::allowed
+               : GroupAdmission::refused;
+  }
   try {
     const auto document = server_.group_document(group);
     return document && document->contains("mcdata") &&
@@ -1265,6 +1310,17 @@ bool DataServer::PartsGlue::deaffiliation_refused(const std::string &, const std
 void DataServer::PartsGlue::peer_affiliation(const std::string &id, const std::string &client, const std::string &peer,
                                              const std::string &group, bool affiliated) {
   auto &user = server_.peer_served(id, peer, client);
+  if (const auto regroup = server_.regroups_.find(group); regroup != server_.regroups_.end()) {
+    auto &state = regroup->second;
+    if (affiliated) {
+      state.members.insert(id);
+      state.affiliated.insert(id);
+    } else {
+      state.affiliated.erase(id);
+      if (!state.groups.empty()) state.members.erase(id);
+    }
+    return;
+  }
   const bool joined = affiliated && !user.groups.contains(group);
   if (affiliated)
     user.groups.insert(group);

@@ -41,12 +41,15 @@ func partnerConfigs(test *testing.T) (home, away Config, homeKey, awayKey *rsa.P
 	}
 	home, away = testConfig(), testConfig()
 	home.PartnerSystems = []PartnerSystem{{Domain: "other.test", Issuer: "https://idms.other.test", OAuthClientID: "other-client",
-		ServiceURI: "sip:mcptt@other.test", MCVideoService: MCVideoServiceConfig{ServiceURI: "sip:mcvideo@other.test"}, UEInitConfig: &UEInitConfig{PLMN: "001-02"},
+		ServiceURI: "sip:mcptt@other.test", MCVideoService: MCVideoServiceConfig{ServiceURI: "sip:mcvideo@other.test"},
+		MCDataService: MCDataServiceConfig{ServiceURI: "sip:mcdata@other.test"}, UEInitConfig: &UEInitConfig{PLMN: "001-02"},
 		Endpoints: Endpoints{GMS: "https://gms.other.test", CMS: "https://cms.other.test", KMS: "https://kms.other.test"}}}
 	home.Users[0].MigrateTo, home.Users[0].MCVideoID = []string{"other.test"}, "sip:alice.video@mcx.test"
+	home.Users[0].MCDataID, home.Users[0].MCData = "sip:alice.data@mcx.test", &MCDataPolicy{TransmitData: true}
 	away.Domain, away.Issuer = "other.test", "https://idms.other.test"
 	away.Users = []User{{Username: "visitor", PrimaryMCPTTID: "sip:alice@mcx.test", MCID: "visitor-mc",
 		PrimaryMCVideoID: "sip:alice.video@mcx.test", MCVideoID: "sip:visitor.video@other.test",
+		PrimaryMCDataID: "sip:alice.data@mcx.test", MCDataID: "sip:visitor.data@other.test",
 		MCPTTID: "sip:visitor@other.test", SIPURI: "sip:visitor@ims.other.test", ClientID: "visitor-device"}}
 	away.Groups = nil
 	away.PartnerSystems = []PartnerSystem{{Domain: "mcx.test", Issuer: "https://idms.mcx.test", IDMSKeyFile: keyFile}}
@@ -110,7 +113,7 @@ func TestPartnerSignIn(test *testing.T) {
 	}
 	there, err := VerifyAccessToken(body["access_token"].(string), &awayKey.PublicKey, away.Issuer, away.ServerClientID, testNow)
 	if err != nil || there.MCPTTID != "sip:visitor@other.test" || there.PrimaryMCPTTID != "sip:alice@mcx.test" ||
-		there.PrimaryMCVideoID != "sip:alice.video@mcx.test" ||
+		there.PrimaryMCVideoID != "sip:alice.video@mcx.test" || there.PrimaryMCDataID != "sip:alice.data@mcx.test" ||
 		there.Scope != "openid 3gpp:mc:ptt_service 3gpp:mc:ptt_group_management_service" {
 		test.Fatalf("access token of the partner: %+v %v", there, err)
 	}
@@ -203,6 +206,25 @@ func TestMigratableSystems(test *testing.T) {
 	if got := svc.mcvideoMigrateTo(user, nil); len(got) != 1 || got[0] != "other.test" {
 		test.Errorf("migrate_to of MCVideo: %v", got)
 	}
+	// The MCData user profile, for a partner with an MCData server.
+	if raw, err = xml.Marshal(svc.mcdataProfileXML(user).completed(svc, user)); err != nil {
+		test.Fatal(err)
+	}
+	if err := mcdataProfileConstraints(raw, user.MCDataID, mcdataProfileDocumentName(user.profileIndex())); err != nil {
+		test.Error(err)
+	}
+	for _, want := range []string{"<PartnerMCDataSystemId>sip:other.test</PartnerMCDataSystemId>", "sip:mcdata@other.test"} {
+		if !strings.Contains(string(raw), want) {
+			test.Errorf("no %s in %s", want, raw)
+		}
+	}
+	if got := svc.mcdataMigrateTo(user, nil); len(got) != 1 || got[0] != "other.test" {
+		test.Errorf("migrate_to of MCData: %v", got)
+	}
+	home.PartnerSystems[0].MCDataService.ServiceURI = ""
+	if got := home.mcdataMigratablePartners(user); got != nil {
+		test.Errorf("a partner without MCData: %v", got)
+	}
 	home.PartnerSystems[0].MCVideoService.ServiceURI = ""
 	if got := home.mcvideoMigratablePartners(user); got != nil {
 		test.Errorf("a partner without MCVideo: %v", got)
@@ -214,13 +236,15 @@ func TestMigratableSystems(test *testing.T) {
 	for name, change := range map[string]func(*User){
 		"of another domain":          func(user *User) { user.PrimaryMCVideoID = "sip:alice.video@third.test" },
 		"without an MCVideo ID":      func(user *User) { user.MCVideoID = "" },
+		"with MCData of another":     func(user *User) { user.PrimaryMCDataID = "sip:alice.data@third.test" },
+		"without an MCData ID":       func(user *User) { user.MCDataID = "" },
 		"without a primary MCPTT ID": func(user *User) { user.PrimaryMCPTTID, user.Password = "", "x" },
 	} {
 		wrong := away
 		wrong.Users = slices.Clone(away.Users)
 		change(&wrong.Users[0])
 		if wrong.Validate() == nil {
-			test.Errorf("primary_mcvideo_id %s accepted", name)
+			test.Errorf("primary IDs %s accepted", name)
 		}
 	}
 	away.PartnerSystems[0].IDMSKeyFile = ""

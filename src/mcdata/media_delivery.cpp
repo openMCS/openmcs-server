@@ -587,6 +587,29 @@ std::string DataServer::media_deliver(const std::string &originator, const std::
   const auto *recipient = by_id(target);
   if (!recipient) return {};
   const bool adhoc = !group.empty() && adhoc_groups_.contains(group);
+  if (adhoc)
+    // TS 24.282 clause 24.4.2.1.1: "perform again the procedure in this clause" for a participant who has migrated.
+    answered = [this, answered, originator, target, group, message_id, bodies, key, level, alert_location, alert,
+                called_alias, session, used_priority, imminent_was,
+                offered = file ? std::make_shared<FileOffer>(*file) : nullptr](const SipResponse &response) {
+      const auto moved = moved_to(response);
+      const auto held = adhoc_groups_.find(group);
+      if (moved.empty() || moved == originator || held == adhoc_groups_.end() || held->second.redirected.contains(target)) {
+        if (answered) answered(response);
+        return;
+      }
+      pending_.push_back([=, this] {
+        adhoc_redirected(group, originator, target, moved);
+        const auto dialog = target_user(moved)
+                                ? media_deliver(originator, moved, group, message_id, bodies, key, level, offered.get(),
+                                                alert_location, alert, called_alias, session, answered, used_priority,
+                                                imminent_was)
+                                : std::string{};
+        SipResponse unreachable;
+        unreachable.status_code = 480;
+        if (dialog.empty() && answered) answered(unreachable);
+      });
+    };
   auto leg = std::make_shared<MediaSession>();
   leg->originator = originator;
   leg->owner = target;

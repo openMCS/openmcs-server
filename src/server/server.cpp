@@ -450,7 +450,7 @@ void McServer::tick() {
   location_.tick(now);
   docsub_tick(now);
   temporary_tick(now);
-  migration_tick(now);
+  migration_.tick(now);
   seal_tick();
   mbms_tick(now);
   group_dynamic_data_tick(now);
@@ -1188,7 +1188,7 @@ void McServer::run() {
           event("adhoc_migrating", {{"user_id", id}, {"partner_id", adhoc_migrating_[id]}});
         }
       } else if (command.starts_with("migration-clear ")) {
-        migration_clear(command.substr(16));
+        migration_.clear(command.substr(16));
       } else if (command.starts_with("csk-download ")) {
         send_csk_download(command.substr(13));
       } else if (command.starts_with("regroup-remove ")) {

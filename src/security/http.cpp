@@ -64,11 +64,18 @@ std::string lower(std::string text) {
 }
 
 //------------------------------------------------------------------------------
-// Helper: the libcurl write callback; collects the response body up to 1 MiB.
+// Helper: a response body, and how long it may get.
+struct Received {
+  std::string &body;
+  std::size_t limit;
+};
+
+//------------------------------------------------------------------------------
+// Helper: the libcurl write callback; collects the response body up to its limit.
 size_t receive(char *data, size_t size, size_t count, void *ctx) {
-  auto &body = *static_cast<std::string *>(ctx);
+  auto &[body, limit] = *static_cast<Received *>(ctx);
   size_t length = size * count;
-  if (length > 1048576 - body.size()) return 0;
+  if (length > limit - body.size()) return 0;
   try {
     body.append(data, length);
   } catch (...) {
@@ -292,6 +299,16 @@ void HttpClient::as_network_entity(const std::string &identity, const std::strin
 }
 
 //------------------------------------------------------------------------------
+// Helper: the same client for files, see http.hpp.
+HttpClient HttpClient::for_files() const {
+  auto files = *this;
+  files.max_body_ = std::size_t{64} * 1024 * 1024;
+  files.timeouts_.total_ms = 120000;
+  files.stalled_s_ = 60;
+  return files;
+}
+
+//------------------------------------------------------------------------------
 // TS 24.482 annex A.2.1.2: sends one HTTP request over TLS (server certificate and host name verified, no
 // redirects, bounded timeouts), with optional basic authentication and header fields. With a home HTTP proxy, the
 // TCP connection and the TLS tunnel go to the proxy ("shall check the home HTTP proxy FQDN against the server's
@@ -316,6 +333,7 @@ HttpResponse HttpClient::request(std::string_view method, const std::string &url
   if (!handle) throw std::runtime_error("curl allocation");
   auto *easy = handle.get();
   HttpResponse response;
+  Received received{response.body, max_body_};
   std::string verb(method);
 
   if (!via_proxy) {
@@ -350,7 +368,11 @@ HttpResponse HttpClient::request(std::string_view method, const std::string &url
   curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, timeouts_.total_ms);
   curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, receive);
-  curl_easy_setopt(easy, CURLOPT_WRITEDATA, &response.body);
+  curl_easy_setopt(easy, CURLOPT_WRITEDATA, &received);
+  if (stalled_s_ > 0) {
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, stalled_s_);
+  }
   curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, header);
   curl_easy_setopt(easy, CURLOPT_HEADERDATA, &response);
 
@@ -472,7 +494,8 @@ HttpResponse http_get_pinned(const std::string &url, std::string_view pin, HttpT
   curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, timeouts.total_ms);
   curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, receive);
-  curl_easy_setopt(easy, CURLOPT_WRITEDATA, &response.body);
+  Received received{response.body, 1048576};
+  curl_easy_setopt(easy, CURLOPT_WRITEDATA, &received);
   curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, header);
   curl_easy_setopt(easy, CURLOPT_HEADERDATA, &response);
 

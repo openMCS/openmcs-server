@@ -79,6 +79,58 @@ void elements(const ServiceProfile &service, const std::string &boolean) {
   assert(xml.find("<" + boolean + ">false</" + boolean + ">") != std::string::npos);
   assert(parse_service_info(xml, service).service == response.service);
 }
+
+//------------------------------------------------------------------------------
+// The service authorisation of a partner's user waits for the user's own system: only its permission lets it go on
+// (clause 7A.3.5); "false", an error status and no answer refuse it.
+void waiting(const std::function<void(Migration &, std::function<void(int)> &)> &answer, bool permitted) {
+  Migration migration;
+  std::function<void(int)> sent;
+  std::vector<int> answers;
+  Migration::Hooks hooks;
+  hooks.partner_of = [](const std::string &id) { return id.ends_with("@a.test") ? std::string("a.test") : std::string(); };
+  hooks.is_partner = [](const std::string &name) { return name == "a.test"; };
+  hooks.send = [&](const std::string &, const MigrationMessage &, std::function<void(int)> done) { sent = std::move(done); };
+  hooks.claims = [](const std::string &) {
+    return std::optional<Json>(Json{{"token_type", "access"},
+                                    {"sip_uri", "sip:visitor@b.test"},
+                                    {"mcdata_id", "sip:visitor.mcdata@b.test"},
+                                    {"primary_mcdata_id", "sip:alice.mcdata@a.test"}});
+  };
+  hooks.schedule = [](const std::function<void()> &task) { task(); };
+  const auto status = [](int code) {
+    SipResponse response;
+    response.status_code = code;
+    return response;
+  };
+  hooks.refusal = [&](const std::string &) { return status(403); };
+  hooks.respond = [&](const std::string &, const SipResponse &response) { answers.push_back(response.status_code); };
+  const auto claims = *hooks.claims("");
+  migration.setup("b.test", "mcdata_id", std::move(hooks));
+  assert(migration.registered("sip:visitor@b.test", "token", "sip:alice.mcdata@a.test", "1"));
+  bool resumed = false;
+  SipResponse response;
+  assert(!migration.admits(claims, "transaction", response, [&](SipResponse &) { resumed = true; }) && response.deferred);
+  answer(migration, sent);
+  assert(answers.size() == 1 && answers.front() == (permitted ? 200 : 403) && resumed == permitted);
+  assert(migration.admits(claims, "", response, {}) == permitted);
+}
+
+//------------------------------------------------------------------------------
+// The answers of the user's own system.
+void answers() {
+  const auto said = [](bool yes) {
+    return [yes](Migration &migration, std::function<void(int)> &) {
+      const MigrationMessage message{MigrationMessage::response, "sip:alice.mcdata@a.test", "sip:visitor.mcdata@b.test",
+                                     {}, yes};
+      assert(migration.received(message, "a.test") == 200);
+    };
+  };
+  waiting(said(true), true);
+  waiting(said(false), false);
+  waiting([](Migration &, std::function<void(int)> &sent) { sent(503); }, false);
+  waiting([](Migration &migration, std::function<void(int)> &) { migration.tick(monotonic_ms() + 60000); }, false);
+}
 } // namespace
 
 int main() {
@@ -88,5 +140,6 @@ int main() {
   std::filesystem::remove(path);
   elements(mcptt_service, "mcpttBoolean");
   elements(mcvideo_service, "mcvideoBoolean");
+  answers();
   std::cout << "migration: ok\n";
 }

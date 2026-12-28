@@ -115,6 +115,8 @@ void PeerRegistration::publish_group(const std::string &id, const std::string &c
                       if (affiliate) {
                         if (const auto found = published_.find(id); found != published_.end())
                           found->second.groups.erase(group);
+                      } else if (host_.registration_group_ended(group)) {
+                        return; // nothing is left to be affiliated to
                       } else {
                         auto &kept = published_[id];
                         if (kept.client.empty()) kept.client = client;

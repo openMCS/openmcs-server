@@ -23,6 +23,9 @@ void DataServer::partners_setup(const Json &service, bool disable_tls) {
   auto partners = configured_partners(service.value("interconnection", Json::object()), uri_domain(service_uri_),
                                       disable_tls, Service::mcdata);
   if (!partners.empty() && role_ != "both") throw std::runtime_error("mcdata.interconnection needs the role both");
+  // Who has migrated, kept over a restart ("state_file"; without one it is lost with the process).
+  migration_setup();
+  migration_.open(service.value("interconnection", Json::object()).value("state_file", std::string{}));
   for (auto &[domain, partner] : partners)
     if (!peers_.emplace(domain, std::move(partner)).second)
       throw std::runtime_error("the MCData server " + domain + " has the name of a partner system");
@@ -126,6 +129,15 @@ std::optional<SipResponse> DataServer::partner_right_missing(const User &user, c
     return reject(403, "200 user not authorised to transmit data", user.id, info.request_type.c_str());
   if (payload)
     if (auto refused = sds_cplane_limit(cfg_.at("mcdata"), user, info.request_type, *payload)) return refused;
+  // Clause 16.2A.3.2 step 3: an ad hoc group emergency alert of the partner system ended by a user of this one.
+  if (info.adhoc_alert == false && !features::may_cancel_adhoc_alert({{"mcdata", policy}})) {
+    auto refused = reject(403, "", user.id, "adhoc-alert-cancel");
+    mcdata::Info answer;
+    answer.adhoc_alert = true;
+    refused.content_type = mcdata::info_mime;
+    refused.body = mcdata::info_xml(answer);
+    return refused;
+  }
   if (info.adhoc_alert || info.request_uri.empty() || by_id(info.request_uri)) return std::nullopt;
   const auto state = [&](std::optional<bool> alert, std::optional<bool> emergency) {
     auto refused = reject(403, "", user.id, "partner-emergency");

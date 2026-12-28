@@ -309,6 +309,21 @@ int main() {
     received.emergency = false;
     received.emergency_received = true;
     check(parse_info(info_xml(received)).emergency_received == true, "MCData-Info <emergency-ind-rcvd>");
+    // TS 24.282 clause 7A, annex D.1: the elements of migration.
+    Info migration;
+    migration.partner_id = "sip:visitor.data@other.test";
+    migration.primary_id = "sip:alice.data@mcx.test";
+    migration.forwarding_reason = "migrated";
+    migration.forwarding_target = "sip:alice.data@partner.test";
+    migration.migration_auth_result = false;
+    migration.selected_profile_index = 2;
+    const auto migrated = parse_info(info_xml(migration));
+    check(migrated.forwarding_reason == "migrated" && migrated.forwarding_target == migration.forwarding_target &&
+              migrated.partner_id == migration.partner_id && migrated.primary_id == migration.primary_id &&
+              migrated.migration_auth_result == false && migrated.selected_profile_index == 2u,
+          "MCData-Info of migration");
+    check(info_xml(migration).find("<forwarding-target-id>sip:alice.data@partner.test</forwarding-target-id>") != std::string::npos,
+          "MCData-Info <forwarding-target-id> is a plain URI");
     // TS 24.282 clauses 18.3.2.1 step 9 and 9.2.5.1: the pre-established session elements of <anyExt>.
     Info pre;
     pre.pre_established_session = true;

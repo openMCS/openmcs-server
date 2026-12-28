@@ -65,6 +65,7 @@ type publicUser struct {
 	MigrateTo        []string        `json:"migrate_to,omitempty"`
 	PrimaryMCPTTID   string          `json:"primary_mcptt_id,omitempty"`
 	PrimaryMCVideoID string          `json:"primary_mcvideo_id,omitempty"`
+	PrimaryMCDataID  string          `json:"primary_mcdata_id,omitempty"`
 	MCDataID         string          `json:"mcdata_id,omitempty"`
 	MCData           *MCDataPolicy   `json:"mcdata,omitempty"`
 	MCVideoID        string          `json:"mcvideo_id,omitempty"`
@@ -776,10 +777,10 @@ func (svc *service) getInternalUser(writer http.ResponseWriter, request *http.Re
 		auid = mcvideoProfileAUID
 	}
 	_, active := svc.activeProfile(auid, user, selected)
-	regroup, video := svc.mcdataRegroup(user, selected), svc.mcvideoMigrateTo(user, selected)
+	regroup, video, data := svc.mcdataRegroup(user, selected), svc.mcvideoMigrateTo(user, selected), svc.mcdataMigrateTo(user, selected)
 	user = svc.effectiveUserWith(user, map[string]*int{auid: selected})
 	if request.URL.Query().Get("mcdata_id") != "" {
-		user.Regroup = regroup // one record, two services
+		user.Regroup, user.MigrateTo = regroup, data // one record, two services
 	}
 	if request.URL.Query().Get("mcvideo_id") != "" {
 		user.MigrateTo = video
@@ -787,7 +788,7 @@ func (svc *service) getInternalUser(writer http.ResponseWriter, request *http.Re
 	writeJSON(writer, http.StatusOK, publicUser{ProfileIndex: active, MCID: user.MCID, MCPTTID: user.MCPTTID, SIPURI: user.SIPURI, ClientID: user.ClientID, Groups: user.Groups, PrivateCall: user.PrivateCall, AdhocCall: user.AdhocCall, GroupCall: user.GroupCall,
 		FunctionalAliasTakeover: user.FunctionalAliasTakeover, FunctionalAliasQuery: user.FunctionalAliasQuery, FunctionalAliasBinding: user.FunctionalAliasBinding, MaxAffiliations: user.MaxAffiliations, ImplicitAffiliations: user.ImplicitAffiliations,
 		RequestAffiliatedGroups: user.RequestAffiliatedGroups, AffiliateOthers: user.AffiliateOthers, RecommendAffiliation: user.RecommendAffiliation,
-		Regroup: user.Regroup, LocationWhenTalking: user.LocationWhenTalking, TriggerRemoteFloorRequest: user.TriggerRemoteFloorRequest, RemoteGroupSelection: user.RemoteGroupSelection, MigrateTo: user.MigrateTo, PrimaryMCPTTID: user.PrimaryMCPTTID, PrimaryMCVideoID: user.PrimaryMCVideoID, MCDataID: user.MCDataID, MCData: user.MCData, MCVideoID: user.MCVideoID, MCVideo: user.MCVideo, Location: user.Location, Organization: svc.cfg.organization()})
+		Regroup: user.Regroup, LocationWhenTalking: user.LocationWhenTalking, TriggerRemoteFloorRequest: user.TriggerRemoteFloorRequest, RemoteGroupSelection: user.RemoteGroupSelection, MigrateTo: user.MigrateTo, PrimaryMCPTTID: user.PrimaryMCPTTID, PrimaryMCVideoID: user.PrimaryMCVideoID, PrimaryMCDataID: user.PrimaryMCDataID, MCDataID: user.MCDataID, MCData: user.MCData, MCVideoID: user.MCVideoID, MCVideo: user.MCVideo, Location: user.Location, Organization: svc.cfg.organization()})
 }
 
 // ------------------------------------------------------------------------------

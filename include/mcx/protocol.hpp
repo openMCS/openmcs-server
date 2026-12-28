@@ -383,6 +383,8 @@ struct McdataProfile {
   // TS 24.484 clause 10.3.2.1 item 9 i: <MCDataContentServerURI> of <OnNetwork> (its <anyExt>), the absolute URI of the
   // media storage function of the MCData content server (TS 24.282 clause 10.2.2.1); "" when absent.
   std::string content_server_uri;
+  // Item 9 b: the <MCData-Group-ID> of each <MCDataGroupInfo> of <OnNetwork>.
+  std::vector<std::string> groups;
 };
 
 //------------------------------------------------------------------------------
@@ -602,8 +604,8 @@ InitialConfiguration parse_initial_configuration(std::string_view xml);
 
 //------------------------------------------------------------------------------
 // TS 24.484 clause 8.3.2.1 item 10) g) xii): a partner MCPTT system that the user may migrate to
-// (<MigratablePartnerMCPTTSystemInfo> of an MCPTT user profile), or a partner MCVideo system (clause 9.3.2.1,
-// <MigratablePartnerMCVideoSystemInfo> of an MCVideo one): its domain (<PartnerMCPTTSystemId>, a SIP URI), its UE
+// (<MigratablePartnerMCPTTSystemInfo> of an MCPTT user profile), or a partner MCVideo or MCData system (clauses 9.3.2.1
+// and 10.3.2.1, <MigratablePartnerMCVideoSystemInfo>, <MigratablePartnerMCDataSystemInfo>): its domain (<PartnerMCPTTSystemId>, a SIP URI), its UE
 // initial configuration, and the issuer and client ID of its IdMS (<MCIdM-Service-Details>).
 struct MigratablePartner {
   std::string domain, issuer, client_id;

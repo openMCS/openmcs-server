@@ -15,7 +15,7 @@ video). It runs as a set of containers — a SIP core, application servers, comm
 and every feature is exercised by automated scenarios in a fresh lab. Off-network (ProSe) operation is outside this
 build.
 
-One installation is one **MC system** for all three services. For MCPTT and MCVideo it can be interconnected with partner
+One installation is one **MC system** for all three services. It can be interconnected with partner
 MC systems, directly or through MC gateway servers, and users can migrate between them
 ([limits](docs/LIMITATIONS.md)); MCData stays within one system. The clients are in
 [openmcs-client](https://github.com/openMCS/openmcs-client) and MCX Admin in

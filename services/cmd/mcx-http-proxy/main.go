@@ -65,7 +65,7 @@ func run() error {
 	flag.Int64Var(&contentRequestLimit, "content-request-limit-bytes", contentLimit,
 		"largest request body passed to the MCData content server (file plus its multipart framing)")
 	flag.IntVar(&transferTimeoutMs, "file-transfer-timeout-ms", 0,
-		"read and write deadline of one MCData file upload or download; 0 keeps the server timeouts")
+		"time for one MCData file upload or download, that of fetching it from a partner system included; 0 keeps the server timeouts")
 	flag.Parse()
 	if config == "" || cert == "" || key == "" || ca == "" {
 		return errors.New("--config, --tls-cert, --tls-key and --ca-file are required")
@@ -243,8 +243,15 @@ func proxyHandlerWith(endpoints map[string]string, transport http.RoundTripper, 
 			return nil, fmt.Errorf("%s requires an HTTPS origin URL", role)
 		}
 		prefix := "/" + role
+		upstream := transport
+		if base, ok := transport.(*http.Transport); ok && role == "content" && content.timeout > 0 {
+			// The content server answers once it has fetched a partner system's file: the time of a transfer.
+			patient := base.Clone()
+			patient.ResponseHeaderTimeout = content.timeout
+			upstream = patient
+		}
 		proxies[role] = &httputil.ReverseProxy{
-			Transport: transport,
+			Transport: upstream,
 			Rewrite: func(proxyRequest *httputil.ProxyRequest) {
 				proxyRequest.SetURL(target)
 				proxyRequest.Out.URL.Path = strings.TrimPrefix(proxyRequest.In.URL.Path, prefix)

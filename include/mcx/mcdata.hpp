@@ -92,6 +92,14 @@ struct Info {
   // ("establish-request", "establish-success", "establish-fail", "terminate-request" or "terminated").
   std::optional<bool> pre_established_session;
   std::string communication_state;
+  // Migration (TS 24.282 clause 7A, annex D.1, <anyExt>): <partner-mcdata-id> and <primary-mcdata-id>, the user's MCData
+  // IDs in the two systems, <migration-auth-result>, and the <user-profile-index> of <selected-user-profile-index>.
+  std::string partner_id, primary_id;
+  // An ad hoc group's participant who has migrated (clause 24.4.2.1.1, <anyExt>): <forwarding-reason> and
+  // <forwarding-target-id>, the MCData ID in the partner system.
+  std::string forwarding_reason, forwarding_target;
+  std::optional<bool> migration_auth_result;
+  std::optional<unsigned> selected_profile_index;
 };
 
 //------------------------------------------------------------------------------

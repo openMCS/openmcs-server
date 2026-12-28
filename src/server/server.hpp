@@ -907,28 +907,11 @@ protected:
 
   void partners_setup(const Json &service, bool disable_tls);
 
-  // Migration (TS 24.379 clause 7A, src/server/migration.cpp). A service authorisation of a partner's user that waits
-  // for the permission of the user's own system, by the MCPTT ID here.
-  struct HeldAuthorization {
-    std::uint64_t deadline = 0;
-    std::function<void()> resume;
-  };
-
-  MigrationRegistry migration_;
-  std::map<std::string, HeldAuthorization> held_authorizations_;
-  void send_migration(const std::string &partner, const McpttInfo &info, std::function<void(int)> done = {});
+  // Migration (TS 24.379 clause 7A, src/server/migration.cpp).
+  Migration migration_;
+  void migration_setup();
   bool migration_register(const std::string &identity, const SipMessage &opened);
-  void migration_decided(const std::string &id, bool permitted, const std::string &reason);
-  bool migration_admits(const Json &claims, const SipMessage &message, SipResponse &response,
-                        std::function<void(SipResponse &)> resume);
-  void migration_authorized(const std::string &id);
-  void send_deauthorization(const std::string &id, const MigratedUser &mark);
   bool migration_message(const SipMessage &message, const std::string &peer, SipResponse &response);
-  void migration_permission(const std::string &partner, const std::string &id, const std::string &partner_id,
-                            const std::string &index);
-  void migration_ended(const std::string &id, const std::string &primary);
-  void migration_tick(std::uint64_t now);
-  void migration_clear(const std::string &id);
   bool partner_request_refused(const SipMessage &message, const std::string &peer, SipResponse &response) const;
   // This server's media description for the peer: a partner system reaches it at another address (peer_local_media).
   MediaDescription peer_local_media(MediaDescription local, const std::string &peer) const;

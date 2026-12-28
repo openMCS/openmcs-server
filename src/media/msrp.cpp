@@ -27,6 +27,7 @@
 #include <arpa/inet.h>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -46,8 +47,11 @@ namespace {
 // Helper: refuses a malformed MSRP message or URI.
 [[noreturn]] void invalid(const char *reason) { throw std::runtime_error(std::string("MSRP: ") + reason); }
 
-constexpr std::size_t max_message = 8 * 1024 * 1024; // refuse anything larger than a lab file
-constexpr std::size_t chunk_size = 2048;             // RFC 4975 section 5.1 leaves this to the sender
+// The largest message, chunks put together: a file of 64 MiB, the most the content server takes, and what frames it.
+constexpr std::size_t max_message = (64 * 1024 + 64) * 1024;
+constexpr std::size_t max_unparsed = 8 * 1024 * 1024; // the most held of a connection, one chunk at least
+constexpr std::size_t parse_after = 64 * 1024;        // octets read before they are handled
+constexpr std::size_t chunk_size = 2048;              // RFC 4975 section 5.1 leaves this to the sender
 
 //------------------------------------------------------------------------------
 // Helper: the media plane connects by address, as the SDP carries one; a host name in a
@@ -284,7 +288,7 @@ std::size_t decode(std::string_view buffer, Message &out) {
   const std::string end_line = "\r\n-------" + message.transaction;
   const auto end = buffer.find(end_line, start);
   if (end == std::string_view::npos) {
-    if (buffer.size() > max_message) invalid("message exceeds the accepted size");
+    if (buffer.size() > max_unparsed) invalid("message exceeds the accepted size");
     return 0;
   }
   const auto flag = end + end_line.size();
@@ -500,7 +504,7 @@ struct Endpoint::State {
           BIO_write(SSL_get_rbio(session), application.data(), static_cast<int>(application.size()));
         else
           plain += application;
-        if (plain.size() > max_message) throw std::runtime_error("MSRP message exceeds the accepted size");
+        if (plain.size() > max_unparsed) throw std::runtime_error("MSRP message exceeds the accepted size");
         continue;
       }
       if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOTCONN || errno == EINPROGRESS)) break;
@@ -671,8 +675,10 @@ struct Endpoint::State {
   struct Sent {
     std::string message_id;
     Answered answered;
+    std::chrono::steady_clock::time_point deadline;
   };
   std::map<std::string, Sent> outstanding;
+  std::chrono::milliseconds answer_limit{30000}; // RFC 4975 section 7.1.1
   std::string binding;                            // the transaction of our binding SEND while it is unanswered
   // TS 24.582 clauses 6.1.1.2.1 p4 2. and 7.1.2.1 (RFC 4975 section 5.1): the further chunks of a message wait for the
   // 200 (OK) response to the chunk before; one SEND chunk of ours is in flight at a time.
@@ -762,7 +768,8 @@ struct Endpoint::State {
     if (!outstanding.empty() || waiting.empty()) return;
     auto next = std::move(waiting.front());
     waiting.pop_front();
-    outstanding.emplace(next.chunk.transaction, Sent{next.chunk.message_id, std::move(next.answered)});
+    outstanding.emplace(next.chunk.transaction, Sent{next.chunk.message_id, std::move(next.answered),
+                                                         std::chrono::steady_clock::now() + answer_limit});
     queue(next.chunk);
   }
 
@@ -822,6 +829,13 @@ struct Endpoint::State {
     if (chunk.aborted) {
       partial.erase(chunk.message_id);
       respond(chunk, 200, "OK");
+      return;
+    }
+    // RFC 4975 section 10.5: 413 "indicates that the receiver wishes the sender to stop sending the particular message".
+    if (const auto held = partial.find(chunk.message_id);
+        (held != partial.end() ? held->second.body.size() : 0) + chunk.body.size() > max_message) {
+      if (held != partial.end()) partial.erase(held);
+      respond(chunk, 413, "Message Too Large");
       return;
     }
     if (!chunk.complete) {
@@ -908,21 +922,85 @@ struct Endpoint::State {
     for (const auto &tell : told) tell(status, comment);
   }
 
+  // The response to one of our SENDs; the last one completes the transfer. False when it ended the connection.
+  bool answered(const std::string &transaction, unsigned status, const std::string &comment) {
+    const auto found = outstanding.find(transaction);
+    if (found == outstanding.end()) return true;
+    if (found->first == binding) {
+      // TS 24.582 clauses 6.1.1.2.1 p2, 7.1.2.1 p2: the content goes "on receiving MSRP 200 (OK) response to the
+      // first MSRP SEND request" (the binding one); a refused binding fails the connection
+      outstanding.erase(found);
+      binding.clear();
+      if (status != 200) {
+        fail("MSRP binding SEND refused: " + std::to_string(status));
+        return false;
+      }
+      advance();
+      flush();
+      return true;
+    }
+    if (found->second.answered) {
+      answer_passed(found, status, comment);
+      return true;
+    }
+    if (status != 200 && callbacks.refused) {
+      // RFC 4975 section 7.1.1 with TS 24.582 clauses 6.1.1.2.1 p5, 6.1.2.5.1 p3, 7.1.2.1 p4: a non-200 response
+      // fails the message: its other chunks are no longer waited for and its further chunks are not sent
+      // (6.1.1.2.1 p5 1., 6.1.2.5.1 p3 1.: "shall abort transmission of these further MSRP chunks"), and the
+      // transfer is not complete
+      const auto id = found->second.message_id;
+      std::erase_if(outstanding, [&id](const auto &entry) { return entry.second.message_id == id; });
+      std::erase_if(waiting, [&id](const Waiting &entry) { return entry.chunk.message_id == id; });
+      callbacks.refused(status, comment);
+      advance();
+      flush();
+      return true;
+    }
+    outstanding.erase(found);
+    if (!waiting.empty()) {
+      advance(); // TS 24.582 clause 6.1.1.2.1 p4 1.-2.: the next chunk after the 200 to the one before
+      flush();
+    } else if (outstanding.empty() && callbacks.sent) {
+      callbacks.sent();
+    }
+    return true;
+  }
+
+  // RFC 4975 section 7.1.1: a SEND without a response within 30 seconds is treated as answered 408 (Request Timeout); a
+  // message whose sender does not ask for refusals has then lost its connection, of which TCP may have told nothing.
+  void overdue() {
+    const auto now = std::chrono::steady_clock::now();
+    const auto late = std::find_if(outstanding.begin(), outstanding.end(),
+                                   [now](const auto &entry) { return entry.second.deadline <= now; });
+    if (late == outstanding.end()) return;
+    if (!late->second.answered && !callbacks.refused && late->first != binding)
+      fail("no response to an MSRP SEND");
+    else
+      answered(std::string(late->first), 408, "Request Timeout");
+  }
+
   void read() {
     char buffer[8192];
     if (session && !handshake()) return;
     // The end of the connection is reported after what arrived before it is handled (a response, such as the 481 of a
     // refused binding, followed by the close).
     std::string ended;
+    const auto before = connection;
+    // What has arrived so far, handled while more may be waiting; false when that ended the connection.
+    const auto handled = [&] {
+      if (incoming.size() < parse_after) return true;
+      consume();
+      if (connection != before) return false;
+      if (incoming.size() <= max_unparsed) return true;
+      fail("MSRP message exceeds the accepted size");
+      return false;
+    };
     while (connection >= 0 && session) {
       // A read may write too (TLS 1.3 key update, alerts).
       const auto received = without_sigpipe([&] { return SSL_read(session, buffer, sizeof(buffer)); });
       if (received > 0) {
         incoming.append(buffer, static_cast<std::size_t>(received));
-        if (incoming.size() > max_message) {
-          fail("MSRP message exceeds the accepted size");
-          return;
-        }
+        if (!handled()) return;
         continue;
       }
       const auto error = SSL_get_error(session, received);
@@ -950,12 +1028,8 @@ struct Endpoint::State {
         break;
       }
       incoming.append(buffer, static_cast<std::size_t>(received));
-      if (incoming.size() > max_message) {
-        fail("MSRP message exceeds the accepted size");
-        return;
-      }
+      if (!handled()) return;
     }
-    const auto before = connection;
     consume();
     if (!ended.empty() && connection >= 0 && connection == before) fail(ended);
   }
@@ -974,46 +1048,7 @@ struct Endpoint::State {
       if (!used) return;
       incoming.erase(0, used);
       if (message.method.empty()) {
-        // A response to one of our SENDs; the last one completes the transfer.
-        const auto answered = outstanding.find(message.transaction);
-        if (answered == outstanding.end()) continue;
-        if (answered->first == binding) {
-          // TS 24.582 clauses 6.1.1.2.1 p2, 7.1.2.1 p2: the content goes "on receiving MSRP 200 (OK) response to the
-          // first MSRP SEND request" (the binding one); a refused binding fails the connection
-          outstanding.erase(answered);
-          binding.clear();
-          if (message.status != 200) {
-            fail("MSRP binding SEND refused: " + std::to_string(message.status));
-            return;
-          }
-          advance();
-          flush();
-          continue;
-        }
-        if (answered->second.answered) {
-          answer_passed(answered, message.status, message.comment);
-          continue;
-        }
-        if (message.status != 200 && callbacks.refused) {
-          // RFC 4975 section 7.1.1 with TS 24.582 clauses 6.1.1.2.1 p5, 6.1.2.5.1 p3, 7.1.2.1 p4: a non-200 response
-          // fails the message: its other chunks are no longer waited for and its further chunks are not sent
-          // (6.1.1.2.1 p5 1., 6.1.2.5.1 p3 1.: "shall abort transmission of these further MSRP chunks"), and the
-          // transfer is not complete
-          const auto id = answered->second.message_id;
-          std::erase_if(outstanding, [&id](const auto &entry) { return entry.second.message_id == id; });
-          std::erase_if(waiting, [&id](const Waiting &entry) { return entry.chunk.message_id == id; });
-          callbacks.refused(message.status, message.comment);
-          advance();
-          flush();
-          continue;
-        }
-        outstanding.erase(answered);
-        if (!waiting.empty()) {
-          advance(); // TS 24.582 clause 6.1.1.2.1 p4 1.-2.: the next chunk after the 200 to the one before
-          flush();
-        } else if (outstanding.empty() && callbacks.sent) {
-          callbacks.sent();
-        }
+        if (!answered(message.transaction, message.status, message.comment)) return;
         continue;
       }
       // RFC 4975 sections 5.4 and 7.3, RFC 6135 section 4 (expect_peer): the first request on an accepted connection
@@ -1127,7 +1162,7 @@ void Endpoint::connect(const Uri &peer, const Uri &local, Callbacks callbacks, c
   bind.message_id = random_ident();
   bind.to_path = State::path_of(peer);
   bind.from_path = State::path_of(state_->local);
-  state_->outstanding.emplace(bind.transaction, State::Sent{bind.message_id, {}});
+  state_->outstanding.emplace(bind.transaction, State::Sent{bind.message_id, {}, std::chrono::steady_clock::now() + state_->answer_limit});
   state_->binding = bind.transaction;
   state_->queue(bind);
 }
@@ -1198,6 +1233,10 @@ void Endpoint::pass_message(const Message &message, Answered answered) {
 }
 
 //------------------------------------------------------------------------------
+// RFC 4975 section 7.1.1: how long the response to a SEND may take.
+void Endpoint::answer_within(std::chrono::milliseconds limit) { state_->answer_limit = limit; }
+
+//------------------------------------------------------------------------------
 // Helper: the SEND chunks of this endpoint without a response, sent or waiting.
 std::size_t Endpoint::queued() const { return state_->outstanding.size() + state_->waiting.size(); }
 
@@ -1260,6 +1299,9 @@ void Endpoint::poll() {
   if (state.ice && !state.ice_ready()) return;
   state.flush();
   state.read();
+  // The answers to what was read, on which the peer waits with its next chunk (TS 24.582 clause 6.1.1.2.1).
+  if (state.connection >= 0 && !state.outgoing.empty()) state.flush();
+  if (state.connection >= 0) state.overdue();
 }
 
 //------------------------------------------------------------------------------

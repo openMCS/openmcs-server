@@ -19,9 +19,10 @@ SipResponse DataServer::sds(const SipMessage &sip_request, const User &sender, m
   const auto request = info.request_type;
   const auto signalling_message = mcdata::decode_sds_signalling(signalling.body);
   // An end-to-end protected DATA PAYLOAD (TS 24.282 clause 6.6.3.1; bit 7 of its message type, TS 33.180 clause 8.5.1)
-  // cannot be read here: its size is that of the Protected Payload message.
+  // cannot be read here, and one with a signature (bit 8, clause 8.5.5) is not opened: its size is that of the message.
   const bool protected_payload = !data.body.empty() && (static_cast<std::uint8_t>(data.body[0]) & 0x40);
-  const auto size = protected_payload ? data.body.size() : payload_size(mcdata::decode_data_payload(data.body));
+  const bool closed = !data.body.empty() && (static_cast<std::uint8_t>(data.body[0]) & 0xc0);
+  const auto size = closed ? data.body.size() : payload_size(mcdata::decode_data_payload(data.body));
   Json policy;
   try {
     policy = profile(sender.id).value("mcdata", Json::object());
@@ -81,7 +82,7 @@ SipResponse DataServer::sds(const SipMessage &sip_request, const User &sender, m
       info.called_functional_alias = alias->second; // TS 24.282 clause 9.2.2.4.2 step 6A b-ii-D
     else if (request == "ad-hoc-group-sds")
       info.called_functional_alias.clear();
-    deliver(*target, info, binary, "sds");
+    deliver(*target, info, binary, "sds", {}, adhoc_delivery_answered(target->id, info, binary, "sds", sender.id));
     sent.recipients.insert(target->id);
   }
   std::vector<std::string> recipients;
@@ -180,7 +181,8 @@ std::optional<SipResponse> DataServer::sds_one_to_one(const SipMessage &sip_requ
 
   // TS 24.282 clause 9.2.2.3.2 steps 2 to 3a: the terminating user's binding and incoming list.
   const auto *callee = target_user(target);
-  if (!callee) return reject(404, "", sender.id, request.c_str());
+  if (!callee)
+    return target_unavailable(target, sender.id, request.c_str());
   Json callee_policy;
   try {
     callee_policy = profile(target).value("mcdata", Json::object());
@@ -303,7 +305,10 @@ std::optional<SipResponse> DataServer::adhoc_recipients(const SipMessage &sip_re
     requested.assign(found->second.members.begin(), found->second.members.end());
   }
   std::vector<std::string> participants;
-  const auto add = [&](const std::string &id) {
+  std::vector<std::pair<std::string, std::string>> moved; // the participants who have migrated (adhoc_partners.cpp)
+  const auto add = [&](const std::string &listed_id) {
+    const auto id = current_id(listed_id);
+    if (id != listed_id) moved.emplace_back(listed_id, id);
     if (id != sender.id && std::find(participants.begin(), participants.end(), id) == participants.end())
       participants.push_back(id);
   };
@@ -342,8 +347,7 @@ std::optional<SipResponse> DataServer::adhoc_recipients(const SipMessage &sip_re
   if (targets.empty()) return reject(480, "", sender.id, request);
   if (group.empty()) {
     // Step 6A a): a new server-generated ad hoc group identity.
-    const auto service_uri = cfg_.at("mcdata").at("service_uri").get<std::string>();
-    group = "sip:adhoc-" + random_id() + service_uri.substr(service_uri.find('@'));
+    group = resources ? new_adhoc_group() : criteria_group(info.participant_criteria);
     auto &created = adhoc_groups_[group];
     created.members.insert(sender.id);
     for (const auto *target : targets) created.members.insert(target->id);
@@ -356,6 +360,8 @@ std::optional<SipResponse> DataServer::adhoc_recipients(const SipMessage &sip_re
                                          {"key_group", security_group}});
   }
   adhoc_groups_[group].deadline = monotonic_ms() + service.value("lifetime_ms", 1800000u);
+  for (const auto &[id, now] : moved)
+    pending_.push_back([this, group, caller = sender.id, id, now] { adhoc_redirected(group, caller, id, now); });
   info.calling_group = group; // TS 24.282 clause 9.2.2.4.1.1 step 5b
   info.participant_criteria.clear();
   // The preconfigured group as this server determined it, and nothing of the sender's own request for it.
@@ -474,29 +480,33 @@ std::optional<SipResponse> DataServer::adhoc_criteria_members(const User &sender
 }
 
 //------------------------------------------------------------------------------
-// TS 24.282 clause 24.4.6.1: the users meeting the criteria; std::nullopt when they cannot be determined.
-std::optional<std::vector<std::string>> DataServer::criteria_members(const std::string &criteria) {
-  std::vector<std::string> requested;
-  // Criteria vocabulary is local policy (TS 24.282 clause 24.4.6): comma-separated
-  // "affiliated:<MCData group>" and "member:<MCData group>". The combined
-  // server resolves them directly instead of asking participating functions.
-  std::size_t start = 0;
-  while (start <= criteria.size()) {
-    auto end = criteria.find(',', start);
-    if (end == std::string::npos) end = criteria.size();
-    std::string criterion = criteria.substr(start, end - start);
-    start = end + 1;
-    while (!criterion.empty() && criterion.front() == ' ') criterion.erase(criterion.begin());
-    while (!criterion.empty() && criterion.back() == ' ') criterion.pop_back();
-    const auto colon = criterion.find(':');
-    const auto kind = criterion.substr(0, colon);
-    const auto criterion_group = colon == std::string::npos ? std::string{} : criterion.substr(colon + 1);
-    const auto document = criterion_group.empty() ? std::nullopt : group_document(criterion_group);
-    if ((kind != "affiliated" && kind != "member") || !document) return std::nullopt;
+// TS 24.282 clause 24.4.6.1: the users meeting the criteria; std::nullopt when they cannot be determined. The criteria
+// vocabulary is local policy (clause 24.4.6): parse_data_criteria. This server resolves them for the users it knows;
+// with partners the users they named are added (partner_users), the members of a partner's group among them. A user who
+// has migrated is named by the MCData ID in the partner system.
+std::optional<std::vector<std::string>> DataServer::criteria_members(const std::string &criteria, bool partners) {
+  const auto criteria_listed = parse_data_criteria(criteria);
+  if (!criteria_listed) return std::nullopt;
+  std::vector<std::string> meeting;
+  const auto add = [&](const std::string &id) {
+    if (const auto now = current_id(id); std::find(meeting.begin(), meeting.end(), now) == meeting.end())
+      meeting.push_back(now);
+  };
+  for (const auto &[kind, group] : *criteria_listed) {
+    if (!partner_of(group).empty()) {
+      if (kind == "affiliated")
+        for (const auto &[sip, user] : users_)
+          if (user.peer.empty() && affiliated(user.id, group)) add(user.id);
+      continue;
+    }
+    const auto document = group_document(group);
+    if (!document) return std::nullopt;
     for (const auto &member : document->value("mcdata", Json::object()).value("members", Json::array()))
-      if (member.is_string() && (kind == "member" || affiliated(member, criterion_group))) requested.push_back(member);
+      if (member.is_string() && (kind == "member" || affiliated(member, group))) add(member.get<std::string>());
   }
-  return requested;
+  if (partners)
+    for (const auto &id : partner_users(criteria)) add(id);
+  return meeting;
 }
 
 //------------------------------------------------------------------------------
@@ -515,7 +525,7 @@ void DataServer::adhoc_participation_filter(const std::vector<std::string> &part
       excluded.push_back(id);
       continue;
     }
-    if (const auto *target = by_id(id)) targets.push_back(target);
+    if (const auto *target = target_user(id)) targets.push_back(target);
   }
 }
 
@@ -621,7 +631,7 @@ void DataServer::send_aggregate(const std::string &message, Dispatched &sent) {
   }
   mcdata::Info info;
   info.calling_group = sent.group;
-  const std::size_t per_message = std::max(1u, aggregation().value("max_per_message", 50u));
+  const std::size_t per_message = std::clamp(aggregation().value("max_per_message", 50u), 1u, 50u); // NOTE 6; multipart_body
   for (std::size_t at = 0; at < collected.size(); at += per_message) {
     const std::vector<BodyPart> chunk(collected.begin() + at,
                                       collected.begin() + std::min(collected.size(), at + per_message));

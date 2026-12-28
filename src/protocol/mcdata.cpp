@@ -349,6 +349,21 @@ std::string info_xml(const Info &info) {
     check_token(info.communication_state, "communication state");
     ext += "<mcdata-communication-state>" + info.communication_state + "</mcdata-communication-state>";
   }
+  ext += wrapped("partner-mcdata-id", "mcdataURI", info.partner_id);
+  if (!info.forwarding_reason.empty()) {
+    check_token(info.forwarding_reason, "forwarding reason");
+    ext += "<forwarding-reason>" + info.forwarding_reason + "</forwarding-reason>";
+  }
+  // A plain xs:anyURI in the schema (annex D.1.2), unlike the two IDs beside it.
+  if (!info.forwarding_target.empty())
+    ext += "<forwarding-target-id>" + xml_escape(info.forwarding_target) + "</forwarding-target-id>";
+  if (info.migration_auth_result)
+    ext += wrapped("migration-auth-result", "mcdataBoolean", *info.migration_auth_result ? "true" : "false");
+  // Annex D.1.3 has a "type" attribute for it too, which the schema takes by its <xs:anyAttribute>.
+  if (info.selected_profile_index)
+    ext += "<selected-user-profile-index type=\"Normal\"><user-profile-index>" +
+           std::to_string(*info.selected_profile_index) + "</user-profile-index></selected-user-profile-index>";
+  ext += wrapped("primary-mcdata-id", "mcdataURI", info.primary_id);
   if (!ext.empty()) out += "<anyExt>" + ext + "</anyExt>";
   out += "</mcdata-Params></mcdatainfo>";
   if (out.size() > max_xml) invalid("mcdata-info body too large");
@@ -479,6 +494,19 @@ Info parse_info(std::string_view xml) {
     info.service_auth_result = boolean(child(ext, "mc-service-auth-result"));
     info.pre_established_session = boolean(child(ext, "pre-established-session-ind"));
     if (auto node = child(ext, "mcdata-communication-state")) info.communication_state = text(node);
+    info.partner_id = content(child(ext, "partner-mcdata-id"), "mcdataURI");
+    if (auto node = child(ext, "forwarding-reason")) info.forwarding_reason = text(node);
+    if (auto node = child(ext, "forwarding-target-id")) info.forwarding_target = text(node);
+    info.primary_id = content(child(ext, "primary-mcdata-id"), "mcdataURI");
+    if (const auto value = content(child(ext, "migration-auth-result"), "mcdataBoolean"); !value.empty())
+      info.migration_auth_result = value == "true" || value == "1";
+    if (auto index = child(ext, "selected-user-profile-index")) {
+      const auto value = child(index, "user-profile-index");
+      const auto digits = value ? text(value) : std::string{};
+      if (digits.empty() || digits.size() > 4 || digits.find_first_not_of("0123456789") != digits.npos)
+        invalid("invalid selected-user-profile-index");
+      info.selected_profile_index = static_cast<unsigned>(std::stoul(digits));
+    }
   }
 
   return info;

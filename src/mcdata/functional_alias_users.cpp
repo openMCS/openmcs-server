@@ -13,13 +13,7 @@
 
 #include "data_server.hpp"
 
-#include <ctime>
-
 namespace mcx {
-
-namespace {
-constexpr std::int64_t query_lifetime_s = 32; // 64*T1: no NOTIFY comes any more
-} // namespace
 
 //------------------------------------------------------------------------------
 // TS 24.282 clause 22.2.2.2.10 step 1) (TS 24.484 clause 10.3.2.7): <allow-query-functional-alias-other-user>, also this
@@ -83,7 +77,7 @@ SipResponse DataServer::alias_status_subscribe(const SipMessage &request, const 
     };
     if (info.request_type == alias_users_request) {
       if (!alias_query_allowed(subscriber)) return refused(403);
-      if (aliases_owned_elsewhere()) return pass_on(controller_);
+      if (const auto owner = alias_owner(info.request_uri); !owner.empty()) return pass_on(owner);
       response = alias_resolution_answer(info.request_uri, expires);
       if (response.status_code != 200) {
         event("mcdata_functional_alias_subscription_rejected",
@@ -125,11 +119,10 @@ void DataServer::notify_alias_users(const std::set<std::string> &aliases) {
 //------------------------------------------------------------------------------
 // TS 24.282 clause 22.2.2.2.8: who has activated the alias, asked of the server owning it: a SUBSCRIBE to its PSI (step
 // 1)) with the alias in the mcdata-info (2)), the MCData ICSI (3)), Expires 0 (4)), Accept (5)), Event (6)) and the filter
-// naming the alias (7)); its NOTIFY has the users. At that server itself: its own entries. A refusal: nobody.
+// naming the alias (7)); its NOTIFY has the users. At that server itself: its own entries. A refusal, or no answer in time: nobody.
 void DataServer::ask_alias_users(const std::string &alias, std::function<void(const std::vector<std::string> &)> then) {
-  if (!aliases_owned_elsewhere()) return then(functional_aliases_.users(alias, {}));
-  const auto now = static_cast<std::int64_t>(std::time(nullptr));
-  std::erase_if(alias_queries_, [&](const auto &entry) { return entry.second.sent + query_lifetime_s < now; });
+  const auto owner = alias_owner(alias);
+  if (owner.empty()) return then(functional_aliases_.users(alias, {}));
   mcdata::Info info;
   info.request_uri = alias;
   const auto [type, body] = message_body({{std::string(mcdata::info_mime), mcdata::info_xml(info)},
@@ -137,18 +130,18 @@ void DataServer::ask_alias_users(const std::string &alias, std::function<void(co
                                          "mcdata-" + random_id());
   auto dialog = std::make_shared<std::string>();
   *dialog = sip_.subscribe(
-      peers_.at(controller_).service_uri, "presence", 0u,
-      towards_peer(controller_, {{"P-Asserted-Service", mcdata::icsi}, {"Accept", "application/pidf+xml"}}),
+      peers_.at(owner).service_uri, "presence", 0u,
+      towards_peer(owner, {{"P-Asserted-Service", mcdata::icsi}, {"Accept", "application/pidf+xml"}}),
       [this, dialog, alias](const SipResponse &answer) {
         if (answer.status_code < 300) return;
         pending_.push_back([this, dialog, alias, status = answer.status_code] {
           event("mcdata_functional_alias_query_refused", {{"alias", alias}, {"status", status}});
-          alias_queries_.erase(*dialog);
+          if (auto query = alias_queries_.extract(*dialog)) query.mapped().then({});
         });
       },
       type, body);
-  alias_queries_[*dialog] = {alias, std::move(then), now};
-  event("mcdata_functional_alias_query_sent", {{"alias", alias}, {"server", controller_}});
+  alias_queries_[*dialog] = {alias, std::move(then), monotonic_ms()};
+  event("mcdata_functional_alias_query_sent", {{"alias", alias}, {"server", owner}});
 }
 
 //------------------------------------------------------------------------------

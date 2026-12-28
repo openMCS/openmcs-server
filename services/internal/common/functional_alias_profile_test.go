@@ -119,7 +119,8 @@ func TestMCDataGroupCallInProfile(test *testing.T) {
 	cfg := mcvideoConfig(testConfig())
 	cfg.Users[0].MCDataID = "sip:alice.mcdata@mcx.test"
 	cfg.Users[0].MCData = &MCDataPolicy{EmergencyGroup: true, EmergencyGroupEntry: "sip:ops@mcx.test", AdhocAlert: true,
-		AdhocAlertCancel: true, AdhocAlertParticipants: true}
+		AdhocAlertCancel: true, AdhocAlertParticipants: true, AdhocModify: new(bool)}
+	*cfg.Users[0].MCData.AdhocModify = true
 	svc := &service{cfg: cfg}
 	data, _ := xml.Marshal(svc.mcdataProfileXML(cfg.Users[0]))
 	if err := mcdataProfileSchema.validate(data); err != nil {
@@ -128,10 +129,16 @@ func TestMCDataGroupCallInProfile(test *testing.T) {
 	for _, want := range []string{`<MCData-group-call><EmergencyCall><MCDataGroupInitiation><entry entry-info="DedicatedGroup"><uri-entry>sip:ops@mcx.test</uri-entry>`,
 		`<ImminentPerilCall><MCDataGroupInitiation><entry entry-info="UseCurrentlySelectedGroup">`,
 		`allow-activate-adhoc-group-emergency-alert>true<`, `allow-cancel-adhoc-group-emergency-alert>true<`,
-		`allow-to-recv-adhoc-group-emergency-alert-participants-info>true<`} {
+		`allow-to-recv-adhoc-group-emergency-alert-participants-info>true<`,
+		`allow-to-modify-adhoc-group-data-comn-participants-info>true<`} {
 		if !strings.Contains(strings.ReplaceAll(string(data), ` xmlns="`+mcdataProfileNS+`"`, ""), want) {
 			test.Fatalf("MCData profile lacks %s:\n%s", want, data)
 		}
+	}
+	cfg.Users[0].AdhocCall = &AdhocCallPolicy{Modify: true}
+	*cfg.Users[0].MCData.AdhocModify = false
+	if data, _ := xml.Marshal(svc.mcdataProfileXML(cfg.Users[0])); strings.Contains(string(data), "allow-to-modify-adhoc") {
+		test.Fatalf("the MCPTT right to modify given for MCData:\n%s", data)
 	}
 	cfg.Users[0].MCData.EmergencyGroupEntry = "none"
 	if data, _ := xml.Marshal(svc.mcdataProfileXML(cfg.Users[0])); strings.Contains(string(data), "MCData-group-call") {

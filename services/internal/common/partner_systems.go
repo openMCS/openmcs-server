@@ -54,6 +54,7 @@ type PartnerSystem struct {
 	OAuthClientID  string               `json:"oauth_client_id,omitempty"`
 	ServiceURI     string               `json:"service_uri,omitempty"`
 	MCVideoService MCVideoServiceConfig `json:"mcvideo_service,omitzero"`
+	MCDataService  MCDataServiceConfig  `json:"mcdata_service,omitzero"`
 	Endpoints      Endpoints            `json:"endpoints,omitzero"`
 	UEInitConfig   *UEInitConfig        `json:"ue_init_config,omitempty"`
 }
@@ -91,8 +92,8 @@ func (cfg Config) migratablePartners(user User) []migratablePartnerXML {
 			continue // refused by validateMigration
 		}
 		there := Config{Domain: partner.Domain, Issuer: partner.Issuer, OAuthClientID: partner.OAuthClientID,
-			ServiceURI: partner.ServiceURI, MCVideoService: partner.MCVideoService, Endpoints: partner.Endpoints,
-			UEInitConfig: partner.UEInitConfig}
+			ServiceURI: partner.ServiceURI, MCVideoService: partner.MCVideoService, MCDataService: partner.MCDataService,
+			Endpoints: partner.Endpoints, UEInitConfig: partner.UEInitConfig}
 		out = append(out, migratablePartnerXML{SystemID: partnerSystemID(partner.Domain), UE: there.ueInitConfigXML()})
 	}
 	return out
@@ -123,6 +124,30 @@ func (cfg Config) mcvideoMigratablePartners(user User) []mcvideoMigratablePartne
 }
 
 // ------------------------------------------------------------------------------
+// TS 24.484 clause 10.3.2.1 item 9 i vi: the partner systems a user may migrate to with MCData, by domain: those of
+// migrate_to that have an MCData server.
+func (cfg Config) mcdataMigrateTo(user User) []string {
+	var out []string
+	for _, domain := range user.MigrateTo {
+		if partner := cfg.partnerByDomain(domain); user.MCDataID != "" && partner != nil && partner.MCDataService.ServiceURI != "" {
+			out = append(out, domain)
+		}
+	}
+	return out
+}
+
+// ------------------------------------------------------------------------------
+// TS 24.484 clause 10.3.2.1 item 9 i vi: the <MigratablePartnerMCDataSystemInfo> of a user, as migratablePartners.
+func (cfg Config) mcdataMigratablePartners(user User) []mcdataMigratablePartnerXML {
+	user.MigrateTo = cfg.mcdataMigrateTo(user)
+	var out []mcdataMigratablePartnerXML
+	for _, partner := range cfg.migratablePartners(user) {
+		out = append(out, mcdataMigratablePartnerXML(partner))
+	}
+	return out
+}
+
+// ------------------------------------------------------------------------------
 // Helper: checks what a user has to do with migration.
 func (cfg Config) validateMigration(user User) error {
 	for _, domain := range user.MigrateTo {
@@ -134,8 +159,8 @@ func (cfg Config) validateMigration(user User) error {
 		}
 	}
 	if user.PrimaryMCPTTID == "" {
-		if user.PrimaryMCVideoID != "" {
-			return fmt.Errorf("user %q: primary_mcvideo_id without primary_mcptt_id", user.MCPTTID)
+		if user.PrimaryMCVideoID != "" || user.PrimaryMCDataID != "" {
+			return fmt.Errorf("user %q: primary_mcvideo_id or primary_mcdata_id without primary_mcptt_id", user.MCPTTID)
 		}
 		return nil
 	}
@@ -146,12 +171,18 @@ func (cfg Config) validateMigration(user User) error {
 	if user.PrimaryMCVideoID != "" && (user.MCVideoID == "" || cfg.partnerOf(user.PrimaryMCVideoID) != partner) {
 		return fmt.Errorf("user %q: primary_mcvideo_id needs an mcvideo_id, and the domain of primary_mcptt_id", user.MCPTTID)
 	}
+	if user.PrimaryMCDataID != "" && (user.MCDataID == "" || cfg.partnerOf(user.PrimaryMCDataID) != partner) {
+		return fmt.Errorf("user %q: primary_mcdata_id needs an mcdata_id, and the domain of primary_mcptt_id", user.MCPTTID)
+	}
 	for _, other := range cfg.Users {
 		if other.PrimaryMCPTTID == user.PrimaryMCPTTID && other.MCPTTID != user.MCPTTID {
 			return fmt.Errorf("two accounts for %q", user.PrimaryMCPTTID)
 		}
 		if user.PrimaryMCVideoID != "" && other.PrimaryMCVideoID == user.PrimaryMCVideoID && other.MCPTTID != user.MCPTTID {
 			return fmt.Errorf("two accounts for %q", user.PrimaryMCVideoID)
+		}
+		if user.PrimaryMCDataID != "" && other.PrimaryMCDataID == user.PrimaryMCDataID && other.MCPTTID != user.MCPTTID {
+			return fmt.Errorf("two accounts for %q", user.PrimaryMCDataID)
 		}
 	}
 	return nil

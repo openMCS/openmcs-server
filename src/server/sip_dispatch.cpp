@@ -530,7 +530,7 @@ void McServer::authorize_service(const SipMessage &request, const std::optional<
   }
   const auto &claims = *checked;
   // Clause 7A.3.5: a partner's user waits for the user's own system.
-  if (!migration_admits(claims, request, response, [this, request, uploaded, uploader](SipResponse &answer) {
+  if (!migration_.admits(claims, request.transaction_id, response, [this, request, uploaded, uploader](SipResponse &answer) {
         authorize_service(request, uploaded, uploader, answer);
       }))
     return;
@@ -584,7 +584,7 @@ void McServer::authorize_service(const SipMessage &request, const std::optional<
       // Step 13: implicit affiliation to the user profile's <ImplicitAffiliations> (clause 9.2.2.2.15), once the
       // binding is made (after the 200).
       schedule([this, asserted] { configured_affiliation(asserted); });
-      schedule([this, id] { migration_authorized(id); }); // clauses 7A.3.6 and 7A.6.2
+      schedule([this, id] { migration_.user_authorized(id); }); // clauses 7A.3.6 and 7A.6.2
     }
 }
 

@@ -12,13 +12,18 @@
 namespace mcx {
 
 //------------------------------------------------------------------------------
-// RFC 2046 section 5.1.1 with RFC 5621: writes a multipart body of 1 to 8 parts with the given boundary, each with
+// The body parts of a message, at most: a SIP MESSAGE with aggregated MCData notifications (TS 24.282 clause 12.2.3) has
+// one part for each of them.
+constexpr std::size_t max_body_parts = 64;
+
+//------------------------------------------------------------------------------
+// RFC 2046 section 5.1.1 with RFC 5621: writes a multipart body of 1 to max_body_parts parts with the given boundary, each with
 // its Content-Type and optional Content-ID; rejects a boundary, header or part that would break the framing.
 std::string multipart_body(const std::vector<BodyPart> &parts, std::string_view boundary) {
   if (boundary.empty() || boundary.size() > 70 ||
       boundary.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != boundary.npos)
     invalid("invalid MIME boundary");
-  if (parts.empty() || parts.size() > 8) invalid("invalid MIME part count");
+  if (parts.empty() || parts.size() > max_body_parts) invalid("invalid MIME part count");
   std::string out;
   for (const auto &part : parts) {
     if (part.content_type.find_first_of("\r\n") != part.content_type.npos ||
@@ -169,7 +174,7 @@ std::vector<BodyPart> parse_body_parts(std::string_view type, std::string_view b
     end = body.find("\r\n" + marker, pos);
     if (end == body.npos) invalid("unclosed MIME part");
     out.push_back({content_type, std::string(body.substr(pos, end - pos)), content_id});
-    if (out.size() > 8) invalid("too many MIME parts");
+    if (out.size() > max_body_parts) invalid("too many MIME parts");
     pos = end + 2;
   }
   invalid("unclosed multipart body");

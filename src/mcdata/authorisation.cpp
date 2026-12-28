@@ -40,7 +40,22 @@ SipResponse DataServer::authorise(const SipMessage &request, bool from_register)
     return reject(403, "101 service authorisation failed", asserted, "authorisation");
   const auto checked = service_claims(tokens_, info.access_token, mcdata_service, asserted, info.client_id);
   if (!checked) return reject(403, "101 service authorisation failed", asserted, "authorisation");
-  const auto &claims = *checked;
+  // Clause 7A.3.5: a partner's user waits for the user's own system.
+  if (!migration_.admits(*checked, from_register ? std::string{} : request.transaction_id, response,
+                         [this, request, asserted, info, claims = *checked, csk, uploader](SipResponse &answer) {
+                           answer = authorised(request, asserted, info, claims, csk, uploader, false);
+                         }))
+    return response;
+  return authorised(request, asserted, info, *checked, csk, uploader, from_register);
+}
+
+//------------------------------------------------------------------------------
+// The rest of the procedure (TS 24.282 clause 7.3.3 from step 3a on, and clause 7.3.2): the user the access token names is
+// bound to the client and its IMS public user identity.
+SipResponse DataServer::authorised(const SipMessage &request, const std::string &asserted, const mcdata::Info &info,
+                                   const Json &claims, const std::optional<keying::KeyMessage> &csk,
+                                   const std::string &uploader, bool from_register) {
+  SipResponse response;
   const auto id = claims.value(mcdata_service.id_claim, std::string{});
   // A binding whose service authorisation has ended (clause 7.3.3 step 8) binds nothing any more.
   std::vector<std::string> ended;
@@ -106,6 +121,7 @@ SipResponse DataServer::authorise(const SipMessage &request, bool from_register)
     if (auto found = users_.find(asserted); found != users_.end()) implicit_affiliations(found->second);
   });
 
+  pending_.push_back([this, id] { migration_.user_authorized(id); }); // clauses 7A.3.6 and 7A.6.2
   // TS 24.282 clause 17.2.2: location reporting is configured upon successful service authorisation.
   pending_.push_back([this, id] { location_.configure(id); });
   return response;
@@ -247,6 +263,10 @@ SipResponse DataServer::third_party_register(const SipMessage &request) {
                          ? std::optional<xmlsec::Key>(xml_key_of(*found->second.csk, found->second.id))
                          : std::nullopt;
     if (auto refused = verify_signatures(inner.parts, key, identity)) return *refused;
+  }
+  if (auto answered = migration_register(identity, inner)) { // clause 7A.3.3
+    if (answered->status_code == 200) answered->headers = {{"Expires", expires.empty() ? "3600" : expires}};
+    return *answered;
   }
   if (auto refused = open_signalling(identity, inner)) return *refused;
   response = authorise(inner, true);

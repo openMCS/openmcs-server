@@ -41,7 +41,8 @@ SipResponse DataServer::ipcon_invite(const SipMessage &request, const User &user
   if (const auto list = policy.value("targets", Json::array()); !list.empty() && !listed(list, target))
     return reject(403, "229 one-to-one MCData communication not authorised to the targeted user", user.id, what);
   const auto *recipient = target_user(target);
-  if (!recipient) return reject(404, "", user.id, what); // TS 24.282 clause 20.3.2 step 4
+  if (!recipient) // TS 24.282 clause 20.3.2 step 4
+    return target_unavailable(target, user.id, what);
 
   // The called user's incoming list (TS 24.282 clause 20.3.2).
   const auto incoming_policy = profile(target).value("mcdata", Json::object());

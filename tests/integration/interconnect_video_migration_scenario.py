@@ -203,7 +203,8 @@ def alert_group_call(lab, label, heidi):
     group, a call of system a. alice is invited in system b, and bob is told so through his own server (clause
     22.4.2.1.1, on the 302, step 2)."""
     select(lab, label, ('alice', 'bob'), SHARED)
-    lab.command('carol', f'mcvideo-adhoc-alert affiliated:{SHARED}')
+    # By membership: who is affiliated is determined again every 2 s, and alice no longer is once gone.
+    lab.command('carol', f'mcvideo-adhoc-alert member:{SHARED}')
     lab.wait(f'{label} alert of carol confirmed', lambda: lab.video('carol', 'adhoc_alert_state') == 3)
     alert = lab.video('carol', 'adhoc_alert_group')
     lab.wait(f'{label} bob alerted', lambda: alert in (lab.video('bob', 'received_adhoc_alerts') or {}))

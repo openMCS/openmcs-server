@@ -103,6 +103,12 @@ def interconnected(name, flags, scenarios, tags=()):
 
 # The scenarios of MCData between two interconnected systems.
 DATA = ['interconnect_data_private_scenario', 'interconnect_data_group_scenario', 'interconnect_data_files_scenario']
+# Functional aliases, ad hoc groups and regroups; the first and the last restart servers.
+DATA_SERVICES = [
+    'interconnect_data_alias_scenario',
+    'interconnect_data_adhoc_scenario',
+    'interconnect_data_regroup_scenario',
+]
 
 # The scenarios of MCVideo calls between two interconnected systems.
 VIDEO_CALLS = ['interconnect_video_private_scenario', 'interconnect_video_group_scenario']
@@ -233,6 +239,33 @@ LABS = [
         ['--mcdata', '--mcdata-pre-established', '--sign-payloads', '--mcdata-adhoc-security', '--gateways'] + KEYS + XML,
         [*DATA, 'interconnect_data_gateway_scenario'],
         ['mcdata', 'protected'],
+    ),
+    interconnected('interconnect-data-services', ['--mcdata', '--mcdata-pre-established'], DATA_SERVICES, ['mcdata']),
+    interconnected(
+        'interconnect-data-services-protected',
+        ['--mcdata', '--mcdata-pre-established', '--sign-payloads', '--mcdata-adhoc-security'] + KEYS + XML,
+        DATA_SERVICES,
+        ['mcdata', 'protected'],
+    ),
+    interconnected('interconnect-data-large', ['--mcdata', '--large-files'], ['interconnect_data_large_scenario'], ['mcdata']),
+    interconnected(
+        'interconnect-data-large-gateways-protected',
+        ['--mcdata', '--large-files', '--gateways'] + KEYS + XML,
+        ['interconnect_data_large_scenario'],
+        ['mcdata', 'protected'],
+    ),
+    *(
+        interconnected(
+            f'interconnect-data-migration{name}',
+            ['--mcvideo', '--mcdata', '--mcdata-pre-established', '--migration'] + options + ['--priority'],
+            ['interconnect_data_migration_scenario'],
+            tags,
+        )
+        for name, options, tags in (
+            ('', [], ['mcdata', 'mcvideo']),
+            ('-protected', KEYS + XML, ['mcdata', 'mcvideo', 'protected']),
+            ('-gateways-protected', ['--gateways'] + KEYS + XML, ['mcdata', 'mcvideo', 'protected']),
+        )
     ),
     interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario']),
     interconnected('interconnect-migration-gateways', ['--migration', '--gateways'], ['interconnect_migration_scenario']),

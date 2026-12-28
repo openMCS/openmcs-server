@@ -927,6 +927,11 @@ int main() {
   auto multi = multipart_body(parts, "fixture-boundary");
   auto decoded = parse_body_parts("multipart/mixed; boundary=\"fixture-boundary\"", multi);
   check(decoded.size() == 2 && decoded[1].body == sdp, "multipart body changed");
+  // TS 24.282 clause 12.2.3: 50 aggregated notifications are parts of one body; a body of too many parts is refused.
+  const std::vector<BodyPart> many(51, parts.front());
+  check(parse_body_parts("multipart/mixed; boundary=many", multipart_body(many, "many")).size() == many.size(),
+        "a body of 51 parts changed");
+  rejects([&] { multipart_body(std::vector<BodyPart>(65, parts.front()), "many"); });
   // RFC 3261 section 7.4: one part travels as it is, several as multipart/mixed.
   const auto single = message_body({parts.front()}, "fixture-boundary");
   const auto several = message_body(parts, "fixture-boundary");
@@ -1290,13 +1295,18 @@ int main() {
               partners[0].client_id == "ue" && partners[0].configuration.servers.at("mcptt") == "sip:mcptt@x",
           "partner systems of the user profile");
     check(parse_migratable_partners(profile("")).empty(), "no partner system in the user profile");
-    auto video = profile(entry); // TS 24.484 clause 9.3.2.1
-    for (const auto &[from, to] : {std::pair{"mcptt-user-profile", "mcvideo-user-profile"},
-                                   std::pair{"urn:3gpp:mcptt:user-profile:1.0", "urn:3gpp:ns:mcvideo:user-profile:1.0"},
-                                   std::pair{"PartnerMCPTTSystem", "PartnerMCVideoSystem"}})
-      for (std::size_t at = 0; (at = video.find(from, at)) != std::string::npos; at += std::string_view(to).size())
-        video.replace(at, std::string_view(from).size(), to);
-    check(parse_migratable_partners(video).size() == 1, "partner systems of the MCVideo user profile");
+    // TS 24.484 clauses 9.3.2.1 and 10.3.2.1.
+    for (const auto &[name, service] : {std::pair{"mcvideo", "MCVideo"}, std::pair{"mcdata", "MCData"}}) {
+      auto other = profile(entry);
+      for (const auto &[from, to] :
+           {std::pair{std::string("mcptt-user-profile"), std::string(name) + "-user-profile"},
+            std::pair{std::string("urn:3gpp:mcptt:user-profile:1.0"),
+                      "urn:3gpp:ns:" + std::string(name) + ":user-profile:1.0"},
+            std::pair{std::string("PartnerMCPTTSystem"), "Partner" + std::string(service) + "System"}})
+        for (std::size_t at = 0; (at = other.find(from, at)) != std::string::npos; at += to.size())
+          other.replace(at, from.size(), to);
+      check(parse_migratable_partners(other).size() == 1, "partner systems of the MCVideo and MCData user profiles");
+    }
     rejects([&] {
       (void)parse_migratable_partners(profile("<MigratablePartnerMCPTTSystemInfo><PartnerMCPTTSystemId>sip:x"
                                               "</PartnerMCPTTSystemId></MigratablePartnerMCPTTSystemInfo>"));

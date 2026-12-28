@@ -158,6 +158,12 @@ func TestContentServerRefusesUnauthorisedUploads(test *testing.T) {
 	if status := post(bob, contentType, body); status != http.StatusForbidden {
 		test.Fatalf("transmission control: status=%d", status)
 	}
+	// Clause 23.1: named for a regroup on it, whose configuration is without <preconfigured-group-use-only>.
+	cfg.Groups[0].PreconfiguredUseOnly = true
+	contentType, body = upload(cfg.Groups[0].ID, "note.txt", "hello")
+	if status := post(alice, contentType, body); status != http.StatusCreated {
+		test.Fatalf("group for preconfigured use only: status=%d", status)
+	}
 	contentType, body = upload("sip:nowhere@mcx.test", "note.txt", "hello")
 	if status := post(alice, contentType, body); status != http.StatusNotFound {
 		test.Fatalf("unknown group: status=%d", status)

@@ -50,6 +50,9 @@ Json partner_user_policy(Service service) {
     return {{"transmit_data", true},
             {"adhoc", true},
             {"adhoc_participation", true},
+            {"adhoc_modify", true},
+            {"adhoc_alert_cancel", true},
+            {"adhoc_alert_participants", true},
             {"emergency_group", true},
             {"emergency_group_cancel", true},
             {"imminent_peril", true},
@@ -62,6 +65,7 @@ Json partner_user_policy(Service service) {
             {"request_affiliated_groups", true},
             {"recommend_affiliation", true},
             {"affiliate_others", true},
+            {"regroup", true},
             {"release_any_user", true},
             {"functional_alias_takeover", true}};
   return {{"request_affiliated_groups", true},

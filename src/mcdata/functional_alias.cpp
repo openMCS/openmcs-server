@@ -91,7 +91,7 @@ SipResponse DataServer::functional_alias_publish(const SipMessage &received, Use
   const auto *info_part = part(received, mcdata::info_mime);
   if (!info_part || mcdata::parse_info(info_part->body).request_uri != user.id)
     return reject(403, "", user.id, "functional-alias");
-  const auto request = parse_functional_alias(pidf.body);
+  auto request = parse_functional_alias(pidf.body);
   const bool of_other = request.mcdata && request.user_id != user.id;
   if (!request.mcdata || (!of_other && request.client_id != user.client))
     return reject(403, "", user.id, "functional-alias");
@@ -108,8 +108,17 @@ SipResponse DataServer::functional_alias_publish(const SipMessage &received, Use
     response.headers = {{"Expires", expires}, {"SIP-ETag", random_id()}};
     return response;
   }
-  // A participating function does not own the aliases: steps 10 to 17 with the server owning them (clause 22.2.2.2.6).
-  if (aliases_owned_elsewhere()) return served_alias_publish(request, user, expires == "0");
+  // The aliases other servers own: steps 10 to 17 with those (clause 22.2.2.2.6). A participating function owns none; a
+  // partner system's are owned there, and the rest of this PUBLISH is for this server.
+  if (std::any_of(request.aliases.begin(), request.aliases.end(),
+                  [this](const auto &alias) { return !alias_owner(alias).empty(); }) ||
+      served_aliases_.contains(user.id) || participating_only()) {
+    auto elsewhere = request;
+    std::erase_if(elsewhere.aliases, [this](const auto &alias) { return alias_owner(alias).empty(); });
+    std::erase_if(request.aliases, [this](const auto &alias) { return !alias_owner(alias).empty(); });
+    response = served_alias_publish(elsewhere, user, expires == "0");
+    if (participating_only()) return response;
+  }
   const auto may_take_over = [&] {
     try {
       return profile(user.id).value("mcdata", Json::object()).value("functional_alias_takeover", false);
@@ -157,7 +166,7 @@ SipResponse DataServer::functional_alias_publish(const SipMessage &received, Use
     event("mcdata_functional_alias_taken_over", {{"alias", alias}, {"from", previous}, {"by", user.id}});
   }
   auto &possible = alias_takeover_possible_[user.id];
-  possible.clear();
+  std::erase_if(possible, [this](const auto &alias) { return alias_owner(alias).empty(); });
   for (const auto &[alias, outcome] : outcomes)
     if (outcome == "take-over-possible") possible.insert(alias);
   if (possible.empty()) alias_takeover_possible_.erase(user.id);
@@ -181,7 +190,7 @@ SipResponse DataServer::functional_alias_publish(const SipMessage &received, Use
 //------------------------------------------------------------------------------
 // Whether the user has activated the alias (see data_server.hpp).
 bool DataServer::alias_active(const std::string &alias, const std::string &id) const {
-  if (!aliases_owned_elsewhere()) return functional_aliases_.active(alias, id);
+  if (alias_owner(alias).empty()) return functional_aliases_.active(alias, id);
   const auto users = served_aliases_.find(id);
   if (users == served_aliases_.end()) return false;
   const auto found = users->second.find(alias);
@@ -189,10 +198,16 @@ bool DataServer::alias_active(const std::string &alias, const std::string &id) c
 }
 
 //------------------------------------------------------------------------------
-// The MCData IDs that have activated the alias, other than the sender (see data_server.hpp).
+// The MCData IDs that have activated the alias, other than the sender (see data_server.hpp): of a partner's alias those its
+// owner has named for the request that goes on now (hold_for_partners).
 std::vector<std::string> DataServer::alias_users(const std::string &alias, const std::string &sender) const {
-  if (!aliases_owned_elsewhere()) return functional_aliases_.users(alias, sender);
+  if (alias_owner(alias).empty()) return functional_aliases_.users(alias, sender);
   std::vector<std::string> users;
+  if (const auto resolved = resolved_aliases_.find(alias); resolved != resolved_aliases_.end()) {
+    std::copy_if(resolved->second.begin(), resolved->second.end(), std::back_inserter(users),
+                 [&](const auto &id) { return id != sender; });
+    return users;
+  }
   for (const auto &[id, entries] : served_aliases_)
     if (const auto found = entries.find(alias);
         id != sender && found != entries.end() && found->second.status == "activated")
@@ -231,15 +246,14 @@ void DataServer::notify_alias_dialog(const std::string &dialog, const std::strin
   std::set<std::string> listed;
   if (!subscription.alias.empty()) {
     status = alias_users_status(subscription.alias, functional_aliases_.users(subscription.alias, {}));
-  } else if (aliases_owned_elsewhere()) {
-    // Clause 22.2.2.2.5 step 2: the served user's entries with their status ("activating", "activated" or
+  } else {
+    // Clause 22.2.2.2.5 step 2: the served user's entries for aliases owned elsewhere with their status ("activating", "activated" or
     // "deactivating"; a deactivated entry is removed, step 2 b).
     if (const auto entries = served_aliases_.find(id); entries != served_aliases_.end())
       for (const auto &[alias, entry] : entries->second) {
         status.entries.push_back({alias, {}, entry.status, {}});
         listed.insert(alias);
       }
-  } else {
     for (const auto &[alias, users] : functional_aliases_.activations())
       if (std::find(users.begin(), users.end(), id) != users.end()) {
         status.entries.push_back({alias, {}, "activated", {}});
@@ -352,8 +366,9 @@ SipResponse DataServer::served_alias_publish(const FunctionalAliasRequest &reque
   const auto onward = served_alias_candidates(entries, request.aliases, deactivate, request.publish_id,
                                               request.take_over);
   if (entries.empty()) served_aliases_.erase(user.id);
-  // The aliases offered for take-over are offered again by the owning server's answers to this PUBLISH.
-  alias_takeover_possible_.erase(user.id);
+  // The aliases offered for take-over are offered again by the owning servers' answers to this PUBLISH.
+  if (const auto offered = alias_takeover_possible_.find(user.id); offered != alias_takeover_possible_.end())
+    std::erase_if(offered->second, [this](const auto &alias) { return !alias_owner(alias).empty(); });
   pending_.push_back([this, id = user.id, onward, pid = request.publish_id] {
     for (const auto &[alias, activation] : onward) send_alias_onward(id, alias, activation);
     notify_alias_status(id, pid);
@@ -376,7 +391,8 @@ SipResponse DataServer::served_alias_publish(const FunctionalAliasRequest &reque
 // deactivation ends it.
 void DataServer::send_alias_onward(const std::string &id, const std::string &alias, bool activation) {
   const auto users = served_aliases_.find(id);
-  if (!aliases_owned_elsewhere() || users == served_aliases_.end() || !users->second.contains(alias)) return;
+  const auto owner = alias_owner(alias);
+  if (owner.empty() || users == served_aliases_.end() || !users->second.contains(alias)) return;
   auto &entry = users->second.at(alias);
   entry.onward_id = random_id(); // step 7
   mcdata::Info info;
@@ -395,8 +411,8 @@ void DataServer::send_alias_onward(const std::string &id, const std::string &ali
   const auto [type, body] = message_body({{std::string(mcdata::info_mime), mcdata::info_xml(info)},
                                           {"application/pidf+xml", functional_alias_status_xml(status)}},
                                          "mcdata-" + random_id());
-  sip_.publish(peers_.at(controller_).service_uri, type, body,
-               towards_peer(controller_, {{"Event", "presence"},
+  sip_.publish(peers_.at(owner).service_uri, type, body,
+               towards_peer(owner, {{"Event", "presence"},
                                           {"P-Asserted-Service", mcdata::icsi},
                                           {"Expires", activation ? "4294967295" : "0"}}),
                [this, id, alias, activation, pid = entry.onward_id](const SipResponse &answer) {
@@ -407,7 +423,7 @@ void DataServer::send_alias_onward(const std::string &id, const std::string &ali
                });
   event("mcdata_functional_alias_onward_publish", {{"user_id", id},
                                                    {"alias", alias},
-                                                   {"server", controller_},
+                                                   {"server", owner},
                                                    {"activation", activation},
                                                    {"take_over", entry.take_over}});
 }
@@ -471,6 +487,7 @@ void DataServer::subscribe_alias_owner(const std::string &id, const std::string 
                               {"P-Asserted-Service", mcdata::icsi}});
       return;
     }
+  const auto owner = alias_owner(alias);
   mcdata::Info info;
   info.request_uri = alias;
   info.calling_user = id;
@@ -479,8 +496,8 @@ void DataServer::subscribe_alias_owner(const std::string &id, const std::string 
                     {std::string(simple_filter_mime), functional_alias_filter_xml(id, true)}},
                    "mcdata-" + random_id());
   const auto dialog = sip_.subscribe(
-      peers_.at(controller_).service_uri, "presence", 4294967295u,
-      towards_peer(controller_, {{"P-Asserted-Service", mcdata::icsi}, {"Accept", "application/pidf+xml"}}),
+      peers_.at(owner).service_uri, "presence", 4294967295u,
+      towards_peer(owner, {{"P-Asserted-Service", mcdata::icsi}, {"Accept", "application/pidf+xml"}}),
       [this, id, alias](const SipResponse &response) {
         if (response.status_code < 300) return;
         pending_.push_back([this, id, alias, status = response.status_code] {
@@ -501,8 +518,8 @@ void DataServer::subscribe_alias_owner(const std::string &id, const std::string 
         });
       },
       type, body);
-  alias_upstream_[dialog] = {id, alias};
-  event("mcdata_functional_alias_owner_subscribed", {{"user_id", id}, {"alias", alias}, {"server", controller_}});
+  alias_upstream_[dialog] = {id, alias, false, monotonic_ms()};
+  event("mcdata_functional_alias_owner_subscribed", {{"user_id", id}, {"alias", alias}, {"server", owner}});
 }
 
 //------------------------------------------------------------------------------
@@ -545,7 +562,7 @@ SipResponse DataServer::owner_alias_notify(const SipMessage &request) {
     response.status_code = 481;
     return response;
   }
-  const auto [id, alias, ending] = upstream->second;
+  const auto [id, alias, ending, refreshed] = upstream->second;
   const bool last = get_header(request.headers, "Subscription-State").starts_with("terminated");
   if (last) alias_upstream_.erase(upstream);
   // The alias was given up here: its entry is "deactivated" and over already (step 3, a) and b)).
@@ -627,6 +644,7 @@ SipResponse DataServer::owned_alias_publish(const SipMessage &request, const std
   const auto &alias = info.request_uri; // step 1
   const auto &id = info.calling_user;   // step 2
   if (alias.empty() || id.empty()) return refused(403, "alias or user missing");
+  if (!alias_owner(alias).empty()) return refused(403, "an alias of a partner system", id);
   if (const auto *user = by_id(id); user && user->peer.empty())
     return refused(403, "a user served here does not come from a peer", id);
   FunctionalAliasStatus status;
@@ -724,6 +742,7 @@ SipResponse DataServer::owned_alias_subscribe(const SipMessage &request, const s
     response.status_code = 200;
     response.headers = {{"Expires", expires == "0" ? "0" : "4294967295"}};
     if (expires == "0") existing->second.ended = true;
+    existing->second.refreshed = monotonic_ms();
     pending_.push_back([this, dialog = request.dialog_id] { notify_peer_alias(dialog); });
     return response;
   }
@@ -743,7 +762,7 @@ SipResponse DataServer::owned_alias_subscribe(const SipMessage &request, const s
   if (!info.request_uri.empty() && info.calling_user.empty() && filtered == info.request_uri) {
     response = alias_resolution_answer(info.request_uri, expires);
     if (response.status_code != 200) return refused(response.status_code, "functional alias resolution");
-    peer_alias_subscriptions_[request.dialog_id] = {info.request_uri, {}, expires == "0"};
+    peer_alias_subscriptions_[request.dialog_id] = {info.request_uri, {}, expires == "0", peer, monotonic_ms()};
     event("mcdata_functional_alias_resolution_subscribed", {{"server", peer}, {"alias", info.request_uri}});
     pending_.push_back([this, dialog = request.dialog_id] { notify_peer_alias(dialog); });
     return response;
@@ -764,7 +783,7 @@ SipResponse DataServer::owned_alias_subscribe(const SipMessage &request, const s
   const auto users = definition->value(alias_user_list(Service::mcdata), std::vector<std::string>{});
   if (std::find(users.begin(), users.end(), info.calling_user) == users.end())
     return refused(403, "not authorised for " + info.request_uri); // step 5
-  peer_alias_subscriptions_[request.dialog_id] = {info.request_uri, info.calling_user, expires == "0"};
+  peer_alias_subscriptions_[request.dialog_id] = {info.request_uri, info.calling_user, expires == "0", peer, monotonic_ms()};
   response.status_code = 200; // step 6
   response.headers = {{"Expires", expires}};
   event("mcdata_functional_alias_peer_subscribed",

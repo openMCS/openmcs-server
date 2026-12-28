@@ -226,7 +226,8 @@ SipResponse DataServer::fd(const SipMessage &received, const User &sender, mcdat
   for (const auto *target : targets) {
     auto delivered = info;
     delivered.called_functional_alias = called_alias;
-    deliver(*target, delivered, binary, "fd");
+    deliver(*target, delivered, binary, "fd", {},
+            adhoc_delivery_answered(target->id, delivered, binary, "fd", sender.id));
     transfer.recipients.insert(target->id);
     count("fd_delivered");
     store_communication(sender.id, {target->id}, info, binary, message_id, mcdata::uuid_text(request.conversation),
@@ -279,7 +280,7 @@ std::optional<SipResponse> DataServer::fd_one_to_one(const SipMessage &received,
     return redirect;
   }
   const auto *user = target_user(target);
-  if (!user) return reject(404, "", sender.id, "fd");
+  if (!user) return target_unavailable(target, sender.id, "fd");
 
   // TS 24.282 clause 10.2.4.3.2 step 5A: the recipient's incoming communication list.
   const auto incoming = profile(user->id).value("mcdata", Json::object());
@@ -517,7 +518,7 @@ void DataServer::send_file_aggregate(const std::string &message, FileTransfer &t
   }
   mcdata::Info info;
   info.calling_group = transfer.group;
-  const std::size_t per_message = std::max(1u, aggregation().value("max_per_message", 50u));
+  const std::size_t per_message = std::clamp(aggregation().value("max_per_message", 50u), 1u, 50u); // NOTE 6; multipart_body
   for (std::size_t at = 0; at < collected.size(); at += per_message) {
     const std::vector<BodyPart> chunk(collected.begin() + at,
                                       collected.begin() + std::min(collected.size(), at + per_message));

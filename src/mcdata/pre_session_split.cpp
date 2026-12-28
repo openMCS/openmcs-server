@@ -85,6 +85,7 @@ void DataServer::pre_session_relay(const std::shared_ptr<PreSession> &pre, SipMe
         offered = body.body;
         continue;
       }
+      if (body.content_type == signed_mime) continue; // the client's, under its CSK (checked): not for another server
       if (body.content_type == mcdata::info_mime) {
         auto info = mcdata::parse_info(body.body);
         info.calling_user = pre->owner;
@@ -128,9 +129,13 @@ void DataServer::pre_session_relay(const std::shared_ptr<PreSession> &pre, SipMe
   if (const auto priority = get_header(invite.headers, "Resource-Priority"); !priority.empty())
     pre->relay_headers.push_back({"Resource-Priority", std::string(priority)});
   try {
-    // Clause 24.3.4.2.1: the Request-URI of a rejoin is the MCData session identity of the Refer-To.
+    // Clause 24.3.4.2.1: the Request-URI of a rejoin is the MCData session identity of the Refer-To; for a session of a
+    // partner system the one it gave.
+    const auto of_partner = partner_sessions_.find(invite.request_uri);
     pre->relay_dialog = sip_.invite_sdp(
-        session_key_of(invite.request_uri).empty() ? peers_.at(pre->relay_peer).service_uri : invite.request_uri,
+        of_partner != partner_sessions_.end()          ? of_partner->second.identity
+        : session_key_of(invite.request_uri).empty() ? peers_.at(pre->relay_peer).service_uri
+                                                      : invite.request_uri,
         msrp_sdp(offer, 1), parts,
         [this, dialog = pre->dialog](const SipResponse &response) {
           if (response.status_code < 200) return;

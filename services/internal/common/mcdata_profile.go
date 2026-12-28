@@ -159,6 +159,16 @@ type mcdataOnNetworkExt struct {
 	// <FunctionalAliasList>: the functional aliases the user may activate (TS 24.484 clause 10.3.2.1, TS 24.282
 	// clause 22.2.1.2).
 	FunctionalAliasList *profileEntryList `xml:"FunctionalAliasList,omitempty"`
+	// Item 9 i vi): the partner MCData systems the user may migrate to (TS 24.282 clause 7A.6.1 step 1).
+	MigratablePartners []mcdataMigratablePartnerXML `xml:"MigratablePartnerMCDataSystemInfo,omitempty"`
+}
+
+// ------------------------------------------------------------------------------
+// TS 24.484 clause 10.3.2.3: a partner MCData system the user may migrate to
+// (MigratablePartnerMCDataSystemInfoEntryType), as migratablePartnerXML.
+type mcdataMigratablePartnerXML struct {
+	SystemID string `xml:"PartnerMCDataSystemId"`
+	UE       ueInitConfigXML
 }
 
 // ------------------------------------------------------------------------------
@@ -214,6 +224,7 @@ func mcdataProfileRights(user User) []profileRight {
 	add(policy.EmergencyPrivateCancel, "allow-cancel-private-emergency-call")
 	add(policy.Adhoc, "allow-adhoc-group-data-comn")
 	add(policy.AdhocParticipation, "allow-adhoc-group-data-comn-participation")
+	add(policy.mayModifyAdhoc(user), "allow-to-modify-adhoc-group-data-comn-participants-info")
 	add(policy.RequestAffiliatedGroups, "allow-request-affiliated-groups")
 	add(policy.AffiliateOthers, "allow-request-to-affiliate-other-users")
 	add(policy.RecommendAffiliation, "allow-recommend-to-affiliate-other-users")
@@ -221,6 +232,15 @@ func mcdataProfileRights(user User) []profileRight {
 	add(policy.AdhocAlertCancel, "allow-cancel-adhoc-group-emergency-alert")
 	add(policy.AdhocAlertParticipants, "allow-to-recv-adhoc-group-emergency-alert-participants-info")
 	return out
+}
+
+// ------------------------------------------------------------------------------
+// Helper: whether the user may change the participants of an ad hoc group communication.
+func (policy MCDataPolicy) mayModifyAdhoc(user User) bool {
+	if policy.AdhocModify != nil {
+		return *policy.AdhocModify
+	}
+	return user.AdhocCall != nil && user.AdhocCall.Modify
 }
 
 // ------------------------------------------------------------------------------
@@ -309,6 +329,7 @@ func (svc *service) mcdataProfileXML(user User) mcdataProfileXML {
 	// The functional aliases whose <mcdata-user-list> names the user (TS 24.282 clause 22.2.2.3.3 step 4a).
 	doc.OnNetwork.AnyExt.FunctionalAliasList = svc.cfg.functionalAliasList(user.MCDataID,
 		func(alias FunctionalAlias) []string { return alias.MCDataUsers })
+	doc.OnNetwork.AnyExt.MigratablePartners = svc.cfg.mcdataMigratablePartners(user)
 	if policy.MaxData1To1 > 0 {
 		doc.Common.TxRx.MaxData1To1 = int64(policy.MaxData1To1)
 	}

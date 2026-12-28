@@ -86,7 +86,7 @@ SipResponse DataServer::adhoc_alert(const SipMessage &request, const User &user,
   std::string group;
   for (const auto &[id, alert] : adhoc_alerts_)
     if (alert.criteria == info.participant_criteria) group = id;
-  auto &alert = group.empty() ? adhoc_alerts_[group = new_adhoc_group()] : adhoc_alerts_[group];
+  auto &alert = group.empty() ? adhoc_alerts_[group = criteria_group(info.participant_criteria)] : adhoc_alerts_[group];
   const auto was = alert.members;
   std::set<std::string> now;
   for (const auto &id : requested)
@@ -114,7 +114,7 @@ SipResponse DataServer::adhoc_alert(const SipMessage &request, const User &user,
   receipt.adhoc_alert_received = true;
   receipt.participant_criteria = alert.criteria;
   pending_.push_back([this, id = user.id, receipt] {
-    if (const auto *target = by_id(id)) alert_message(*target, receipt, {});
+    if (const auto *target = target_user(id)) alert_message(*target, receipt, {});
   });
   SipResponse response;
   response.status_code = 200;
@@ -142,7 +142,7 @@ void DataServer::adhoc_alert_notify(const std::string &group, const std::string 
   for (const auto &id : changes.second) alert.acknowledged.erase(id);
   for (const auto &[ids, on] : {std::pair{changes.first, true}, std::pair{changes.second, false}})
     for (const auto &id : ids) {
-      const auto *target = by_id(id);
+      const auto *target = target_user(id);
       if (!target) continue;
       mcdata::Info info;
       info.calling_user = initiator;
@@ -176,7 +176,7 @@ SipResponse DataServer::adhoc_alert_cancel(const User &user, const mcdata::Info 
   const auto cleared = info.originated_by.empty() ? user.id : info.originated_by;
   alert.initiators.erase(cleared);
   for (const auto &id : features::adhoc_cancel_recipients(alert.members, alert.originator, user.id)) {
-    const auto *target = by_id(id);
+    const auto *target = target_user(id);
     if (!target) continue;
     mcdata::Info notice;
     notice.calling_user = user.id;
@@ -194,7 +194,7 @@ SipResponse DataServer::adhoc_alert_cancel(const User &user, const mcdata::Info 
   receipt.adhoc_alert = false;
   receipt.adhoc_alert_received = true;
   pending_.push_back([this, id = user.id, receipt] {
-    if (const auto *target = by_id(id)) alert_message(*target, receipt, {});
+    if (const auto *target = target_user(id)) alert_message(*target, receipt, {});
   });
   SipResponse response;
   response.status_code = 200;
@@ -243,7 +243,7 @@ SipResponse DataServer::adhoc_alert_modify(const User &user, const mcdata::Info 
   answer.adhoc_alert_received = true;
   answer.participant_criteria = alert.criteria;
   pending_.push_back([this, id = user.id, answer] {
-    if (const auto *target = by_id(id)) alert_message(*target, answer, {});
+    if (const auto *target = target_user(id)) alert_message(*target, answer, {});
   });
   SipResponse response;
   response.status_code = 200;

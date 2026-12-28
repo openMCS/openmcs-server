@@ -21,6 +21,9 @@ void DataServer::tick() {
   const auto now = monotonic_ms();
   service_config_client_.tick(now);
   location_.tick(now);
+  migration_.tick(now);
+  supervise_partner_aliases(now);
+  supervise_criteria(now);
   settings_subscription_tick(now);
   affiliation_subscription_tick(now);
   csk_renewal_tick(now); // TS 33.180 clause 9.2.1.4
@@ -201,6 +204,11 @@ void DataServer::status_communications() {
                                           {"file_url", transfer.file_url},          {"recipients", transfer.recipients},
                                           {"downloaded", transfer.downloaded},      {"rejected", transfer.rejected},
                                           {"release_intent", transfer.intent_sent}, {"extended", transfer.extended}};
+  if (!peers_.empty()) {
+    status_["migration"] = {{"away", Json::object()}, {"visitors", migration_.visitors()}};
+    for (const auto &[id, user] : migration_.away())
+      status_["migration"]["away"][id] = {{"partner", user.partner}, {"partner_id", user.partner_id}, {"authorized", user.authorized}};
+  }
   status_["stored_for_redelivery"] = Json::array();
   for (const auto &[key, held] : held_)
     if (held.redeliver_at)
@@ -214,10 +222,21 @@ void DataServer::status_communications() {
 void DataServer::status_procedures() {
   status_["functional_aliases"] = functional_aliases_.activations();
   // A participating function (TS 24.282 clause 22.2.2.2.2): its served users' functional alias information entries.
-  if (aliases_owned_elsewhere()) {
+  if (participating_only() || !served_aliases_.empty()) {
     status_["served_functional_aliases"] = Json::object();
     for (const auto &[id, entries] : served_aliases_)
       for (const auto &[alias, entry] : entries) status_["served_functional_aliases"][id][alias] = entry.status;
+  }
+  if (!peers_.empty() && !participating_only()) {
+    status_["regroups"] = Json::object();
+    for (const auto &[tgi, regroup] : regroups_)
+      status_["regroups"][tgi] = {{"controller", regroup.controller},
+                                  {"partners", regroup.partners},
+                                  {"groups", regroup.groups},
+                                  {"affiliated", regroup.affiliated}};
+    status_["regrouped_groups"] = regrouped_by_;
+    status_["criteria_watches"] = Json::object();
+    for (const auto &[group, watch] : criteria_watches_) status_["criteria_watches"][group] = watch.users;
   }
   status_["emergency_alerts"] = Json::object();
   for (const auto &[group, alerts] : emergency_alerts_)
@@ -280,6 +299,7 @@ DataServer::DataServer(Json cfg, bool disable_tls)
                pre_relay_ended(std::string(dialog)); // pre_session_split.cpp
                media_released(std::string(dialog));
                ipcon_released(std::string(dialog));
+               held_calls_.erase(std::string(dialog)); // alias_partners.cpp: given up while it waited
              }
              pre_session_state(std::string(dialog), state); // TS 24.282 clauses 18.3.2.2 and 18.3.3.2
            },
@@ -321,6 +341,40 @@ DataServer::DataServer(Json cfg, bool disable_tls)
 }
 
 //------------------------------------------------------------------------------
+// Helper: the sockets of the media plane, all read in each tick: MSRP of the communications, the pre-established sessions
+// and the relays of a participating function, and the tunnels of IP connectivity. A chunk of a file is answered before the
+// next one is sent (TS 24.582 clause 6.1.1.2.1), so that a wait at each server would slow a large file down.
+std::vector<int> DataServer::media_sockets() const {
+  std::vector<int> sockets;
+  const auto msrp = [&sockets](const std::shared_ptr<msrp::Endpoint> &endpoint) {
+    if (endpoint)
+      for (const int socket : endpoint->sockets()) sockets.push_back(socket);
+  };
+  const auto tunnel = [&sockets](const std::shared_ptr<IpconSession> &session) {
+    if (!session) return;
+    for (const auto *socket : {session->origin_socket.get(), session->target_socket.get()})
+      if (socket) sockets.push_back(socket->fd());
+  };
+  const auto relay = [&](const DialogRelay &one) {
+    tunnel(one.tunnel);
+    if (!one.media) return;
+    msrp(one.client_endpoint);
+    msrp(one.controller_endpoint);
+  };
+  for (const auto &[dialog, session] : media_) msrp(session->endpoint);
+  for (const auto &[dialog, session] : ipcons_) tunnel(session);
+  for (const auto &[dialog, one] : dialog_relays_) relay(*one);
+  for (const auto &one : draining_relays_) relay(*one.relay);
+  for (const auto &[dialog, pre] : pre_sessions_) {
+    msrp(pre->endpoint);
+    if (pre->relay_media) msrp(pre->relay_endpoint);
+  }
+  std::sort(sockets.begin(), sockets.end()); // a communication is found by the dialog of either leg
+  sockets.erase(std::unique(sockets.begin(), sockets.end()), sockets.end());
+  return sockets;
+}
+
+//------------------------------------------------------------------------------
 // Helper: the run loop: provisions the server's keys, polls SIP, runs the queued tasks and the operator
 // commands of the control FIFO, and ticks.
 void DataServer::run() {
@@ -342,7 +396,8 @@ void DataServer::run() {
   sip_.start();
   event("mcdata_server_started");
   while (!stopping) {
-    sip_.poll(std::chrono::milliseconds(5));
+    const auto sockets = media_sockets();
+    sip_.poll(std::chrono::milliseconds(5), sockets);
     pending_.run();
     for (auto &command : control_.read()) {
       if (command == "quit") stopping = 1;
@@ -391,6 +446,10 @@ void DataServer::run() {
       // TS 24.282 clause 7.3.7: the operator has a served user's CSK updated.
       else if (command.starts_with("csk-download ")) {
         send_csk_download(command.substr(13));
+      }
+      // The mark of a user who has migrated and does not come back is taken away (migration.hpp).
+      else if (command.starts_with("migration-clear ")) {
+        migration_.clear(command.substr(16));
       }
       // Lab-only reactions and actions (lab_hooks.hpp): refused unless mcdata.lab_hooks is set.
       else if (command.starts_with("lab ")) {

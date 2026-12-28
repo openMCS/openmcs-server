@@ -31,6 +31,12 @@ msrp::Endpoint::Callbacks DataServer::media_callbacks(const std::shared_ptr<Medi
           [this, weak](std::string_view reason) {
             event("mcdata_media_failed",
                   {{"reason", std::string(reason)}, {"dialog", weak.lock() ? weak.lock()->dialog : std::string{}}});
+            // A transfer to an invited user cannot go on: the user is released (media_tick), free for the next one.
+            if (const auto held = weak.lock(); held && held->invited && !held->session) {
+              held->file_unanswered = false;
+              held->pending_file.clear();
+              held->deadline = monotonic_ms();
+            }
           },
           [weak] {
             if (const auto held = weak.lock()) {
@@ -460,8 +466,11 @@ SipResponse DataServer::media_invite_from(const SipMessage &request, User &user)
   // TS 24.282 clause 18.3.2.2: a "SIP INVITE request for establishing a pre-established session" (clause 18.3.2.1
   // step 9: <pre-established-session-ind> "true").
   if (info.pre_established_session == true) return pre_session_invite(request, user, *sdp);
-  // A group homed in a partner system is controlled there (controller_of_request).
-  if (participating_only() || (user.peer.empty() && !rejoin && !controller_of_request(info, {}, {}).empty()))
+  // A group homed in a partner system is controlled there (controller_of_request), and so is a session of it that the
+  // user rejoins by the identity this server gave for it (session_alias).
+  const bool of_partner = rejoin ? partner_sessions_.contains(request.request_uri)
+                                 : !controller_of_request(info, {}, {}).empty();
+  if (participating_only() || (user.peer.empty() && of_partner))
     return relay_invite(request, user, info);
   if (info.request_type != "one-to-one-ipconn" && !accepts_subservice(request, file))
     return reject(403, "", user.id, file ? "media-fd" : "media-sds");
@@ -785,7 +794,7 @@ std::optional<SipResponse> DataServer::media_invite_private_target(const User &u
   if (const auto list = policy.value("targets", Json::array()); !list.empty() && !listed(list, target))
     return reject(403, "229 one-to-one MCData communication not authorised to the targeted user", user.id, "media-sds");
   const auto *recipient = target_user(target);
-  if (!recipient) return reject(404, "", user.id, "media-sds");
+  if (!recipient) return target_unavailable(target, user.id, "media-sds");
   // TS 24.282 clause 9.2.3.3: the recipient's incoming communication list.
   const auto incoming_policy = profile(target).value("mcdata", Json::object());
   // The list applies with one or more entries (TS 24.282 clause 9.2.3.3 step 4A).

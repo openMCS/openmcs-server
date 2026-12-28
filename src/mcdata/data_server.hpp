@@ -51,6 +51,7 @@
 #include "parts/group_document_subscriber.hpp"
 #include "parts/location_service.hpp"
 #include "parts/message_parts.hpp"
+#include "parts/migration.hpp"
 #include "parts/peer_protection.hpp"
 #include "parts/peer_registration.hpp"
 #include "parts/partners.hpp"
@@ -255,9 +256,69 @@ class DataServer {
     // <comn-participants-criteria> its participants were determined by, and the user who asked (TS 24.282 clause
     // 24.4.4.1.1 step 7: a rejoining user must still meet them); empty for a participant list.
     std::string criteria, initiator;
+    // The users who met the criteria at the last determination (supervise_adhoc_participants), and the participants found
+    // to have migrated (adhoc_redirected).
+    std::set<std::string> matching, redirected;
+    std::uint64_t checked = 0;
+    bool determined = false;
   };
 
   std::map<std::string, AdhocGroup> adhoc_groups_;
+
+  // Ad hoc groups with partner systems (adhoc_partners.cpp): the partners asked for the users meeting criteria, by the
+  // criteria, and the criteria watched for partners, by their ad hoc group.
+  struct AskedCriteria {
+    struct Partner {
+      std::string criteria;
+      std::set<std::string> users;
+      std::uint64_t deadline = 0; // it has not answered yet
+    };
+
+    std::string group;
+    std::map<std::string, Partner> partners;
+    std::vector<std::function<void()>> found;
+    std::uint64_t used = 0;
+    bool session = false; // a session or an alert is by them
+
+    bool waiting() const {
+      return std::any_of(partners.begin(), partners.end(), [](const auto &entry) { return entry.second.deadline != 0; });
+    }
+  };
+
+  struct CriteriaWatch {
+    std::string peer, criteria;
+    std::set<std::string> users;
+    std::uint64_t checked = 0;
+  };
+
+  std::map<std::string, AskedCriteria> asked_criteria_;
+  std::map<std::string, CriteriaWatch> criteria_watches_;
+  std::string current_id(const std::string &id) const;
+  std::string partner_criteria(const std::string &peer, const std::string &criteria) const;
+  void send_criteria_message(const std::string &peer, const mcdata::Info &info, const std::vector<std::string> &users,
+                             SipResponseHandler handler);
+  bool ask_partners(const std::string &criteria, std::function<void()> found);
+  std::set<std::string> partner_users(const std::string &criteria) const;
+  std::string criteria_group(const std::string &criteria) const;
+  void partner_users_changed(const std::string &criteria);
+  std::optional<SipResponse> criteria_message(const SipMessage &request, const mcdata::Info &info, const std::string &peer);
+  std::optional<std::set<std::string>> watched_users(const std::string &peer, const std::string &criteria);
+  SipResponse criteria_requested(const std::string &peer, const std::string &group, const std::string &criteria);
+  void send_watched(const std::string &peer, const std::string &group, const mcdata::Info &info,
+                    const std::vector<std::string> &users);
+  void supervise_criteria(std::uint64_t now);
+  void supervise_adhoc_participants(std::uint64_t now);
+  void adhoc_session_change(const std::string &group, const std::string &key, const std::string &originator,
+                            const std::vector<std::string> &invite, const std::vector<std::string> &remove,
+                            const std::string &reason, const std::string &kept_dialog);
+  std::string moved_to(const SipResponse &response) const;
+  std::optional<SipResponse> adhoc_participant_moved(const mcdata::Info &info);
+  void adhoc_redirected(const std::string &group, const std::string &initiator, const std::string &id,
+                        const std::string &moved);
+  SipResponseHandler adhoc_delivery_answered(const std::string &id, const mcdata::Info &info,
+                                             const std::vector<BodyPart> &binary, const std::string &what,
+                                             const std::string &sender);
+
   // TS 24.282 clause 24.3.4.2.1 (adhoc_session.cpp): the ad hoc group of each ad hoc group communication set up within
   // a pre-established session, by its session key, for a rejoin naming its MCData session identity.
   std::map<std::string, std::string> adhoc_session_groups_;
@@ -277,10 +338,17 @@ class DataServer {
   struct AliasQuery {
     std::string alias;
     std::function<void(const std::vector<std::string> &)> then;
-    std::int64_t sent = 0;
+    std::uint64_t sent = 0; // monotonic, ms
   };
 
   std::map<std::string, AliasQuery> alias_queries_;
+  // Functional aliases of partner systems (alias_partners.cpp): the users their owners named for the request handled now.
+  std::map<std::string, std::vector<std::string>> resolved_aliases_;
+  std::set<std::string> held_calls_; // the INVITEs that wait for them, by dialog
+  bool resuming_ = false;            // a request that waited is handled now
+  std::optional<SipResponse> hold_for_partners(const SipMessage &request, const std::string &user);
+  void refresh_alias_owner(const std::string &dialog);
+  void supervise_partner_aliases(std::uint64_t now);
   // The aliases each user was last offered for take-over (TS 24.282 clause 3.1).
   std::map<std::string, std::set<std::string>> alias_takeover_possible_;
   // Separate participating and controlling functions. At the server serving the users (TS 24.282 clause 22.2.2.2.2):
@@ -291,6 +359,7 @@ class DataServer {
   struct AliasUpstream {
     std::string user, alias;
     bool ending = false; // de-subscribed: the owning server's last NOTIFY is awaited
+    std::uint64_t refreshed = 0; // when it was refreshed at a partner (alias_partners.cpp)
   };
 
   std::map<std::string, AliasUpstream> alias_upstream_;
@@ -301,6 +370,8 @@ class DataServer {
   struct PeerAliasSubscription {
     std::string alias, user;
     bool ended = false;
+    std::string peer;            // the server that subscribed, and when it did so again
+    std::uint64_t refreshed = 0;
   };
 
   std::map<std::string, PeerAliasSubscription> peer_alias_subscriptions_;
@@ -734,7 +805,11 @@ class DataServer {
   // Separate participating and controlling functions (TS 24.282 clauses 22.2.2.2.6, 22.2.2.2.7 and 22.2.2.3.3 to
   // 22.2.2.3.5): the server serving the user passes each status change on to the server owning the alias (the
   // controlling function, mcdata.controller) and follows its outcome; the owning server decides and notifies.
-  [[nodiscard]] bool aliases_owned_elsewhere() const { return participating_only(); }
+  // The server owning an alias: a participating function's controlling one, the partner whose domain it has; empty when it
+  // is this one.
+  [[nodiscard]] std::string alias_owner(const std::string &alias) const {
+    return participating_only() ? controller_ : partner_of(alias);
+  }
 
   SipResponse served_alias_publish(const FunctionalAliasRequest &request, const User &user, bool deactivate);
   void send_alias_onward(const std::string &id, const std::string &alias, bool activation);
@@ -783,6 +858,9 @@ class DataServer {
 
   // ---- Service authorisation and affiliation (authorisation.cpp): TS 24.282 clauses 7.3 and 8.3.2 ----
   SipResponse authorise(const SipMessage &request, bool from_register = false);
+  SipResponse authorised(const SipMessage &request, const std::string &asserted, const mcdata::Info &info,
+                         const Json &claims, const std::optional<keying::KeyMessage> &csk, const std::string &uploader,
+                         bool from_register);
   SipResponse third_party_register(const SipMessage &request);
   // TS 24.229 clause 5.4.1.7: per public user identity, the Call-ID of the client's REGISTER behind its registration
   // (the message/sip body of the last third-party REGISTER); a deregistration ends the binding only if it names it.
@@ -972,7 +1050,7 @@ class DataServer {
   void adhoc_alert_participants_changed(const std::string &group, const std::vector<std::string> &invited,
                                         const std::vector<std::string> &removed);
   void adhoc_alert_acknowledged(const std::string &group, const std::string &id);
-  std::optional<std::vector<std::string>> criteria_members(const std::string &criteria);
+  std::optional<std::vector<std::string>> criteria_members(const std::string &criteria, bool partners = true);
 
   // ---- Regroup using a preconfigured group (regroup.cpp): TS 24.282 clauses 23.2 and 23.3 ----
   struct RegroupState {
@@ -983,7 +1061,20 @@ class DataServer {
     // MESSAGE (TS 24.282 clause 9.2.2.4.2 step 6 i) ii)).
     SipMessage request;
     std::string document;
+    // With partner systems (regroup_partners.cpp): the partner controlling it, empty for this server, and those that
+    // have a constituent group or a member of one controlled here.
+    std::string controller;
+    std::set<std::string> partners;
   };
+
+  SipResponse regroup_ask_partners(const SipMessage &request, const std::string &tgi, const Regroup &regroup,
+                                   const std::map<std::string, std::vector<std::string>> &partners);
+  void regroup_to_partner(const std::string &partner, const SipMessage &request, const Regroup &regroup,
+                          SipResponseHandler answered);
+  void regroup_forget(std::map<std::string, RegroupState>::iterator held);
+  [[nodiscard]] bool shared_with(const Json &document, const std::string &peer) const;
+  SipResponse partner_regroup(const SipMessage &request, const std::string &peer, const Regroup &regroup);
+  void regroup_end_here(const std::string &tgi);
 
   std::map<std::string, RegroupState> regroups_; // by temporary group identity
   std::set<std::string> ended_regroups_;         // identities of regroups that ended (unknown_group)
@@ -1447,6 +1538,7 @@ class DataServer {
   void release_tick(std::uint64_t now);
 
   void media_released(const std::string &dialog);
+  std::vector<int> media_sockets() const;
   //------------------------------------------------------------------------------
   // The media plane tick: the release timers (TDC3), the bodies and files waiting for a leg's
   // connection, and the release of expired legs.
@@ -1582,6 +1674,13 @@ class DataServer {
     return found != peers_.end() && !found->second.domain.empty();
   }
   void partners_setup(const Json &service, bool disable_tls);
+  // Migration (migration.cpp): TS 24.282 clause 7A.
+  Migration migration_;
+  void migration_setup();
+  std::optional<SipResponse> migration_register(const std::string &identity, const SipMessage &request);
+  std::optional<SipResponse> migration_message(const mcdata::Info &info, const std::string &peer);
+  SipResponse target_unavailable(const std::string &target, const std::string &user, const char *what);
+  void end_communications(const std::string &id);
   std::optional<SipResponse> partner_refused(const SipMessage &request, const std::string &peer);
   // The MCData session identities of partner systems as this system's clients know them (session_alias).
   struct PartnerSession {
@@ -1729,6 +1828,7 @@ class DataServer {
     [[nodiscard]] std::uint64_t registration_refresh_ms() const override;
     void each_registration_user(const std::function<void(const PeerUser &)> &visit) override;
     void registration_refused(const std::string &id, const std::string &group, bool deaffiliation) override;
+    [[nodiscard]] bool registration_group_ended(const std::string &group) const override;
     void registration_confirmed(const std::string &id, const std::string &group, bool affiliate) override;
     [[nodiscard]] bool registration_accepted() const override;
     std::optional<PeerUser> registration_user_by_id(const std::string &id) override;
@@ -1767,6 +1867,7 @@ class DataServer {
 
   // ---- SIP dispatch (sip_dispatch.cpp) ----
   SipResponse incoming(const SipMessage &request);
+  void protect_answer(const std::string &sip, SipResponse &response);
   std::optional<SipResponse> open_signalling(const std::string &sip, SipMessage &message);
 
   SipResponse dispatch(const SipMessage &request);
@@ -1830,4 +1931,12 @@ public:
 
   void run();
 };
+
+//------------------------------------------------------------------------------
+// The header fields of a request that another MCData function gets with it (split.cpp).
+std::vector<SipHeader> passed_on_headers(const std::vector<SipHeader> &headers);
+
+//------------------------------------------------------------------------------
+// The kind and group of each criterion of an ad hoc group's participants (adhoc_partners.cpp).
+std::optional<std::vector<std::pair<std::string, std::string>>> parse_data_criteria(const std::string &text);
 } // namespace mcx

@@ -349,6 +349,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         src/mcdata/policy.cpp
         src/mcdata/regroup.cpp
         src/mcdata/message.cpp
+        src/mcdata/alias_partners.cpp
+        src/mcdata/regroup_partners.cpp
+        src/mcdata/adhoc_partners.cpp
+        src/mcdata/migration.cpp
         src/mcdata/seal_location.cpp
         src/mcdata/message_store.cpp
         src/mcdata/pre_established.cpp

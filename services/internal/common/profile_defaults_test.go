@@ -116,12 +116,12 @@ func TestMCDataProfileAbsentElementDefaults(test *testing.T) {
 	if err := xml.Unmarshal(doc, &full); err != nil {
 		test.Fatal(err)
 	}
-	if !applyMCDataProfile(nil, full, "").IncomingAny {
+	if !applyMCDataProfile(User{}, full, "").IncomingAny {
 		test.Fatal("<allow-one-to-one-communication-from-any-user>true does not grant its right")
 	}
 	var without mcdataProfileXML
 	withoutElement(test, doc, "allow-one-to-one-communication-from-any-user", &without)
-	if applyMCDataProfile(&MCDataPolicy{IncomingAny: true}, without, "").IncomingAny {
+	if applyMCDataProfile(User{MCData: &MCDataPolicy{IncomingAny: true}}, without, "").IncomingAny {
 		test.Fatal("without <allow-one-to-one-communication-from-any-user> the right is granted: the default is false")
 	}
 }

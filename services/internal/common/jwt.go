@@ -46,6 +46,8 @@ type TokenClaims struct {
 	PrimaryMCPTTID string `json:"primary_mcptt_id,omitempty"`
 	// OpenMCS: the MCVideo ID there (User.PrimaryMCVideoID).
 	PrimaryMCVideoID string `json:"primary_mcvideo_id,omitempty"`
+	// OpenMCS: the MCData ID there (User.PrimaryMCDataID).
+	PrimaryMCDataID string `json:"primary_mcdata_id,omitempty"`
 	// ID token (OpenMCS): the user's MC client ID. Access token (TS 33.180 table B.2.2.2-1): the OAuth client
 	// registered with IdMS (annex B.3), the user's MC client ID being in mc_client_id.
 	ClientID   string `json:"client_id,omitempty"`
@@ -280,7 +282,7 @@ func newClaims(cfg Config, user User, audience, tokenType, nonce string, now tim
 	if err != nil {
 		return TokenClaims{}, err
 	}
-	claims := TokenClaims{Issuer: cfg.Issuer, Subject: user.MCPTTID, Audience: Audience{audience}, Expires: now.Add(time.Duration(cfg.TokenTTLSeconds) * time.Second).Unix(), IssuedAt: now.Unix(), TokenID: id, Nonce: nonce, MCID: user.MCID, MCPTTID: user.MCPTTID, MCDataID: user.MCDataID, MCVideoID: user.MCVideoID, SIPURI: user.SIPURI, ClientID: user.ClientID, Type: tokenType, PrimaryMCPTTID: user.PrimaryMCPTTID, PrimaryMCVideoID: user.PrimaryMCVideoID}
+	claims := TokenClaims{Issuer: cfg.Issuer, Subject: user.MCPTTID, Audience: Audience{audience}, Expires: now.Add(time.Duration(cfg.TokenTTLSeconds) * time.Second).Unix(), IssuedAt: now.Unix(), TokenID: id, Nonce: nonce, MCID: user.MCID, MCPTTID: user.MCPTTID, MCDataID: user.MCDataID, MCVideoID: user.MCVideoID, SIPURI: user.SIPURI, ClientID: user.ClientID, Type: tokenType, PrimaryMCPTTID: user.PrimaryMCPTTID, PrimaryMCVideoID: user.PrimaryMCVideoID, PrimaryMCDataID: user.PrimaryMCDataID}
 	if tokenType == "access" {
 		claims.ClientID, claims.MCClientID = cfg.OAuthClientID, user.ClientID
 	}

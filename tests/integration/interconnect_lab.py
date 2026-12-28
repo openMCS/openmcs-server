@@ -94,6 +94,14 @@ class InterconnectLab:
         return any(event['event'] == name and fields.items() <= event.items() for event in events)
 
     # ------------------------------------------------------------------------------
+    def logged_by(self, system, name, **fields):
+        """Whether a system's server of the service has logged the event with these fields."""
+        run = subprocess.run(self.compose(system) + ['logs', '--no-color', '--no-log-prefix', f'{self.service}-server'],
+                             capture_output=True, text=True, check=True)  # fmt: skip
+        events = (json.loads(line) for line in run.stdout.splitlines() if f'"event":"{name}"' in line)
+        return any(event['event'] == name and fields.items() <= event.items() for event in events)
+
+    # ------------------------------------------------------------------------------
     def sessions(self, system):
         """The calls a system's server controls."""
         value = self.role_status(system, f'{self.service}-server').get('sessions', [])
@@ -320,6 +328,8 @@ class InterconnectDataLab(InterconnectLab):
     """The same lab with --mcdata, for scenarios of MCData (TS 24.282): messages and files instead of speech."""
 
     service = 'mcdata'
+    no_conference = ()  # users whose client does not subscribe to the conference event of a session
+    storage_limit = True  # a client can be told to have no room for a message
     shown = tuple(f'mcdata_{key}' for key in (
         'authorized', 'affiliations', 'last_result', 'media_result', 'media_session', 'notifications',
         'media_notifications', 'last_krr', 'pck_kms', 'alert_state', 'alerts_received', 'alert_last_result',
@@ -333,10 +343,43 @@ class InterconnectDataLab(InterconnectLab):
 
     # ------------------------------------------------------------------------------
     def ready(self):
-        """Every client of both systems is authorised and affiliated by MCData."""
+        """Every client of both systems is authorised and affiliated by MCData. A server that an earlier scenario restarted
+        does not know the users: their clients are started again."""
+        def known(user):
+            system, role = USERS[user]
+            return self.ids[user] in json.dumps(self.role_status(system, 'mcdata-server').get('users') or {})
+
+        # The server writes its status once a second: a user it does not know for longer is lost to it.
+        until = time.monotonic() + 5
+        while (lost := [user for user in self.users if self.data(user, 'authorized') and not known(user)]) and time.monotonic() < until:
+            time.sleep(0.5)
+        for system in 'ab':
+            roles = [USERS[user][1] for user in lost if USERS[user][0] == system]
+            if roles:
+                self.restart_clients(system, roles)
+        if lost:
+            self.wait('the restarted servers know their users again', lambda: all(known(user) for user in self.users), 120)
         self.wait(f'{len(self.users)} clients MCData authorized and affiliated in two systems',
                   lambda: all(self.data(user, 'authorized') and self.data(user, 'affiliated')
                               for user in self.users), 120)  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def restart_clients(self, system, roles):
+        """Start clients of a system again."""
+        subprocess.run([*self.compose(system), 'restart', '-t', '1', *roles], check=True, capture_output=True)
+
+    # ------------------------------------------------------------------------------
+    def key_known(self, user, group):
+        """The user's client has got the group's key since it signed in, or logged off, the last time."""
+        system, role = USERS[user]
+        log = subprocess.run([*self.compose(system), 'logs', '--no-log-prefix', role], capture_output=True, text=True).stdout
+        known = False
+        for line in log.splitlines():
+            if '"event":"signed_in"' in line or '"event":"log_off_started"' in line:
+                known = False
+            elif '"event":"group_key_installed"' in line:
+                known = known or json.loads(line).get('group_id') == group
+        return known
 
     # ------------------------------------------------------------------------------
     @staticmethod

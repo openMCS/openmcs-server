@@ -76,8 +76,15 @@ public:
   void as_network_entity(const std::string &identity, const std::string &proxy_uri, const std::string &proxy_user,
                          const std::string &proxy_password, const std::vector<std::string> &direct = {});
 
+  // The same client for the upload and download of files: a body of up to 64 MiB, and two minutes instead of the total
+  // time of a request, but no more than one without data (a content server may first fetch the file
+  // from a partner's). Any other response has 1 MiB at most.
+  HttpClient for_files() const;
+
 private:
   std::string ca_;
+  std::size_t max_body_ = 1048576;
+  long stalled_s_ = 0;
   HttpTimeouts timeouts_;
   HttpAddressMap address_map_;
   HttpTrust trust_;

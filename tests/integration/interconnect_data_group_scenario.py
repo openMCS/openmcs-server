@@ -119,7 +119,7 @@ def media_plane(lab, label, group, sender):
         lab.command(user, f'sds-session send {text}')
         lab.wait(f'{label} a message of {user} in the session',
                  lambda user=user, text=text: received(lab, others(user), text, user, 'media'))  # fmt: skip
-    for user in ('alice', 'bob'):
+    for user in {'alice', 'bob'}.difference(lab.no_conference):
         lab.command(user, 'sds-session conference')
         lab.wait(f'{label} {user} sees the participants of both systems', lambda user=user: {
             entry['id'] for entry in (lab.data(user, 'conference') or {}).get('participants', [])} == {

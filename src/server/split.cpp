@@ -124,6 +124,7 @@ void McServer::partners_setup(const Json &service, bool disable_tls) {
                                       disable_tls, svc_.service);
   if (!partners.empty() && role_ != "both") throw std::runtime_error("interconnection needs the role both");
   // Who has migrated, kept over a restart ("state_file"; without one it is lost with the process).
+  migration_setup();
   migration_.open(service.value("interconnection", Json::object()).value("state_file", std::string{}));
   for (auto &[domain, partner] : partners)
     if (!peers_.emplace(domain, std::move(partner)).second)

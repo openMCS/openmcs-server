@@ -776,6 +776,20 @@ then reads:
     and the media carry transmission control (TS 24.581). `user_policy` also has `max_video_streams` (default 4), how
     many streams at a time a partner's user receives here. In `partner_systems`, users, groups and aliases of a
     partner may have the MCVideo IDs of its domain.
+  - MCData (TS 24.282) likewise, by `mcdata.interconnection` (`src/mcdata/partners.cpp`): a group's communications are
+    controlled in its home system, one-to-one ones in the sender's. `mutual_aid`, `adhoc_criteria` and `alias_refresh_s`
+    mean what they do for MCPTT, `user_policy` what a partner's user may do here with data. For files the entries of
+    `partner_systems` have `content_server`, the partner's content server, which knows this one by `secret`
+    (`services/internal/common/partner_files.go`): the receiving system registers the file under a link of its own and
+    fetches it at the first download.
+    - A functional alias is followed by a subscription between the owners' servers (`alias_partners.cpp`).
+    - A regroup (`regroup_partners.cpp`) is controlled where it was asked for. The partner checks `mutual_aid`, tells
+      its own users and publishes those affiliated to its groups as affiliated to the regroup, so that messages and
+      sessions reach them as members of a group homed elsewhere.
+    - Ad hoc groups by criteria (`adhoc_partners.cpp`): the request waits at most three seconds for the partner's users;
+      the partner then reports changes until it is told that the communication is over.
+    - An MCData session identity of the partner is known to the clients here by one of this server
+      (`DataServer::session_alias`), for the participant list and for returning to an ad hoc session.
   - Behind gateways (below) a partner's `host` is this system's gateway, `service_uri` the URI the gateway gave that
     partner here and `spk` the SPK of the server and its gateway; `media.video_port` of the gateway is its first port for
     video. Each service has a gateway of its own. Several partners may have one gateway: they share its
@@ -844,8 +858,12 @@ then reads:
     (`migration_without_mcvideo`), and the client tries MCVideo again.
   - In MCVideo the warning is 196. A private call to a user who has migrated is refused with 480 and warning 196 without
     naming the new ID: TS 24.281 has no forwarding of private calls. An ad hoc group call goes on to the new ID as above.
+  - MCData goes the same way (`src/mcdata/migration.cpp`; `<MigratablePartnerMCDataSystemInfo>`, `mcdata_service`,
+    `primary_mcdata_id`, status `migration_without_mcdata`), independently of MCVideo. The warning is 248. What waits for the user in the own
+    system stays there until the return. An ad hoc group message or session goes on to the new ID, and the sender is told.
   - Lab: `tools/interconnect-lab.py prepare --migration`, with or without `--gateways`, scenario
-    `interconnect_migration_scenario`; with `--mcvideo` also `interconnect_video_migration_scenario`.
+    `interconnect_migration_scenario`; with `--mcvideo` also `interconnect_video_migration_scenario`,
+    with `--mcdata` too `interconnect_data_migration_scenario`.
 - `media.latching` (default `false`): symmetric RTP (RFC 4961) for clients behind a NAT. Each client leg keeps a
   `MediaLatch` (`include/mcx/latching.hpp`, set from every negotiated SDP by `McServer::reset_latch`): a packet from
   elsewhere than the SDP address is a candidate (`latch_check`) that latches its stream once it passed the checks the
@@ -1069,7 +1087,9 @@ each with its own SIP core, services, KMS and CA in its own Compose project, wit
 CRL point also on a common network. With `--mcvideo` they have MCVideo servers too, which are on the common network as
 well. Its scenarios are `tests/integration/interconnect_*_scenario.py`, those of MCVideo `interconnect_video_*`
 (`interconnect_services_scenario` once per lab, from a fresh start; the MCVideo ones for ad hoc calls, aliases and
-regroups likewise, each in a lab that has no call left):
+regroups likewise, each in a lab that has no call left). With `--mcdata` they have MCData and content servers, and the
+scenarios are `interconnect_data_*`. `interconnect_data_large_scenario` needs `--large-files` and the `sch_netem` module of
+the host's kernel:
 
     tools/interconnect-lab.py prepare --directory DIR --project NAME --images TAG --client-image IMAGE --private-call
     tools/interconnect-lab.py up --directory DIR

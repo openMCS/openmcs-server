@@ -12,6 +12,7 @@
 #pragma once
 
 #include "mcx/ice_tcp.hpp"
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -172,6 +173,8 @@ public:
   // A whole message received on another endpoint goes on with its Message-ID and From-Path but the content of `message`,
   // chunked anew. answered: 200 once every chunk is answered so, else the first other status.
   void pass_message(const Message &message, Answered answered);
+  // RFC 4975 section 7.1.1: how long the response to a SEND may take (30 seconds); set before connect.
+  void answer_within(std::chrono::milliseconds limit);
   std::size_t queued() const; // the SEND chunks not yet answered, sent or waiting
   void poll(); // accepts, reads and writes without blocking
   void close();

@@ -274,7 +274,7 @@ func (svc *service) effectiveUserWith(user User, selected map[string]*int) User 
 		if record.Deleted || xml.Unmarshal(record.XML, &doc) != nil { // checked when it was stored
 			user.MCData = &MCDataPolicy{}
 		} else {
-			user.MCData = applyMCDataProfile(configured.MCData, doc, svc.cfg.Endpoints.KMS)
+			user.MCData = applyMCDataProfile(configured, doc, svc.cfg.Endpoints.KMS)
 			if limit := profileLimit(doc.OnNetwork.MaxAffiliationsN2); limit != user.MaxAffiliations {
 				user.MCData.MaxAffiliations = &limit
 			}
@@ -328,6 +328,25 @@ func (svc *service) mcdataRegroup(user User, selected *int) bool {
 }
 
 // ------------------------------------------------------------------------------
+// TS 24.484 clause 10.3.2.1 item 9 i vi: mcdataMigrateTo is the partner systems the user may migrate to with MCData: of
+// the active MCData user profile document an administrator stored or deleted, else as configured.
+func (svc *service) mcdataMigrateTo(user User, selected *int) []string {
+	record, ok := svc.activeMCDataProfile(user, selected)
+	if !ok {
+		return svc.cfg.mcdataMigrateTo(user)
+	}
+	var doc mcdataProfileXML
+	if record.Deleted || xml.Unmarshal(record.XML, &doc) != nil {
+		return nil
+	}
+	var out []string
+	for _, partner := range doc.OnNetwork.AnyExt.MigratablePartners {
+		out = append(out, partnerSystemDomain(partner.SystemID))
+	}
+	return out
+}
+
+// ------------------------------------------------------------------------------
 // TS 24.484 clause 9.3.2.1: mcvideoMigrateTo is the partner systems the user may migrate to with MCVideo: of the active
 // MCVideo user profile document an administrator stored or deleted, else as configured.
 func (svc *service) mcvideoMigrateTo(user User, selected *int) []string {
@@ -354,17 +373,17 @@ func (svc *service) mcvideoMigrateTo(user User, selected *int) []string {
 }
 
 // ------------------------------------------------------------------------------
-// TS 24.484 clause 10.3.2.1: applyMCDataProfile returns the MCData record with what the MCData user profile document
+// TS 24.484 clause 10.3.2.1: applyMCDataProfile returns the MCData record of a user with what the MCData user profile document
 // says, the inverse of mcdataProfileXML; kms is the system's. An element absent from the document grants nothing. These
 // parts of the record have no element in the document, or are applied by the client alone, and stay as configured:
 // <allow-cancel-group-emergency>, the right to release any user's communication (it is in the <FileDistribution> of the
 // other users' documents), the affiliation rules and the groups of an emergency or imminent peril communication.
 // Where the schema has one entry and the record a list, the document generated shows the list's first entry or
 // "LocallyDetermined": read back unchanged, it keeps the list.
-func applyMCDataProfile(configured *MCDataPolicy, doc mcdataProfileXML, kms string) *MCDataPolicy {
+func applyMCDataProfile(user User, doc mcdataProfileXML, kms string) *MCDataPolicy {
 	policy := MCDataPolicy{}
-	if configured != nil {
-		policy = *configured
+	if user.MCData != nil {
+		policy = *user.MCData
 	}
 	rights := doc.Ruleset.granted(mcdataProfileNS, mcdataProfileNS)
 	policy.TransmitData = rights["allow-transmit-data"]
@@ -384,6 +403,9 @@ func applyMCDataProfile(configured *MCDataPolicy, doc mcdataProfileXML, kms stri
 	policy.EmergencyPrivateCancel = rights["allow-cancel-private-emergency-call"]
 	policy.Adhoc = rights["allow-adhoc-group-data-comn"]
 	policy.AdhocParticipation = rights["allow-adhoc-group-data-comn-participation"]
+	if modify := rights["allow-to-modify-adhoc-group-data-comn-participants-info"]; modify != policy.mayModifyAdhoc(user) {
+		policy.AdhocModify = &modify
+	}
 	policy.RequestAffiliatedGroups = rights["allow-request-affiliated-groups"]
 	policy.AffiliateOthers = rights["allow-request-to-affiliate-other-users"]
 	policy.RecommendAffiliation = rights["allow-recommend-to-affiliate-other-users"]

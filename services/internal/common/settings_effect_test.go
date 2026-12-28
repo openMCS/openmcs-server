@@ -91,11 +91,11 @@ func TestGroupTimers(test *testing.T) {
 func TestProfileLimitsApplied(test *testing.T) {
 	var data mcdataProfileXML
 	data.Common.TxRx = mcdataTxRxControl{MaxData1To1: mcdataNoDataLimit, MaxTime1To1: "PT1M30S"}
-	if policy := applyMCDataProfile(nil, data, ""); policy.MaxTime1To1Ms != 90000 {
+	if policy := applyMCDataProfile(User{}, data, ""); policy.MaxTime1To1Ms != 90000 {
 		test.Errorf("MaxTime1To1: %d", policy.MaxTime1To1Ms)
 	}
 	data.Common.TxRx.MaxTime1To1 = mcdataMaxTime1To1
-	if policy := applyMCDataProfile(nil, data, ""); policy.MaxTime1To1Ms != 0 {
+	if policy := applyMCDataProfile(User{}, data, ""); policy.MaxTime1To1Ms != 0 {
 		test.Errorf("no time limit: %d", policy.MaxTime1To1Ms)
 	}
 	var video mcvideoProfileXML

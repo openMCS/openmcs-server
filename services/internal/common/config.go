@@ -160,9 +160,12 @@ type User struct {
 	PrimaryMCPTTID string `json:"primary_mcptt_id,omitempty"`
 	// The MCVideo ID of the same user in that system (TS 24.281 clause 7A.3.3); empty: no migration with MCVideo.
 	PrimaryMCVideoID string `json:"primary_mcvideo_id,omitempty"`
-	// <MigratablePartnerMCPTTSystemInfo> (TS 24.484 clause 8.3.2.1 item 10 g xii) and, for a user with an MCVideo ID and
-	// a partner with mcvideo_service, <MigratablePartnerMCVideoSystemInfo> (clause 9.3.2.1): the domains of the partner
-	// systems the user may migrate to, with all services at once.
+	// The MCData ID of the same user in that system (TS 24.282 clause 7A.3.3); empty: no migration with MCData.
+	PrimaryMCDataID string `json:"primary_mcdata_id,omitempty"`
+	// <MigratablePartnerMCPTTSystemInfo> (TS 24.484 clause 8.3.2.1 item 10 g xii) and, for a user with an MCVideo or
+	// MCData ID and a partner with mcvideo_service or mcdata_service, <MigratablePartnerMCVideoSystemInfo> (clause
+	// 9.3.2.1) and <MigratablePartnerMCDataSystemInfo> (clause 10.3.2.1): the domains of the partner systems the user
+	// may migrate to, with all services at once.
 	MigrateTo []string `json:"migrate_to,omitempty"`
 	// Private-call subset of the TS 24.484 user-profile ruleset; nil denies private calls.
 	PrivateCall *PrivateCallPolicy `json:"private_call,omitempty"`
@@ -311,6 +314,9 @@ type MCDataPolicy struct {
 	// <allow-adhoc-group-data-comn> and <allow-adhoc-group-data-comn-participation>.
 	Adhoc              bool `json:"adhoc,omitempty"`
 	AdhocParticipation bool `json:"adhoc_participation,omitempty"`
+	// <allow-to-modify-adhoc-group-data-comn-participants-info> (TS 24.282 clause 24.4.5.1.1 step 3); without it the
+	// "modify" of the record's adhoc_call applies, as in the MCData server.
+	AdhocModify *bool `json:"adhoc_modify,omitempty"`
 	// <allow-request-affiliated-groups> (TS 24.484 table 10.3.2.7-5): the user may determine another user's
 	// affiliation status (TS 24.282 clause 8.3.2.4 step 4).
 	RequestAffiliatedGroups bool `json:"request_affiliated_groups,omitempty"`

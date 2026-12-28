@@ -59,11 +59,16 @@ SipResponse DataServer::incoming(const SipMessage &request) {
   auto opened = request;
   if (auto refused = open_signalling(sip, opened)) return *refused;
   auto response = dispatch(opened);
+  protect_answer(sip, response);
+  return response;
+}
 
-  // The XML of the answer is protected like any other sent to this client, with the CSK it holds once the request
-  // has been processed: a service authorisation that uploaded a new CSK (TS 24.282 clause 7.3.3) is answered under
-  // it. TS 33.180 annex E.6.10: with its CSK past its Expiry time the answer cannot be: CskExpired refuses the
-  // request (500 by the SIP engine), with no XML sent.
+//------------------------------------------------------------------------------
+// The XML of the answer is protected like any other sent to this client, with the CSK it holds once the request has been
+// processed: a service authorisation that uploaded a new CSK (TS 24.282 clause 7.3.3) is answered under it. TS 33.180
+// annex E.6.10: with its CSK past its Expiry time the answer cannot be: CskExpired refuses the request (500 by the SIP
+// engine), with no XML sent.
+void DataServer::protect_answer(const std::string &sip, SipResponse &response) {
   const auto xml = users_.contains(sip) ? xml_key(sip) : std::nullopt;
   if (users_.contains(sip))
     require_csk_in_use(sip, !response.parts.empty() ? response.parts
@@ -72,7 +77,6 @@ SipResponse DataServer::incoming(const SipMessage &request) {
     response.parts = encrypt_xml(xml, std::move(response.parts));
   else if (xml && response.content_type == mcdata::info_mime && !response.body.empty())
     response.body = encrypt_xml(xml, {{std::string(mcdata::info_mime), response.body}}).front().body;
-  return response;
 }
 
 //------------------------------------------------------------------------------
@@ -167,6 +171,11 @@ SipResponse DataServer::dispatch(const SipMessage &request) {
     // TS 24.282 clause 18.3.4.2.1: a re-INVITE or UPDATE in a pre-established session's dialog.
     if (request.method == "INVITE" || request.method == "UPDATE")
       if (auto handled = pre_session_in_dialog(request)) return *handled;
+    // TS 24.282 clauses 22.2.2.2.8 and 24.4.6.1: a request to a partner's functional aliases, or by criteria a partner
+    // has to answer, waits until the users are known.
+    if (request.method == "INVITE" || request.method == "MESSAGE" || request.method == "REFER")
+      if (const auto from = users_.find(asserted_identity(request)); from != users_.end() && from->second.peer.empty())
+        if (auto held = hold_for_partners(request, from->second.id)) return *held;
     if (request.method == "INVITE") return media_invite(request); // TS 24.282 clauses 9.2.3 and 9.2.4: the media plane
     // TS 24.282 clauses 9.2.5.2.2.1, 9.2.5.3.2.1 and 9.2.5.4.2.1: a REFER to a pre-established session.
     if (request.method == "REFER") return pre_session_refer(request);

@@ -156,6 +156,32 @@ def adhoc_call(lab, caller, other):
 
 
 # ------------------------------------------------------------------------------
+def alert_group_call(lab):
+    """alice migrates after an ad hoc group emergency alert of system a. A user of system b calls the alert's group: she
+    is invited in system b, and that caller, whose call system a controls, is told so through system b (TS 24.379
+    clause 17.4.2.1.1, on the 302, step 2)."""
+    label = 'alert\'s group:'
+    select(lab, label, ('alice', 'bob'), SHARED)
+    lab.command('carol', f'adhoc-alert affiliated:{SHARED}')
+    lab.wait(f'{label} alert of carol confirmed',
+             lambda: lab.status('carol').get('adhoc_alert_state', '').startswith('AH-MEA 3'))  # fmt: skip
+    alert = lab.status('carol')['adhoc_alert_group']
+    lab.wait(f'{label} bob alerted', lambda: alert in (lab.status('bob').get('received_adhoc_alerts') or {}))
+    migrate(lab, label)
+    lab.command('bob', 'adhoc emergency alert-group')
+    lab.wait(f'{label} alice in the call of bob', lambda: active(lab, ('bob', 'alice', 'carol')), 30)
+    lab.wait(f'{label} bob told of the ID in system b',
+             lambda: any(entry.get('group') == alert and entry.get('primary_id') == ALICE and entry.get('partner_id') == HEIDI
+                         for entry in lab.status('bob').get('adhoc_redirections') or []))  # fmt: skip
+    lab.speech(label, 'bob', ['alice', 'carol'])
+    lab.command('bob', 'hangup')
+    lab.wait(f'{label} released', lab.idle, 30)
+    lab.command('carol', 'adhoc-alert cancel')
+    lab.wait(f'{label} alert cancelled', lambda: not lab.role_status('a', 'mcptt-server').get('adhoc_alerts'))
+    come_back(lab, label)
+
+
+# ------------------------------------------------------------------------------
 def left_to_migrate(lab):
     """How often the server of system a was told that alice left a call to migrate (TS 24.379 clause 6.2.4)."""
     log = subprocess.run([*lab.compose('a'), 'logs', '--no-log-prefix', 'mcptt-server'], capture_output=True, text=True)
@@ -271,6 +297,7 @@ def body(lab):
     group_call(lab, 'returned:', 'a')
     during_call(lab)
     come_back(lab, 'again:')
+    alert_group_call(lab)
     refused(lab)
 
 

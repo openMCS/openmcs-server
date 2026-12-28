@@ -825,7 +825,9 @@ then reads:
     through the partner's server, as with the called user's own call forwarding (`forwarded_for_partner`).
   - An ad hoc group call's invitation of such a user is answered 302 with warning 191 and the ID in the partner system
     (clause 17.3.2.1.2 step 3a; `adhoc_invitee_migrated`), and the controlling function invites that ID instead (clause
-    17.4.2.1.1; `adhoc_invitee_moved`).
+    17.4.2.1.1; `adhoc_invitee_moved`) and tells the caller by a SIP MESSAGE (`adhoc_caller_redirected`). A caller
+    served by a peer or partner, as in a call on the group of an alert of this system, is told through that server,
+    which takes `<mcptt-calling-user-id>` for the addressee (`adhoc_redirection` in `src/server/parts/peers.cpp`).
   - With MCVideo the user migrates with both services at once. The MCVideo user profile names the partner system too
     (`<MigratablePartnerMCVideoSystemInfo>`; in `site.json` `mcvideo_service` beside `service_uri` in the
     `partner_systems` entry), and the account there has `primary_mcvideo_id`. The client sends a REGISTER of its own for

@@ -88,6 +88,13 @@ std::vector<SipHeader> peer_route(const PeerMap &peers, const std::string &peer,
 std::map<std::string, std::string> configured_peer_users(const Json &servers, const PeerMap &peers);
 
 //------------------------------------------------------------------------------
+// TS 24.379 clause 17.4.2.1.1 step 2 f) (TS 24.281 clause 22.4.2.1.1): the controlling function's SIP MESSAGE that
+// tells the initiator of an ad hoc group call, in <mcptt-calling-user-id>, that the user in <mcptt-request-uri> has
+// migrated: <forwarding-reason> "migrated" with a <forwarding-target-id>. A private call forwarding request has a
+// <request-type> besides.
+bool adhoc_redirection(const McpttInfo &info);
+
+//------------------------------------------------------------------------------
 // TS 24.379 clauses 10.1.1.4.1.1 step 2, 6.3.3.1.7 step 2 and 6.3.3.1.11 step 4 at the terminating participating
 // function: the MC service ID in <mcptt-request-uri> (info) of an INVITE or MESSAGE that a peer's controlling function
 // sent to this function's PSI (own_psi); empty when the request is not one. An INVITE of a controlling function has a
@@ -95,7 +102,8 @@ std::map<std::string, std::string> configured_peer_users(const Json &servers, co
 // server that does not control calls, or for a group call. A request a peer's participating function passes on to a
 // controlling function names its own user in <mcptt-calling-user-id> (clause 6.3.2.1.3): when this server controls
 // calls (controls), a MESSAGE whose calling user the peer serves (served_by_peer) and that has a resource list, in which
-// a user's request names the other user, is not one.
+// a user's request names the other user, is not one. An ad hoc group call's redirection (adhoc_redirection) is for the
+// user in <mcptt-calling-user-id>.
 std::string psi_request_user(const SipMessage &message, const McpttInfo &info, const std::string &own_psi,
                              const ServicePeer &peer, bool controls, bool served_by_peer);
 

@@ -163,6 +163,13 @@ void Clause_10_1_1_4_1_1_PsiRequestUser() {
   message.parts = {{"application/resource-lists+xml", "<resource-lists/>"}};
   assert(psi_request_user(message, info, psi, controlling, true, true).empty());
   message.parts.clear();
+  // Clause 17.4.2.1.1 step 2: the initiator is told that the user in <mcptt-request-uri> has migrated.
+  info.calling_user = "sip:caller@one.example";
+  info.service = {{"forwarding-reason", "migrated"}, {"forwarding-target-id", "sip:b@two.example"}};
+  assert(psi_request_user(message, info, psi, controlling, true, true) == "sip:caller@one.example");
+  info.service["request-type"] = "forward-private-call-request";
+  assert(psi_request_user(message, info, psi, controlling, true, true) == "sip:b@one.example");
+  info.service.clear();
   message.method = "SUBSCRIBE";
   assert(psi_request_user(message, info, psi, controlling, false, false).empty());
 }

@@ -142,6 +142,14 @@ std::map<std::string, std::string> configured_peer_users(const Json &servers, co
 }
 
 //------------------------------------------------------------------------------
+// TS 24.379 clause 17.4.2.1.1 step 2 f) (TS 24.281 clause 22.4.2.1.1).
+bool adhoc_redirection(const McpttInfo &info) {
+  const auto reason = info.service.find("forwarding-reason");
+  return reason != info.service.end() && reason->second == "migrated" && info.service.contains("forwarding-target-id") &&
+         !info.service.contains("request-type");
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clauses 10.1.1.4.1.1 step 2, 6.3.3.1.7 step 2 and 6.3.3.1.11 step 4: the user a controlling function's
 // request to this function's PSI is for.
 std::string psi_request_user(const SipMessage &message, const McpttInfo &info, const std::string &own_psi,
@@ -156,6 +164,8 @@ std::string psi_request_user(const SipMessage &message, const McpttInfo &info, c
     if (!focus && controls && info.session_type != "prearranged" && info.session_type != "chat") return {};
   } else if (message.method != "MESSAGE") {
     return {};
+  } else if (adhoc_redirection(info)) {
+    return info.calling_user;
   } else if (controls && served_by_peer) {
     // A user's request for the controlling function names the other user in its resource list (clauses 10.1.5.3.1 step
     // 8 and 11.1.5.3.1 likewise); the controlling function's MESSAGE to the terminating participating function has none

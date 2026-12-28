@@ -662,15 +662,17 @@ void McServer::adhoc_invitee_moved(const std::shared_ptr<Session> &session, cons
 // user: <forwarding-reason> "migrated", <forwarding-target-id> the MCPTT ID in the partner system, <mcptt-request-uri>
 // the one before the migration and <mcptt-calling-user-id> the initiator.
 void McServer::adhoc_caller_redirected(const Session &session, const std::string &id, const std::string &partner_id) {
-  // A partner's caller (of an alert's group) cannot be told: its server takes <mcptt-request-uri> for the addressee.
+  // The caller of another server's (a partner's, of a call on an alert's group) is told through that server's PSI,
+  // step 2 d): adhoc_redirection tells it that the caller is the addressee.
   const auto *caller = by_id(session.initiator);
-  if (!caller || is_partner(caller->peer) || caller->expires <= std::time(nullptr)) return;
+  if (!caller || caller->expires <= std::time(nullptr)) return;
   McpttInfo info;
   info.request_uri = id;
   info.calling_user = session.initiator;
   info.calling_group = session.group;
   info.service["forwarding-reason"] = "migrated";
   info.service["forwarding-target-id"] = partner_id;
+  event("adhoc_caller_redirected", {{"user_id", session.initiator}, {"group_id", session.group}, {"server", caller->peer}});
   sip_.request("MESSAGE", user_request_uri(*caller), svc_.info_mime, service_info_xml_(info),
                user_route(*caller, {{"P-Asserted-Service", svc_.icsi},
                                     {"P-Asserted-Identity", "<" + own_service_uri() + ">"},

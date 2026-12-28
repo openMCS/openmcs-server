@@ -19,13 +19,16 @@ A container on both networks finds a bare service name on its own system's netwo
 KMS and the IdMS are known by their full names (gms.<domain>, ...): their URIs are key identities (TS 33.180) and the
 issuer of the tokens, so the two systems' must differ. up gives each KMS the other's certificate before the other services start.
 
-With --gateways only the edges of the two systems meet: an MCPTT gateway server (mcptt-gateway, TS 24.379 clause 6.8) in
+With --gateways only the edges of the two systems meet: a gateway server (mcptt-gateway, TS 24.379 clause 6.8) in
 each, known to the other as sip-exchange.<domain>, and the HTTP proxy, known as http-exchange.<domain>. The servers and
 the GMSs are then on their own system's network only, and trust their own system's CA only.
 
 With --migration alice may migrate from system a to system b (TS 24.379 clause 7A), where the account of client-d
 (heidi) is alice's; b has no client-d then. Her client is on both systems' own networks, and knows the servers of b as
 <service>.b.test. Not with --gateways.
+
+With --mcvideo each system also has an MCVideo server (TS 24.281), on the common network as well, and all users and the
+shared groups have MCVideo: the interconnect_video_* scenarios. Not yet with --migration.
 
 The options after prepare's own go to both labs, for example --images TAG --client-image IMAGE --private-call.
 """
@@ -47,8 +50,10 @@ SYSTEMS = {
 ROLES = ['client-a', 'client-b', 'client-c', 'client-d']
 # The services a partner system reaches. The CRL point: a certificate's CRL is fetched by whoever checks it.
 SHARED = ['mcptt-server', 'gms', 'idms', 'crl']
+# The MC service servers of a system that have partners: the service -> its server; the second with --mcvideo.
+SERVERS = {'mcptt': 'mcptt-server', 'mcvideo': 'mcvideo-server'}
 # With gateways: the service -> its name on the common network, where it has a certificate of that name.
-EXCHANGES = {'mcptt-gateway': 'sip-exchange', 'http-proxy': 'http-exchange'}
+EXCHANGES = {'mcptt-gateway': 'sip-exchange', 'mcvideo-gateway': 'video-exchange', 'http-proxy': 'http-exchange'}
 GATEWAY_PORT = 5061
 # What a migrated user's client reaches of the partner system.
 ACCESS = ['sip-core', 'http-proxy', 'idms', 'kms', 'mcptt-server', 'crl']
@@ -71,7 +76,7 @@ def lab_input(system, gateways):
     """The lab.json of one system: config/lab.json with its domain, users, CA name and CRL host."""
     source = load(ROOT / 'config/lab.json')
     if gateways:
-        source['extra_roles'] = ['mcptt-gateway', *EXCHANGES.values()]
+        source['extra_roles'] = ['mcptt-gateway', 'mcvideo-gateway', *EXCHANGES.values()]
     domain, users = system['domain'], system['users']
     source.update(domain=domain, ca_name=f'OpenMCS lab CA of {domain}', crl_host=f'crl.{domain}')
     for user, name, other in zip(source['users'], users[:2], reversed(users[:2]), strict=True):
@@ -195,10 +200,12 @@ def adhoc_rights(directory):
                 user['adhoc_call'].update(emergency=True, modify=True, alert=True, alert_cancel=True,
                                           alert_participants=True)  # fmt: skip
         if site['groups'][0]['protect_media']:
+            # With --mcvideo the system has such a group already, of its own users.
+            site['groups'] = [group for group in site['groups'] if group['id'] != groups[key]]
             site['groups'].append(dict(id=groups[key], members=ids['a'] + ids['b'], preconfigured_use_only=True,
                                        protect_media=True, protect_floor=True))  # fmt: skip
             for user in site['users']:
-                user['groups'] += list(groups.values())
+                user['groups'] = list(dict.fromkeys(user['groups'] + list(groups.values())))
             server_path = directory / key / 'generated/mcptt-server.json'
             server = load(server_path)
             server['mcptt']['adhoc_call']['security_groups'] = [groups[key]]
@@ -263,6 +270,75 @@ def alias_rights(directory):
 
 
 # ------------------------------------------------------------------------------
+def video_rights(directory):
+    """MCVideo as the functions above set up MCPTT (TS 24.281, TS 24.484 clause 9.3): the same users, by their MCVideo
+    IDs, in the shared, ad hoc and regroup groups and in the functional aliases, and with the rights of calls to the
+    partner's users. The multi-talker group shared-talk has no MCVideo part. The group shared-video@<domain> has all
+    eight users: those of client-d accept each transmission by hand and are not queued."""
+    clients = {key: [load(directory / key / f'generated/{role}.json') for role in ROLES] for key in SYSTEMS}
+    video = {client['mcptt']['user_id']: client['mcvideo']['user_id'] for two in clients.values() for client in two}
+    ids = {key: [client['mcvideo']['user_id'] for client in clients[key]] for key in SYSTEMS}
+    first_two = ids['a'][:2] + ids['b'][:2]
+    for key in SYSTEMS:
+        path = directory / key / 'generated/site.json'
+        site = load(path)
+        policy = site['groups'][0]['mcvideo'].get('priority_policy', {})
+        site['groups'].append(dict({field: site['groups'][0][field] for field in ('protect_media', 'protect_floor')},
+                                   id=f'sip:shared-video@{SYSTEMS[key]["domain"]}', members=list(video)))  # fmt: skip
+        for group in site['groups']:
+            name = group['id'].removeprefix('sip:').split('@')[0]
+            if name not in ('shared', 'shared-chat', 'shared-video', 'adhoc-security', 'regroup-preconf', 'regroup-chat'):
+                continue
+            members = [video[member] for member in group['members']]
+            group['mcvideo'] = dict(members=members)
+            if policy:
+                group['mcvideo']['priority_policy'] = {
+                    field: members if field.endswith('_users') else value for field, value in policy.items()
+                }
+            if group.get('preconfigured_use_only'):
+                group['mcvideo']['preconfigured_use_only'] = True
+        for alias in site['functional_aliases']:
+            alias['mcvideo_users'] = [video[user] for user in alias['users']]
+        other = ids['b' if key == 'a' else 'a']
+        for user in site['users']:
+            rights, own = user['mcvideo'], user['mcvideo_id']
+            # The partner's groups, which this system's configuration has no members of.
+            there = '@' + SYSTEMS['b' if key == 'a' else 'a']['domain']
+            user['mcvideo_groups'] = [group for group in dict.fromkeys(user['groups']) if group.endswith(there)
+                                      and 'shared-talk' not in group] + ['sip:shared-video' + there]  # fmt: skip
+            if rights['private_call'].get('targets'):
+                rights['private_call']['targets'] += other
+            if own not in first_two:
+                continue
+            rights['private_call'].update(dict.fromkeys(('ambient_remote', 'ambient_local'), True))
+            rights['adhoc_call'].update(emergency=True, modify=True, alert=True, alert_cancel=True,
+                                        alert_participants=True)  # fmt: skip
+            rights.update(request_affiliated_groups=True, affiliate_others=True, remote_group_selection=first_two,
+                          regroup=own == ids[key][0])  # fmt: skip
+            if own == ids[key][1]:
+                rights.update(functional_alias_takeover=True, functional_alias_query=True)
+        server_path = directory / key / 'generated/mcvideo-server.json'
+        server = load(server_path)
+        limit = server['mcvideo']['adhoc_call']['max_participants'] = 8
+        if 'adhoc_group_call' in site.get('service_config', {}).get('mcvideo', {}):
+            site['service_config']['mcvideo']['adhoc_group_call']['max_participants'] = limit
+        save(server_path, server)
+        save(path, site)
+
+
+# ------------------------------------------------------------------------------
+def video_sessions(directory):
+    """MCVideo pre-established sessions (TS 24.281 clause 8), as --pre-established has them for MCPTT: allowed by the
+    servers, and made by the clients on command (mcvideo-pre-establish)."""
+    for key in SYSTEMS:
+        for name in ('mcvideo-server', *ROLES):
+            path = directory / key / f'generated/{name}.json'
+            config = load(path)
+            config['mcvideo'].update(dict(pre_established=True) if name in ROLES else dict(resource_sharing='rx'))
+            save(path, config)
+
+
+# ------------------------------------------------------------------------------
 def answering_kms(directory):
     """The second user of each system finds the KMS of the other system's second user in the user profile
     (<PrivateCallKMSURI>, TS 24.379 clause 6.2.8.3.9), and system b's first user that of system a's first. The user who
@@ -298,13 +374,14 @@ def new_spk():
 
 
 # ------------------------------------------------------------------------------
-def gateways_of(directory, key, network, spk):
-    """An MCPTT gateway server and the HTTP proxy as the edges of one system (TS 24.379 clause 6.8, TS 33.180 clause
-    11.1.3). spk: the SPK of the two gateways; the server and its gateway get one of their own."""
+def gateways_of(directory, key, network, spks):
+    """A gateway server of each service and the HTTP proxy as the edges of one system (TS 24.379 clause 6.8, TS 24.281
+    clause 6.9, TS 33.180 clause 11.1.3). spks: by service, the SPK of its two gateways; the server and its gateway get
+    one of their own."""
     lab, domain = directory / key, SYSTEMS[key]['domain']
     partner = SYSTEMS['b' if key == 'a' else 'a']['domain']
     tls, path = lab / 'generated/tls', lab / 'compose.json'
-    compose, server = load(path), load(lab / 'generated/mcptt-server.json')
+    compose = load(path)
     compose['networks']['interconnect'] = dict(name=network, external=True)
     compose['services']['crl']['networks'] = {
         'mcx': dict(aliases=[f'crl.{domain}'], gw_priority=1),
@@ -322,54 +399,63 @@ def gateways_of(directory, key, network, spk):
         alias = EXCHANGES[name]
         return {'mcx': dict(aliases=[name], gw_priority=1), 'interconnect': dict(aliases=[f'{alias}.{domain}'])}
 
-    # The gateway: a copy of the server's service with a configuration of its own.
-    gateway = json.loads(json.dumps(compose['services']['mcptt-server']))
-    clear = '--disable-tls' in gateway['command']
-    kept = ('/artifacts', '/config/tls/ca.crt')
-    config_path = lab / 'generated/mcptt-gateway.json'
-    gateway.update(
-        entrypoint=['/usr/local/bin/openmcx-mcptt-gateway'],
-        command=['--config', '/config/mcptt-gateway.json'] + ['--disable-tls'] * clear,
-        image=gateway['image'].replace('openmcx-mcptt-server', 'openmcx-mcptt-gateway'),
-        networks=edge('mcptt-gateway'),
-        depends_on={'crl': dict(condition='service_healthy')},
-        volumes=[volume for volume in gateway['volumes'] if volume['target'] in kept]
-        + [*certificate('mcptt-gateway'), *certificate('sip-exchange'), bundle,
-           dict(type='bind', source=str(config_path), target='/config/mcptt-gateway.json', read_only=True)],
-    )  # fmt: skip
-    gateway.pop('ports', None)
-    gateway['healthcheck']['test'] = [
-        word.replace('/artifacts/mcptt-server/', '/artifacts/mcptt-gateway/') for word in gateway['healthcheck']['test']
-    ]
-    compose['services']['mcptt-gateway'] = gateway
-    (lab / 'artifacts/mcptt-gateway').mkdir(parents=True, exist_ok=True)
+    def gateway_of(service, spk):
+        """The gateway: a copy of the server's service in the lab with a configuration of its own."""
+        name = f'{service}-gateway'
+        exchange, clear = EXCHANGES[name], '--disable-tls' in compose['services'][f'{service}-server']['command']
+        server = load(lab / f'generated/{service}-server.json')
+        gateway = json.loads(json.dumps(compose['services'][f'{service}-server']))
+        kept = ('/artifacts', '/config/tls/ca.crt')
+        config_path = lab / f'generated/{name}.json'
+        gateway.update(
+            entrypoint=['/usr/local/bin/openmcx-gateway'],
+            command=['--config', f'/config/{name}.json'] + ['--disable-tls'] * clear,
+            image=gateway['image'].replace(f'openmcx-{service}-server', 'openmcx-gateway'),
+            networks=edge(name),
+            depends_on={'crl': dict(condition='service_healthy')},
+            volumes=[volume for volume in gateway['volumes'] if volume['target'] in kept]
+            + [*certificate(name), *certificate(exchange), bundle,
+               dict(type='bind', source=str(config_path), target=f'/config/{name}.json', read_only=True)],
+        )  # fmt: skip
+        gateway.pop('ports', None)
+        gateway['healthcheck']['test'] = [
+            word.replace(f'/artifacts/{service}-server/', f'/artifacts/{name}/') for word in gateway['healthcheck']['test']
+        ]
+        compose['services'][name] = gateway
+        (lab / f'artifacts/{name}').mkdir(parents=True, exist_ok=True)
 
-    inside = new_spk() if spk else None
-    own_uri, partner_uri = f'sip:mcptt-gateway@{domain}', f'sip:partner-{partner}@{domain}'
+        inside = new_spk() if spk else None
+        own_uri, partner_uri = f'sip:{name}@{domain}', f'sip:partner-{partner}@{domain}'
 
-    def side(host, identity, role, authority):
-        return dict(sip=dict(listen='0.0.0.0', advertise=host, port=GATEWAY_PORT, identity=identity,
-                             core_uri='sip:mcptt-server:5061;transport=tls', session_expires=90),
-                    media=dict(advertise=host, rtp_port=20000, floor_port=30000),
-                    tls=dict(ca_file=f'/config/tls/{authority}', cert_file=f'/config/tls/{role}.crt',
-                             key_file=f'/config/tls/{role}.key'))  # fmt: skip
+        def side(host, identity, role, authority):
+            media = dict(advertise=host, rtp_port=20000, floor_port=30000)
+            if service == 'mcvideo':
+                media['video_port'] = 25000
+            return dict(sip=dict(listen='0.0.0.0', advertise=host, port=GATEWAY_PORT, identity=identity,
+                                 core_uri=f'sip:{service}-server:5061;transport=tls', session_expires=90),
+                        media=media,
+                        tls=dict(ca_file=f'/config/tls/{authority}', cert_file=f'/config/tls/{role}.crt',
+                                 key_file=f'/config/tls/{role}.key'))  # fmt: skip
 
-    entry = dict(host=f'sip-exchange.{partner}', service_uri=f'sip:mcptt-gateway@{partner}', internal_uri=partner_uri)
-    known = dict(host='mcptt-server', service_uri=server['mcptt']['service_uri'])
-    if spk:
-        entry['spk'], known['spk'] = spk, inside
-    save(config_path, dict(
-        side('mcptt-gateway', partner_uri, 'mcptt-gateway', 'ca.crt'),
-        external=side(f'sip-exchange.{domain}', own_uri, 'sip-exchange', 'ca-partners.crt'),
-        control_fifo='/run/mcx/control', status_file='/artifacts/mcptt-gateway/status.json',
-        gateway=dict(service_uri=own_uri, server=known, partners={partner: entry})))  # fmt: skip
+        entry = dict(host=f'{exchange}.{partner}', service_uri=f'sip:{name}@{partner}', internal_uri=partner_uri)
+        known = dict(host=f'{service}-server', service_uri=server[service]['service_uri'])
+        if spk:
+            entry['spk'], known['spk'] = spk, inside
+        save(config_path, dict(
+            side(name, partner_uri, name, 'ca.crt'),
+            external=side(f'{exchange}.{domain}', own_uri, exchange, 'ca-partners.crt'),
+            control_fifo='/run/mcx/control', status_file=f'/artifacts/{name}/status.json',
+            gateway=dict(service=service, service_uri=own_uri, server=known, partners={partner: entry})))  # fmt: skip
 
-    # The server knows the partner by its gateway.
-    peer = dict(host='mcptt-gateway', service_uri=partner_uri, mutual_aid='groups')
-    if spk:
-        peer.update(spk=inside, kms_uri=f'https://kms.{partner}:8443')
-    server['mcptt']['interconnection'] = dict(alias_refresh_s=5, partners={partner: peer})
-    save(lab / 'generated/mcptt-server.json', server)
+        # The server knows the partner by its gateway.
+        peer = dict(host=name, service_uri=partner_uri, mutual_aid='groups')
+        if spk:
+            peer.update(spk=inside, kms_uri=f'https://kms.{partner}:8443')
+        server[service]['interconnection'] = dict(alias_refresh_s=5, partners={partner: peer})
+        save(lab / f'generated/{service}-server.json', server)
+
+    for service, spk in spks.items():
+        gateway_of(service, spk)
 
     # HTTP between the systems: the GMS through its own proxy and the partner's.
     proxy = compose['services']['http-proxy']
@@ -389,33 +475,35 @@ def gateways_of(directory, key, network, spk):
 
 
 # ------------------------------------------------------------------------------
-def interconnect(directory, key, network, spk):
-    """Put the shared services of one system on the common network and make its MCPTT server and GMS trust the partner's
-    CA. spk: the SPK of the two MCPTT servers (TS 33.180 clause 5.5), or None."""
+def interconnect(directory, key, network, spks):
+    """Put the shared services of one system on the common network and make its MC service servers and GMS trust the
+    partner's CA. spks: service -> the SPK of the two servers of the service (TS 33.180 clause 5.5), or None."""
     lab, domain = directory / key, SYSTEMS[key]['domain']
     path = lab / 'compose.json'
     compose = load(path)
+    servers = {service: name for service, name in SERVERS.items() if service in spks}
     compose['networks']['interconnect'] = dict(name=network, external=True)
-    for name in SHARED:
+    for name in dict.fromkeys([*SHARED, *servers.values()]):
         alias = dict(aliases=[f'{name}.{domain}'])
         compose['services'][name]['networks'] = {'mcx': dict(alias, gw_priority=1), 'interconnect': alias}
     compose['services']['kms']['networks'] = {'mcx': dict(aliases=[f'kms.{domain}'])}
     bundle = partner_bundle(directory, key)
-    for name in ('mcptt-server', 'gms'):
+    for name in (*servers.values(), 'gms'):
         compose['services'][name]['volumes'].append(bundle)
     save(path, compose)
-    config_path = lab / 'generated/mcptt-server.json'
-    config = load(config_path)
-    config['tls']['ca_file'] = '/config/tls/ca-partners.crt'
-    # The name both networks have for the server: its own clients and SIP core, and the partner, reach it by it.
-    config['sip']['advertise'] = config['media']['advertise'] = f'mcptt-server.{domain}'
-    # docs/DEVELOPER_GUIDE.md, "Interconnection": the partner's MCPTT server, by the partner's domain.
     partner = SYSTEMS['b' if key == 'a' else 'a']['domain']
-    entry = dict(host=f'mcptt-server.{partner}', service_uri=f'sip:mcptt@{partner}', mutual_aid='groups')
-    if spk:
-        entry.update(spk=spk, kms_uri=f'https://kms.{partner}:8443')
-    config['mcptt']['interconnection'] = dict(alias_refresh_s=5, partners={partner: entry})
-    save(config_path, config)
+    for service, name in servers.items():
+        config_path = lab / f'generated/{name}.json'
+        config = load(config_path)
+        config['tls']['ca_file'] = '/config/tls/ca-partners.crt'
+        # The name both networks have for the server: its own clients and SIP core, and the partner, reach it by it.
+        config['sip']['advertise'] = config['media']['advertise'] = f'{name}.{domain}'
+        # docs/DEVELOPER_GUIDE.md, "Interconnection": the partner's server, by the partner's domain.
+        entry = dict(host=f'{name}.{partner}', service_uri=f'sip:{service}@{partner}', mutual_aid='groups')
+        if spks[service]:
+            entry.update(spk=spks[service], kms_uri=f'https://kms.{partner}:8443')
+        config[service]['interconnection'] = dict(alias_refresh_s=5, partners={partner: entry})
+        save(config_path, config)
 
 
 # ------------------------------------------------------------------------------
@@ -537,11 +625,21 @@ def prepare(directory, project, options, gateways=False, migrating=False):
     regroup_rights(directory)
     alias_rights(directory)
     answering_kms(directory)
-    spk = new_spk() if '--protected' in options else None
+    video = '--mcvideo' in options
+    if video:
+        video_rights(directory)
+        if '--pre-established' in options:
+            video_sessions(directory)
+    # Each service's servers have an SPK of their own.
+    spks = {service: new_spk() if '--protected' in options else None for service in SERVERS
+            if service == 'mcptt' or video}  # fmt: skip
     network = f'{project}-interconnect'
     for key in SYSTEMS:
-        (gateways_of if gateways else interconnect)(directory, key, network, spk)
-    lab = dict(project=project, network=network, gateways=gateways, xml_protection='--xml-protection' in options,
+        if gateways:
+            gateways_of(directory, key, network, spks)
+        else:
+            interconnect(directory, key, network, spks)
+    lab = dict(project=project, network=network, gateways=gateways, mcvideo=video, xml_protection='--xml-protection' in options,
                protected='--protected' in options, priority='--priority' in options, tls='--debug-sip' not in options)  # fmt: skip
     if migrating:
         lab.update(migration=True, access=f'{project}-b-own')
@@ -614,35 +712,41 @@ def down(directory, lab):
 
 # ------------------------------------------------------------------------------
 def smoke(directory, lab):
-    """Each system's prearranged group call scenario, in both systems at the same time."""
-    both(lambda key: [sys.executable, str(ROOT / 'tests/integration/prearranged_scenario.py'),
-                      '--compose', str(directory / key / 'compose.json'),
-                      '--artifacts', str(directory / key / 'artifacts'),
-                      '--project', f'{lab["project"]}-{key}'], 'prearranged_scenario')  # fmt: skip
+    """Each system's prearranged group call scenarios, in both systems at the same time."""
+    for scenario in ['prearranged_scenario'] + ['mcvideo_group_call_scenario'] * lab['mcvideo']:
+        both(lambda key: [sys.executable, str(ROOT / f'tests/integration/{scenario}.py'),  # noqa: B023
+                          '--compose', str(directory / key / 'compose.json'),
+                          '--artifacts', str(directory / key / 'artifacts'),
+                          '--project', f'{lab["project"]}-{key}'], scenario)  # noqa: B023  # fmt: skip
 
 
 # ------------------------------------------------------------------------------
 def reach(directory, lab):
-    """Each MCPTT server (or gateway) opens a mutual TLS connection to the other's SIP port, and none to a service not shared."""
-    # With gateways: the gateway servers, over the SIP exchange's names and certificates.
+    """Each server (or gateway) of a service opens a mutual TLS connection to the other's SIP port, and none to a service
+    not shared."""
+    # With gateways: the gateway servers, over the names and certificates of their SIP exchanges.
     through = lab.get('gateways')
-    container, shown = ('mcptt-gateway', 'sip-exchange') if through else ('mcptt-server', 'mcptt-server')
-    hidden_names = ['sip-core', 'mcptt-server', 'gms'] if through else ['sip-core']
+    services = SERVERS if lab.get('mcvideo') else ['mcptt']
+    servers = [f'{service}-server' for service in services]
+    hidden_names = ['sip-core', *servers, 'gms'] if through else ['sip-core']
     for key, other in (('a', 'b'), ('b', 'a')):
         domain = SYSTEMS[other]['domain']
-        execute = [*compose_command(directory, lab['project'], key), 'exec', '-T', container]
-        # curl speaks no SIP: a completed handshake is the point (exit status 0, or an error after the connection).
-        result = subprocess.run(
-            [*execute, 'curl', '--silent', '--show-error', '--verbose', '--max-time', '5', '--output', '/dev/null',
-             '--cacert', '/config/tls/ca-partners.crt', '--cert', f'/config/tls/{shown}.crt',
-             '--key', f'/config/tls/{shown}.key', f'https://{shown}.{domain}:5061/'],
-            capture_output=True, text=True)  # fmt: skip
-        if 'SSL certificate verify ok' not in result.stderr and 'SSL certificate verified' not in result.stderr:
-            raise SystemExit(f'{key}: no TLS connection to {shown}.{domain}:\n{result.stderr}')
-        for name in hidden_names:
-            if subprocess.run([*execute, 'getent', 'hosts', f'{name}.{domain}'], capture_output=True).returncode == 0:
-                raise SystemExit(f'{key}: {name}.{domain} is reachable')
-        print(f'{key}: {shown}.{domain} reached over mutual TLS; not reachable: {", ".join(hidden_names)}')
+        for service, server in zip(services, servers):
+            container, shown = (f'{service}-gateway', EXCHANGES[f'{service}-gateway']) if through else (server, server)
+            execute = [*compose_command(directory, lab['project'], key), 'exec', '-T', container]
+            # curl speaks no SIP: a completed handshake is the point (exit status 0, or an error after the connection).
+            result = subprocess.run(
+                [*execute, 'curl', '--silent', '--show-error', '--verbose', '--max-time', '5', '--output', '/dev/null',
+                 '--cacert', '/config/tls/ca-partners.crt', '--cert', f'/config/tls/{shown}.crt',
+                 '--key', f'/config/tls/{shown}.key', f'https://{shown}.{domain}:5061/'],
+                capture_output=True, text=True)  # fmt: skip
+            if 'SSL certificate verify ok' not in result.stderr and 'SSL certificate verified' not in result.stderr:
+                raise SystemExit(f'{key}: no TLS connection to {shown}.{domain}:\n{result.stderr}')
+            for name in hidden_names:
+                hosts = subprocess.run([*execute, 'getent', 'hosts', f'{name}.{domain}'], capture_output=True)
+                if hosts.returncode == 0:
+                    raise SystemExit(f'{key}: {name}.{domain} is reachable')
+            print(f'{key}: {shown}.{domain} reached over mutual TLS; not reachable: {", ".join(hidden_names)}')
 
 
 # ------------------------------------------------------------------------------

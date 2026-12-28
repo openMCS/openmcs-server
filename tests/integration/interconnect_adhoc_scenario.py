@@ -19,8 +19,9 @@ A, B = 'sip:shared@a.test', 'sip:shared@b.test'
 
 # ------------------------------------------------------------------------------
 def server_events(lab, system, name):
-    """The events of a name that a system's MCPTT server has logged."""
-    log = subprocess.run([*lab.compose(system), 'logs', '--no-log-prefix', 'mcptt-server'], capture_output=True, text=True)
+    """The events of a name that a system's server of the lab's service has logged."""
+    log = subprocess.run([*lab.compose(system), 'logs', '--no-log-prefix', f'{lab.service}-server'],
+                         capture_output=True, text=True)  # fmt: skip
     return [json.loads(line) for line in log.stdout.splitlines() if line.startswith('{') and f'"event":"{name}"' in line]
 
 

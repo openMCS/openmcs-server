@@ -521,6 +521,21 @@ SipResponse McServer::relay_outgoing(const SipMessage &message, User &user, cons
 }
 
 //------------------------------------------------------------------------------
+// The answer to a controlling function's INVITE for a user without a binding here. TS 24.281 clause 10.2.2.3.2 steps 3
+// and 5: a private call is refused with 480 and warning 146, the client's Answer-Mode Indication not having come; a
+// video pull or push (clauses 12.2.3.1.2 and 13.2.3.1.2) and an ambient viewing call (clause 15.3.2.1 step 4) with 404.
+// Any other keeps the caller's status.
+void McServer::no_binding(const McpttInfo &info, SipResponse &response) const {
+  if (svc_.service != Service::mcvideo) return;
+  if (info.session_type == "private") {
+    response.status_code = 480;
+    response.headers = {{"Warning", warning_value(warn(Warning::service_settings_unknown))}};
+  } else if (video_one_to_one(info.session_type) || info.session_type == svc_.ambient) {
+    response.status_code = 404;
+  }
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clauses 10.1.1.3.2 and 11.1.1.3.2: the terminating participating function passes the
 // controlling function's call to the served user. A chat group call (the emergency or imminent peril fan-out to the
 // affiliated members not in the call): TS 24.379 10.1.2.3.1.3 p2 5), 6), 7), 8), 9), 10), 11) for the INVITE to the
@@ -531,11 +546,12 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
     response.status_code = 488;
     return response;
   }
+  const auto info = message_info(message, svc_);
   if (user.expires <= std::time(nullptr)) {
     response.status_code = 480;
+    no_binding(info, response);
     return response;
   }
-  const auto info = message_info(message, svc_);
   // An emergency or imminent peril chat temporary group session invites the members it does not know to be in the
   // call: one who takes part through a constituent group's call here is in it already (warning 196).
   if (info.session_type == "chat" && participates_here(user.id, info.calling_group)) {
@@ -543,8 +559,12 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
     response.headers = {{"Warning", warning_value(warn(Warning::participates_elsewhere))}};
     return response;
   }
-  if (info.session_type == "private" || info.session_type == "first-to-answer") {
-    // TS 24.379 clause 11.1.1.3.2 steps 8 and 9: the called user's own authorisation.
+  const bool one_to_one = info.session_type == "private" || video_one_to_one(info.session_type);
+  const bool ambient = info.session_type == svc_.ambient;
+  if (one_to_one || ambient || info.session_type == "first-to-answer") {
+    // TS 24.379 clause 11.1.1.3.2 steps 8 and 9 (TS 24.281 clause 10.2.2.3.2, also for the one-to-one video pull and
+    // push of clauses 12.2.3 and 13.2.3): the called user's own authorisation. An ambient call asks only whether the
+    // user may be called (ambient_callee_refusal).
     Json policy;
     try {
       policy = user_profile(user.id).value("private_call", Json::object());
@@ -552,7 +572,13 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
       response.status_code = 404;
       return response;
     }
-    if (const auto decision = authorize_private_callee(policy, info.calling_user, svc_); !decision) {
+    if (ambient) {
+      if (!policy.value("callable", true)) {
+        response.status_code = 403;
+        response.headers = {{"Warning", warning_value(warn(Warning::not_callable_in_private_call))}};
+        return response;
+      }
+    } else if (const auto decision = authorize_private_callee(policy, info.calling_user, svc_); !decision) {
       response.status_code = decision.status;
       response.headers = {{"Warning", warning_value(decision.warning)}};
       return response;
@@ -591,7 +617,7 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
     return response;
   }
   relay->ambient_party = info.session_type == svc_.ambient && info.ambient_listening_type == "remote-init";
-  relay->private_call = info.session_type == "private" || info.session_type == svc_.ambient;
+  relay->private_call = one_to_one || ambient;
   // TS 24.379 clause 6.3.2.5 (the terminating participating function, clause 11.1.1.3.2 step 11): the called user's
   // forwarding on no answer starts TNP1 before the INVITE goes to the client.
   if (svc_.service == Service::mcptt && info.session_type == "private") try {

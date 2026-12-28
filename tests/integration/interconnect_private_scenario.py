@@ -35,9 +35,9 @@ def active(lab, caller, callee, system):
 # ------------------------------------------------------------------------------
 def raw_message(lab, network_of, asserted, calling, called, certificate=None):
     """The status of a SIP MESSAGE sent to system b's server over TLS with system a's server certificate, from the
-    network of system a's MCPTT server (network_of 'mcptt-server') or of another container on the common network."""
+    network of system a's server (network_of 'server') or of another container on the common network."""
     server = lab.edge
-    if network_of == 'mcptt-server':
+    if network_of == 'server':
         container = subprocess.run(lab.compose('a') + ['ps', '-q', server['service']], capture_output=True, text=True,
                                    check=True).stdout.strip()  # fmt: skip
         network = f'container:{container}'
@@ -47,7 +47,8 @@ def raw_message(lab, network_of, asserted, calling, called, certificate=None):
         ['docker', 'run', '--rm', '-i', '--network', network, '--user', '0', '-v',
          f'{lab.directory / "a/generated/tls"}:/tls:ro', '-v', f'{ROOT / "tests/integration"}:/probe:ro',
          'openmcx-dev:0.7', 'python3', '/probe/partner_probe.py'],
-        input=json.dumps(dict(host=f'{server["name"]}.b.test', target=server['uri'] + 'b.test', certificate=certificate or server['name'],
+        input=json.dumps(dict(service=lab.service, host=f'{server["name"]}.b.test', target=server['uri'] + 'b.test',
+                              certificate=certificate or server['name'],
                               asserted=asserted, calling=calling, called=called)),
         capture_output=True, text=True, timeout=60)  # fmt: skip
     if run.returncode:
@@ -104,9 +105,9 @@ def body(lab):
         print('IPC-07, IPC-08 not run: SIP without TLS (--debug-sip)', flush=True)
         return
     psi, bob = lab.edge['uri'] + 'a.test', lab.ids['bob']
-    status = raw_message(lab, 'mcptt-server', psi, 'sip:mallory.mcptt@b.test', bob)
+    status = raw_message(lab, 'server', psi, 'sip:mallory.mcptt@b.test', bob)
     lab.check(f'IPC-07 a partner naming a user of another domain is refused ({status})', status == 403)
-    status = raw_message(lab, 'mcptt-server', lab.edge['uri'] + 'b.test', lab.ids['alice'], bob)
+    status = raw_message(lab, 'server', lab.edge['uri'] + 'b.test', lab.ids['alice'], bob)
     lab.check(f'IPC-07 a partner asserting another PSI is refused ({status})', status == 403)
     status = raw_message(lab, 'interconnect', psi, lab.ids['alice'], bob)
     lab.check(f'IPC-08 a source that is no partner is refused ({status})', status == 403)

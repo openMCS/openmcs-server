@@ -101,6 +101,9 @@ def interconnected(name, flags, scenarios, tags=()):
     return dict(lab(name, 'pair', flags, scenarios, ['mcptt', 'interconnect', *tags]), alone=True)
 
 
+# The scenarios of MCVideo calls between two interconnected systems.
+VIDEO_CALLS = ['interconnect_video_private_scenario', 'interconnect_video_group_scenario']
+
 # The matrix. The labs come from prepare-prearranged-test.py, those of kind "pair" from interconnect-lab.py. --mcdata-release is left out of
 # the IP connectivity labs (its tunnel limits), and --priority needs --floor-queue.
 LABS = [
@@ -154,6 +157,32 @@ LABS = [
         'interconnect-gateways-pre-established',
         ['--gateways', '--pre-established'],
         ['interconnect_pre_established_scenario'],
+    ),
+    # The same in MCVideo (TS 24.281, TS 24.581).
+    interconnected('interconnect-video', ['--mcvideo', '--priority'], VIDEO_CALLS, ['mcvideo']),
+    interconnected(
+        'interconnect-video-protected',
+        ['--mcvideo'] + KEYS + XML + ['--priority'],
+        VIDEO_CALLS,
+        ['mcvideo', 'protected'],
+    ),
+    interconnected(
+        'interconnect-video-gateways',
+        ['--mcvideo', '--gateways', '--priority'],
+        ['interconnect_video_gateway_scenario', *VIDEO_CALLS],
+        ['mcvideo'],
+    ),
+    interconnected(
+        'interconnect-video-gateways-protected',
+        ['--mcvideo', '--gateways'] + KEYS + XML + ['--priority'],
+        ['interconnect_video_gateway_scenario', *VIDEO_CALLS],
+        ['mcvideo', 'protected'],
+    ),
+    interconnected(
+        'interconnect-video-pre-established',
+        ['--mcvideo', '--pre-established'] + KEYS + XML + ['--priority'],
+        ['interconnect_video_pre_established_scenario'],
+        ['mcvideo', 'protected'],
     ),
     interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario']),
     interconnected('interconnect-migration-gateways', ['--migration', '--gateways'], ['interconnect_migration_scenario']),

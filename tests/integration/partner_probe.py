@@ -2,10 +2,10 @@
 # OpenMCS Licence Information : AGPL-3.0-or-later
 #
 
-"""One SIP MESSAGE to a partner's MCPTT server over mutual TLS, for interconnect_private_scenario.py: the request as JSON
-on the standard input (host, certificate, target, asserted, calling, called), the final status code on the standard output.
+"""One SIP MESSAGE to a partner's MCPTT or MCVideo server over mutual TLS, for interconnect_private_scenario.py: the request
+as JSON on the standard input (service, host, certificate, target, asserted, calling, called), the final status code on the standard output.
 
-Specifications: RFC 3261, RFC 3325, TS 24.379 V19.7.0 annex F.1 (Rel-19).
+Specifications: RFC 3261, RFC 3325, TS 24.379 V19.7.0 annex F.1, TS 24.281 V19.6.0 annex F.1 (Rel-19).
 """
 
 import json
@@ -15,12 +15,14 @@ import ssl
 import sys
 
 request = json.load(sys.stdin)
+service = request['service']
+namespace = {'mcptt': 'mcpttInfo', 'mcvideo': 'mcvideoInfo'}[service]
 info = (
     '<?xml version="1.0" encoding="UTF-8"?>\n'
-    '<mcpttinfo xmlns="urn:3gpp:ns:mcpttInfo:1.0"><mcptt-Params>'
-    f'<mcptt-request-uri type="Normal"><mcpttURI>{request["called"]}</mcpttURI></mcptt-request-uri>'
-    f'<mcptt-calling-user-id type="Normal"><mcpttURI>{request["calling"]}</mcpttURI></mcptt-calling-user-id>'
-    '</mcptt-Params></mcpttinfo>'
+    f'<{service}info xmlns="urn:3gpp:ns:{namespace}:1.0"><{service}-Params>'
+    f'<{service}-request-uri type="Normal"><{service}URI>{request["called"]}</{service}URI></{service}-request-uri>'
+    f'<{service}-calling-user-id type="Normal"><{service}URI>{request["calling"]}</{service}URI></{service}-calling-user-id>'
+    f'</{service}-Params></{service}info>'
 )
 context = ssl.create_default_context(cafile='/tls/ca-partners.crt')
 context.load_cert_chain(f'/tls/{request["certificate"]}.crt', f'/tls/{request["certificate"]}.key')
@@ -36,9 +38,9 @@ with socket.create_connection((request['host'], 5061), timeout=10) as plain:
             f'Call-ID: {secrets.token_hex(12)}',
             'CSeq: 1 MESSAGE',
             f'P-Asserted-Identity: <{request["asserted"]}>',
-            'P-Asserted-Service: urn:urn-7:3gpp-service.ims.icsi.mcptt',
-            'Accept-Contact: *;+g.3gpp.mcptt;require;explicit',
-            'Content-Type: application/vnd.3gpp.mcptt-info+xml',
+            f'P-Asserted-Service: urn:urn-7:3gpp-service.ims.icsi.{service}',
+            f'Accept-Contact: *;+g.3gpp.{service};require;explicit',
+            f'Content-Type: application/vnd.3gpp.{service}-info+xml',
             f'Content-Length: {len(info)}',
             '', info])  # fmt: skip
         connection.sendall(message.encode())

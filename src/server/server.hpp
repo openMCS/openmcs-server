@@ -1102,6 +1102,7 @@ protected:
   std::vector<BodyPart> talking_location_parts(std::vector<BodyPart> parts, const User &user, const McpttInfo &info,
                                                bool implicit);
 
+  void no_binding(const McpttInfo &info, SipResponse &response) const;
   SipResponse relay_incoming(const SipMessage &message, const std::string &peer, const User &user);
 
   void relay_answer(const std::shared_ptr<Relay> &relay, const SipResponse &response, bool toward_peer);

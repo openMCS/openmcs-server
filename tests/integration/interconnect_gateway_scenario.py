@@ -3,7 +3,7 @@
 # OpenMCS Licence Information : AGPL-3.0-or-later
 #
 
-"""The MCPTT gateway servers between two interconnected systems (tools/interconnect-lab.py prepare --gateways ...
+"""The gateway servers between two interconnected systems (tools/interconnect-lab.py prepare --gateways ...
 --private-call): who may reach a gateway, the local policy of each side, and the topology hiding. What a gateway carries
 is read from the wire in a lab made with --disable-tls; with TLS that part checks the addresses only.
 
@@ -19,7 +19,8 @@ from interconnect_lab import ROOT, InterconnectLab
 from interconnect_private_scenario import active, raw_message
 
 # Host names of a system that only its own servers use.
-HOSTS = ['sip-core', 'mcptt-server', 'mcptt-gateway:', 'mcptt-gateway.', 'http-proxy', 'idms', 'cms', 'mcx-user-db']
+HOSTS = ['sip-core', 'mcptt-server', 'mcptt-gateway:', 'mcptt-gateway.', 'mcvideo-server', 'mcvideo-gateway:',
+         'mcvideo-gateway.', 'http-proxy', 'idms', 'cms', 'mcx-user-db']  # fmt: skip
 
 
 # ------------------------------------------------------------------------------
@@ -28,7 +29,7 @@ class Capture:
 
     def __init__(self, lab, system):
         self.lab, self.system = lab, system
-        self.container = self.identifier('mcptt-gateway')
+        self.container = self.identifier(f'{lab.service}-gateway')
         self.process = subprocess.Popen(
             ['docker', 'run', '--rm', '-i', '--network', f'container:{self.container}', '--user', '0',
              '-v', f'{ROOT / "tests/integration"}:/probe:ro', 'openmcx-dev:0.7', 'python3', '/probe/topology_probe.py'],
@@ -72,16 +73,17 @@ class Capture:
 # ------------------------------------------------------------------------------
 def policy(lab, system, **changes):
     """Change the policy a system's gateway has for its partner, and start it again."""
-    path = lab.directory / system / 'generated/mcptt-gateway.json'
+    name = f'{lab.service}-gateway'
+    path = lab.directory / system / f'generated/{name}.json'
     config = json.loads(path.read_text())
     (partner,) = config['gateway']['partners'].values()
-    for name, value in changes.items():
-        partner.pop(name, None)
+    for field, value in changes.items():
+        partner.pop(field, None)
         if value is not None:
-            partner[name] = value
+            partner[field] = value
     path.write_text(json.dumps(config, indent=2) + '\n')
-    subprocess.run(lab.compose(system) + ['restart', 'mcptt-gateway'], check=True, capture_output=True)
-    subprocess.run(lab.compose(system) + ['up', '-d', '--wait', '--no-deps', '--no-recreate', 'mcptt-gateway'],
+    subprocess.run(lab.compose(system) + ['restart', name], check=True, capture_output=True)
+    subprocess.run(lab.compose(system) + ['up', '-d', '--wait', '--no-deps', '--no-recreate', name],
                    check=True, capture_output=True)  # fmt: skip
 
 
@@ -98,22 +100,26 @@ def call(lab, name):
 
 
 # ------------------------------------------------------------------------------
-def body(lab):
-    """The checks in order."""
-    lab.ready()
-    for user in ('alice', 'bob'):
-        lab.command(user, 'answer-mode auto')
+def refused(lab, label, code, warning):
+    """A private call of alice to bob is refused so."""
+    lab.command('alice', f'private {lab.ids["bob"]} auto')
+    lab.wait(f'{label}: {code} with warning {warning}', lab.rejected('alice', code, warning))
+
+
+# ------------------------------------------------------------------------------
+def checks(lab, prefix, call, refused):
+    """The checks of a service's gateways in order: call makes its private calls both ways, refused a refused one."""
     clear = '--disable-tls' in json.loads((lab.directory / 'a/compose.json').read_text())['services'][
-        'mcptt-gateway']['command']  # fmt: skip
+        f'{lab.service}-gateway']['command']  # fmt: skip
 
     captures = {system: Capture(lab, system) for system in ('a', 'b')}
-    call(lab, 'IGW-01')
+    call(lab, f'{prefix}-01')
     inside = captures['a'].inside()
     for system, capture in captures.items():
         (own, internal), (common, external) = capture.end()
-        lab.check(f'IGW-02 {system}: no address of the systems on the common network', not common & inside)
-        lab.check(f'IGW-02 {system}: no address of the common network inside', not own & (common - inside))
-        lab.check(f'IGW-02 {system}: traffic on both networks', bool(internal) and bool(external))
+        lab.check(f'{prefix}-02 {system}: no address of the systems on the common network', not common & inside)
+        lab.check(f'{prefix}-02 {system}: no address of the common network inside', not own & (common - inside))
+        lab.check(f'{prefix}-02 {system}: traffic on both networks', bool(internal) and bool(external))
         if not clear:
             continue
         identifiers = {
@@ -121,30 +127,35 @@ def body(lab):
             for what, pattern in (('Call-ID', r'(?m)^Call-ID: (\S+)'), ('session identity', r';mcptt-session=([\w-]+)'),
                                   ('tag', r';tag=(\w+)'), ('branch', r';branch=([\w.-]+)'))}  # fmt: skip
         for what, (here, there) in identifiers.items():
-            lab.check(f'IGW-03 {system}: no {what} in common ({len(here)}, {len(there)})',
+            lab.check(f'{prefix}-03 {system}: no {what} in common ({len(here)}, {len(there)})',
                       here and there and not here & there)  # fmt: skip
         leaks = [name for name in [*inside, *HOSTS] if name in external]
-        lab.check(f'IGW-03 {system}: no internal address or host name in what is sent ({leaks})', not leaks)
-        psi = [name for name in ('sip:mcptt@', 'sip:partner-') if name in external]
-        lab.check(f'IGW-03 {system}: no URI of the servers ({psi})', not psi)
+        lab.check(f'{prefix}-03 {system}: no internal address or host name in what is sent ({leaks})', not leaks)
+        psi = [name for name in (f'sip:{lab.service}@', 'sip:partner-') if name in external]
+        lab.check(f'{prefix}-03 {system}: no URI of the servers ({psi})', not psi)
 
-    asserted, bob = lab.edge['uri'] + 'a.test', lab.ids['bob']
+    asserted = lab.edge['uri'] + 'a.test'
     if not clear:
-        status = raw_message(lab, 'mcptt-server', asserted, lab.ids['alice'], bob, certificate='http-exchange')
-        lab.check(f'IGW-04 the address of the partner with another certificate of its CA is refused ({status})',
+        status = raw_message(lab, 'server', asserted, lab.ids['alice'], lab.ids['bob'], certificate='http-exchange')
+        lab.check(f'{prefix}-04 the address of the partner with another certificate of its CA is refused ({status})',
                   status == 403)  # fmt: skip
 
     policy(lab, 'a', outgoing=False)
-    lab.command('alice', f'private {bob} auto')
-    lab.wait('IGW-05 local policy at the exit: 403 with warning 179',
-             lab.rejected('alice', 403, '179 service not authorized with the interconnected system'))  # fmt: skip
+    refused(lab, f'{prefix}-05 local policy at the exit', 403, '179 service not authorized with the interconnected system')
     policy(lab, 'a', outgoing=None)
     policy(lab, 'b', incoming=dict(session_types=['prearranged', 'chat']))
-    lab.command('alice', f'private {bob} auto')
-    lab.wait('IGW-06 local policy at the entry: 403 with warning 180',
-             lab.rejected('alice', 403, '180 service not authorized by the interconnected system'))  # fmt: skip
+    refused(lab, f'{prefix}-06 local policy at the entry', 403, '180 service not authorized by the interconnected system')
     policy(lab, 'b', incoming=None)
-    call(lab, 'IGW-07')
+    call(lab, f'{prefix}-07')
+
+
+# ------------------------------------------------------------------------------
+def body(lab):
+    """The checks in order."""
+    lab.ready()
+    for user in ('alice', 'bob'):
+        lab.command(user, 'answer-mode auto')
+    checks(lab, 'IGW', call, refused)
 
 
 if __name__ == '__main__':

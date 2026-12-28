@@ -27,6 +27,9 @@ SHOWN = ('authorized', 'affiliated', 'group_id', 'call_state', 'call_type', 'cal
 class InterconnectLab:
     """The running lab and the checks made on it."""
 
+    # The MC service of the scenario: its users are named by this service's IDs, its server controls the calls.
+    service = 'mcptt'
+    shown = SHOWN
     # Whether alice's client is affiliated to all groups of its user profile, not only to the one selected.
     all_groups = False
 
@@ -36,15 +39,17 @@ class InterconnectLab:
         self.directory = parser.parse_args().directory.resolve()
         self.name, self.checks = name, []
         self.lab = json.loads((self.directory / 'interconnect.json').read_text())
-        # What of a system the other one reaches: its MCPTT server, or with gateways its gateway server.
-        self.edge = (dict(service='mcptt-gateway', name='sip-exchange', uri='sip:mcptt-gateway@')
+        # What of a system the other one reaches: its server, or with gateways its gateway server.
+        server = f'{self.service}-server'
+        exchange = dict(mcptt='sip-exchange', mcvideo='video-exchange')[self.service]
+        self.edge = (dict(service=f'{self.service}-gateway', name=exchange, uri=f'sip:{self.service}-gateway@')
                      if self.lab.get('gateways')
-                     else dict(service='mcptt-server', name='mcptt-server', uri='sip:mcptt@'))  # fmt: skip
+                     else dict(service=server, name=server, uri=f'sip:{self.service}@'))  # fmt: skip
         # A migration lab has no client for heidi's account: it is the one alice has in system b.
         absent = {'heidi'} if self.lab.get('migration') else set()
         self.users = [user for user in USERS if user not in absent]
         self.ids = {
-            user: json.loads((self.directory / system / f'generated/{role}.json').read_text())['mcptt']['user_id']
+            user: json.loads((self.directory / system / f'generated/{role}.json').read_text())[self.service]['user_id']
             for user, (system, role) in USERS.items()
         }
 
@@ -89,14 +94,14 @@ class InterconnectLab:
 
     # ------------------------------------------------------------------------------
     def sessions(self, system):
-        """The calls a system's MCPTT server controls."""
-        value = self.role_status(system, 'mcptt-server').get('sessions', [])
+        """The calls a system's server controls."""
+        value = self.role_status(system, f'{self.service}-server').get('sessions', [])
         return list(value.values()) if isinstance(value, dict) else value
 
     # ------------------------------------------------------------------------------
     def snapshot(self):
         """What a failed check shows."""
-        clients = {user: {key: self.status(user).get(key) for key in SHOWN} for user in self.users}
+        clients = {user: {key: self.status(user).get(key) for key in self.shown} for user in self.users}
         return dict(clients, sessions={system: self.sessions(system) for system in ('a', 'b')})
 
     # ------------------------------------------------------------------------------
@@ -182,3 +187,85 @@ class InterconnectLab:
         (self.directory / f'{self.name}.json').write_text(json.dumps(result, indent=2) + '\n')
         print(json.dumps(dict(result, checks=len(self.checks))))
         raise SystemExit(error is not None)
+
+
+# ------------------------------------------------------------------------------
+class InterconnectVideoLab(InterconnectLab):
+    """The same lab with --mcvideo, for scenarios of MCVideo (TS 24.281): video instead of speech."""
+
+    service = 'mcvideo'
+    shown = tuple(f'mcvideo_{key}' for key in (
+        'affiliations', 'group', 'call_state', 'call_type', 'peer', 'transmitting', 'transmitter', 'frames_sent',
+        'frames_received', 'undecoded', 'priority', 'group_key_id', 'private_key_id', 'receiving', 'reject_cause',
+        'last_call', 'last_result')) + ('last_error',)  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def video(self, user, key, default=None):
+        """A field mcvideo_<key> of the status of a user's client."""
+        return self.status(user).get(f'mcvideo_{key}', default)
+
+    # ------------------------------------------------------------------------------
+    def ready(self):
+        """Every client of both systems is authorised and affiliated by MCVideo, and no call is going on."""
+        self.wait(f'{len(self.users)} clients MCVideo authorized and affiliated in two systems',
+                  lambda: all(self.video(user, 'authorized') and self.video(user, 'affiliated')
+                              for user in self.users), 120)  # fmt: skip
+        self.wait('no call at first', self.idle)
+
+    # ------------------------------------------------------------------------------
+    def idle(self):
+        """No client is in an MCVideo call and neither server controls one."""
+        return all(self.video(user, 'call_state', 'idle') == 'idle' for user in self.users) and not (
+            self.sessions('a') or self.sessions('b')
+        )
+
+    # ------------------------------------------------------------------------------
+    def active(self, *users):
+        """Whether all these users are in an active call."""
+        return all(self.video(user, 'call_state') == 'active' for user in users)
+
+    # ------------------------------------------------------------------------------
+    def equal_pictures(self, sender, receiver):
+        """How many pictures of the receiver have a counterpart of the sender's, by time stamp; -1 when one differs."""
+        sent, received = self.video(sender, 'sent_frames') or {}, self.video(receiver, 'received_frames') or {}
+        common = [stamp for stamp in received if stamp in sent]
+        return -1 if any(sent[stamp] != received[stamp] for stamp in common) else len(common)
+
+    # ------------------------------------------------------------------------------
+    def pictures(self, label, sender, viewers, others=(), ask=True, end=True):
+        """The sender transmits; every viewer decodes its pictures, equal to those sent, and the others get none. The
+        transmission is requested unless it began with the call (ask), and ended at last (end)."""
+        before = {user: self.video(user, 'frames_received', 0) for user in (*viewers, *others)}
+        if ask:
+            self.command(sender, 'mcvideo-transmit')
+        self.wait(f'{label} {sender} may transmit', lambda: self.video(sender, 'transmitting'))
+        self.wait(f'{label} video of {sender} received by {", ".join(viewers)}',
+                  lambda: all(self.video(user, 'frames_received', 0) >= before[user] + 15 for user in viewers), 40)
+        self.wait(f'{label} the pictures are those sent',
+                  lambda: all(self.equal_pictures(sender, user) >= 5 for user in viewers), 10)  # fmt: skip
+        if others:
+            self.check(f'{label} {", ".join(others)}: no video',
+                       all(self.video(user, 'frames_received', 0) == before[user] for user in others))  # fmt: skip
+        if end:
+            self.command(sender, 'mcvideo-end')
+            self.wait(f'{label} {sender} ends the transmission',
+                      lambda: not any(self.video(user, 'transmitting') or self.video(user, 'transmitter')
+                                      for user in (sender, *viewers)))  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def hang_up(self, label, *users):
+        """These users leave the call; then no call is left."""
+        for user in users:
+            if self.video(user, 'call_state', 'idle') != 'idle':
+                self.command(user, 'mcvideo-hangup')
+        self.wait(f'{label} released', self.idle)
+
+    # ------------------------------------------------------------------------------
+    def refused(self, label, user, command, code, warning=''):
+        """The user's call attempt fails with this status code and Warning text."""
+        before = json.dumps(self.video(user, 'last_call'))
+        self.command(user, command)
+        self.wait(f'{label}: {code} {warning}'.rstrip(), lambda: (
+            json.dumps(outcome := self.video(user, 'last_call') or {}) != before
+            and self.video(user, 'call_state', 'idle') == 'idle'
+            and outcome.get('status') == code and warning in outcome.get('warning', '')))  # fmt: skip

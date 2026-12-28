@@ -459,8 +459,9 @@ bool McServer::terminating_request(const SipMessage &message, const std::string 
       // An INVITE from the peer's controlling function (focus Contact) only: one of its participating function is
       // not this procedure. An ad hoc group call's INVITE names the initiating system's group identity.
       std::string named;
+      McpttInfo info;
       try {
-        const auto info = message_info(message, svc_);
+        info = message_info(message, svc_);
         const bool focus = get_header(message.headers, "Contact").find("isfocus") != std::string_view::npos;
         if (message.method == "MESSAGE" || (focus && info.session_type != "adhoc")) named = info.request_uri;
       } catch (const std::exception &) {
@@ -468,6 +469,7 @@ bool McServer::terminating_request(const SipMessage &message, const std::string 
       if (!named.empty() && !by_id(named) && !group_exists(named) && !regroups_.contains(named) &&
           !adhoc_alerts_.contains(named) && !is_functional_alias(named)) {
         response.status_code = 404;
+        if (message.method == "INVITE" && info.session_type == "private") no_binding(info, response);
         event("request_refused", {{"server", peer}, {"method", message.method}, {"reason", "unknown MCPTT ID"}});
         return true;
       }

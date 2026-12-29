@@ -20,7 +20,10 @@ client-a's MCPTT CSK, its MCVideo CSK and, in a fixture with MCData (--mcdata), 
     (TS 24.282 clauses 6.5.2 and 6.6.3);
   - CR-04 no XML content was refused by any client or server, and the servers opened client-a's signalling under
     the new CSKs;
-  - CR-05 the renewed CSK is renewed again before its own Expiry time, and not more often (one renewal per CSK).
+  - CR-05 the renewed CSK is renewed again before its own Expiry time, and not more often (one renewal per CSK);
+  - CR-06 in a fixture with MCData, a client signs in just before a key period ends and the MCData server receives its
+    CSK after it (the server is paused meanwhile): refused with 403 (Forbidden) (TS 24.282 clause 7.3.3 step 3), after
+    which the client is authorised with a new CSK.
 Run against a fixture prepared with --private-call --mcvideo --protected --key-parameters-iei N --kms-key-period 120
 and --xml-protection or --integrity-protection, with or without --mcdata.
 
@@ -47,7 +50,7 @@ CSKS = {
 
 # ------------------------------------------------------------------------------
 def main():
-    """Run CR-01 to CR-05 against the lab of --compose; print the result and write
+    """Run CR-01 to CR-06 against the lab of --compose; print the result and write
     integration/csk-renewal-results.json."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compose', type=Path, required=True)
@@ -164,6 +167,38 @@ def main():
         ]
 
     # ------------------------------------------------------------------------------
+    def refusals():
+        """The protected content each client and server refused: XML, and with MCData its signalling."""
+        counts = {role: counters(role).get('refused', 0) for role in ROLES + servers}
+        if 'mcdata' in csks:
+            counts |= {
+                f'{role} MCData signalling': signalling(role).get('refused', 0) for role in ROLES + ['mcdata-server']
+            }
+        return counts
+
+    # ------------------------------------------------------------------------------
+    def period_ends_on_the_way(role):
+        """The role's client signs in just before the key period ends, its CSK read by the MCData server just after:
+        whether the server refused the CSK for that."""
+        before = len(events('mcdata-server', 'mcdata_csk_rejected', role))
+        end = (int(time.time() + 8) // period + 1) * period
+        time.sleep(max(0.0, end - 4 - time.time()))
+        subprocess.run(cli + ['pause', 'mcdata-server'], capture_output=True, check=True, timeout=20)
+        try:
+            subprocess.run(cli + ['restart', '-t', '0', role], capture_output=True, check=True, timeout=20)
+            time.sleep(max(0.0, end + 0.5 - time.time()))
+        finally:
+            subprocess.run(cli + ['unpause', 'mcdata-server'], capture_output=True, check=True, timeout=20)
+        time.sleep(1)
+        return len(events('mcdata-server', 'mcdata_csk_rejected', role)) > before
+
+    # ------------------------------------------------------------------------------
+    def last_event(role, name, *needles):
+        """The time (monotonic_ms) of the role's last such event, 0 without one."""
+        lines = events(role, name, *needles)
+        return json.loads(lines[-1][lines[-1].index('{') :])['monotonic_ms'] if lines else 0
+
+    # ------------------------------------------------------------------------------
     def renewed(service, old_id, old_expiry):
         """client-a holds another CSK for the service, one that outlives old_expiry."""
         state = status('client-a')
@@ -234,6 +269,8 @@ def main():
             all(0 < expiry - time.time() <= 2 * period + 5 for _, expiry in first.values()),
             first,
         )
+        # A CSK that arrives just after its key period ended is refused, and followed by a new one: before CR-01 only.
+        refused_before = refusals()
         # CR-02 renewed before the Expiry time.
         second = {
             service: renewal(service, old_id, old_expiry, 'CR-02') for service, (old_id, old_expiry) in first.items()
@@ -312,11 +349,7 @@ def main():
             )
 
         # CR-04 nothing refused; the servers opened the signalling under the new CSKs.
-        refused = {role: counters(role).get('refused', 0) for role in ROLES + servers}
-        if 'mcdata' in csks:
-            refused |= {
-                f'{role} MCData signalling': signalling(role).get('refused', 0) for role in ROLES + ['mcdata-server']
-            }
+        refused = {name: count - refused_before[name] for name, count in refusals().items()}
         check('CR-04 no protected content was refused', not any(refused.values()), refused)
         after = {
             server: counters(server).get('decrypted', 0) + counters(server).get('verified', 0) for server in servers
@@ -335,6 +368,23 @@ def main():
             sent = events(server, 'csk_download_sent', f'"{ids[service]["client-a"]}"', '"renewal":true')
             observations[f'{service}_renewals'] = len(sent)
             check(f'CR-05 {server} renewed client-a\'s CSK once per CSK', 2 <= len(sent) <= 3, len(sent))
+
+        # CR-06 the key period ends while client-c's CSK is on its way to the MCData server.
+        if 'mcdata' in csks:
+            check(
+                'CR-06 a CSK whose key period ended on its way is refused by the MCData server',
+                any(period_ends_on_the_way('client-c') for _ in range(2)),
+            )
+            refused_at = last_event('mcdata-server', 'mcdata_csk_rejected', 'client-c')
+            wait(
+                'CR-06 client-c is then authorised for MCData with a new CSK',
+                lambda: last_event('mcdata-server', 'mcdata_service_authorised', ids['mcdata']['client-c']) > refused_at
+                and status('client-c').get('mcdata_authorized'),
+            )
+            check(
+                'CR-06 the refusal was a 403 (Forbidden)',
+                events('client-c', 'service_authorization_retry', '"mcdata"', '"status":403'),
+            )
         result['passed'] = True
     except Exception as error:  # noqa: BLE001 - the result records any failure
         result['error'] = str(error)

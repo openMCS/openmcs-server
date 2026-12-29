@@ -336,8 +336,10 @@ std::optional<SipResponse> DataServer::authorise_csk(const SipMessage &request, 
       uploader = KeyClient::initiator(upload->body);
       csk = keys_->accept_csk(uploader, upload->body);
     } catch (const std::exception &error) {
+      // Clause 7.3.3 step 3: without the key of the I_MESSAGE, clause 7.3.1A is not successful, so 403 with warning
+      // 140. The client may try again with a new CSK: this one may have been made just before its key period ended.
       event("mcdata_csk_rejected", {{"user_id", asserted}, {"reason", error.what()}});
-      return reject(488, "136 authentication of the MIKEY-SAKKE I_MESSAGE failed", asserted, "authorisation");
+      return reject(403, "140 unable to decrypt XML content", asserted, "authorisation");
     }
     // TS 24.282 clause 7.3.3 (clause 7.2.2 step 7) and clause 6.5.3.4.2: the signatures of the request under the CSK
     // it uploads.

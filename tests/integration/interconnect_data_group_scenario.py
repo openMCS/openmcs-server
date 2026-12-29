@@ -248,7 +248,13 @@ def members_change(lab):
     # System a's server refuses him until it has the new document from its GMS, some seconds after the restart.
     lab.wait('IDG-12 dave a member again, whom system a lets in', joins, 60)
     affiliate(lab, 'IDG-12 dave a member again:', 'sip:shared@a.test', ('dave',))
-    lab.wait('IDG-12 and hears the group again', lambda: reaches(('alice', 'carol', 'dave')), 60)
+
+    def hears_again():
+        # His affiliation from before passes for the new one until system a refuses him: he asks again until it lasts.
+        lab.command('dave', 'mcdata-affiliate sip:shared@a.test')
+        return reaches(('alice', 'carol', 'dave'))
+
+    lab.wait('IDG-12 and hears the group again', hears_again, 60)
 
 
 # ------------------------------------------------------------------------------

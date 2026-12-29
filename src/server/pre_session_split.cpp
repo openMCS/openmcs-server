@@ -75,12 +75,18 @@ std::shared_ptr<McServer::Relay> McServer::pre_session_relay(const PreSession &s
 void McServer::pre_session_relay_answered(const std::shared_ptr<Relay> &relay, const SipResponse &response,
                                           const SipResponse &answer) {
   const auto found = pre_sessions_.find(relay->pre_session);
-  if (found == pre_sessions_.end() || found->second->call_leg != relay->client_dialog || answer.status_code < 200)
-    return;
+  if (found == pre_sessions_.end() || found->second->call_leg != relay->client_dialog) return;
   const auto session = found->second;
+  if (answer.status_code < 200) {
+    if (answer.status_code == 180) pre_session_ringing(session->dialog);
+    return;
+  }
   if (answer.status_code >= 300) {
-    pre_session_refer_answered(*session, answer);
-    if (pre_session_no_media_control()) { // MCVideo: no Disconnect (pre_session_answer)
+    const bool redirected = !session->refer_transaction.empty() && !session->adhoc_call && response_redirect(response);
+    auto told = answer;
+    if (redirected) told.parts = response.parts; // the KMS Redirect Response may be one body of several
+    pre_session_refer_answered(*session, told);
+    if (pre_session_no_media_control() || redirected) { // MCVideo: no Disconnect (pre_session_answer)
       session->control->client_released();
       pre_session_unbind(session);
       event("pre_session_call_refused", {{"user_id", session->user}, {"status", answer.status_code}, {"relayed", true}});

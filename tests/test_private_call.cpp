@@ -477,6 +477,21 @@ int main() {
               relayed[1].content_type == "application/vnd.3gpp.mcptt-location-info+xml",
           "an ambient listening callee's failure response bodies not relayed");
     check(relayed_failure_parts(false, parts).empty(), "a private callee's failure response bodies relayed");
+    // TS 33.180 clause 5.2.8.2: a partner system's KMS Redirect Response is for the caller, who keys the call again.
+    auto redirecting = parts;
+    redirecting.push_back({keying::krr_mime, "<KmsRedirectResponse/>"});
+    const auto redirect = relayed_failure_parts(false, redirecting);
+    check(redirect.size() == 1 && redirect[0].content_type == keying::krr_mime,
+          "a private callee's KMS Redirect Response, and only that, not relayed");
+    check(relayed_failure_parts(true, redirecting).size() == 3, "an ambient callee's KMS Redirect Response not relayed");
+    SipResponse refused;
+    check(!response_redirect(refused), "a KMS Redirect Response found in an empty response");
+    refused.parts = redirecting;
+    check(response_redirect(refused) == "<KmsRedirectResponse/>", "a KMS Redirect Response among several bodies not found");
+    refused.parts.clear();
+    refused.content_type = keying::krr_mime;
+    refused.body = "<krr/>";
+    check(response_redirect(refused) == "<krr/>", "a KMS Redirect Response as the only body not found");
     check(relayed_failure_parts(true, {}).empty(), "bodies invented for a failure response without any");
   }
   // The <release-reason> on the listened-to user's BYE (ambient_listened_to_release): TS 24.379 annex F.1.3 19) b) ii)

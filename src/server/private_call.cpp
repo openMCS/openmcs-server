@@ -91,14 +91,14 @@ std::string McServer::user_kms_uri(const std::string &id) const {
 //------------------------------------------------------------------------------
 // TS 33.180 clause 5.2.8.2.3 and annex D.4: the answer 488 with a KMS Redirect Response to a private or ambient
 // listening call whose PCK is not keyed to the KMS of the callee; false when it is.
-bool McServer::kms_redirected(const SipMessage &message, const User &user, const std::string &callee,
+bool McServer::kms_redirected(const SipMessage &message, const std::string &caller, const std::string &callee,
                               SipResponse &response) {
   const auto redirect = kms_redirect(message.remote_media->key_mgmt, callee);
   if (!redirect) return false;
   response.status_code = 488;
   response.content_type = keying::krr_mime;
   response.body = *redirect;
-  event("kms_redirect_sent", {{"user_id", user.id}, {"target", callee}});
+  event("kms_redirect_sent", {{"user_id", caller}, {"target", callee}});
   return true;
 }
 
@@ -464,7 +464,7 @@ std::optional<SipResponse> McServer::private_call_media_refusal(const SipMessage
   // TS 33.180 clause 5.2.8.2.3 and annex D.4: a PCK keyed to a KMS that does not key the callee
   // is answered 488 with a KMS Redirect Response naming the one that does.
   if (message.remote_media->protected_media && !first_to_answer && keys_)
-    if (kms_redirected(message, user, request.target, response)) {
+    if (kms_redirected(message, user.id, request.target, response)) {
       // The caller places the same call again with another key: what this request used up holds for that one too, the
       // mapping of a transfer or forwarding (private_call_mapping_refusal) and the priority of a remotely initiated call.
       const auto deadline = monotonic_ms() + 60000;
@@ -858,6 +858,8 @@ void McServer::private_call_ringing(const std::shared_ptr<Session> &session) {
         progress.status_code = session->first_to_answer ? 183 : 180;
         progress.reason = session->first_to_answer ? "Session Progress" : "Ringing";
         sip_.answer(leg->dialog, progress);
+      } else if (leg->awaiting_answer) {
+        pre_session_ringing(leg->pre_session);
       }
   });
 }

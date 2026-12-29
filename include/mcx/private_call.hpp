@@ -8,6 +8,7 @@
 // Specifications: TS 24.379 V19.7.0 (Rel-19), TS 24.484 V19.6.0 (Rel-19), TS 24.281 V19.6.0 (Rel-19), RFC 5373.
 #pragma once
 #include "mcx/adhoc_call.hpp"
+#include "mcx/key_documents.hpp"
 #include "mcx/protocol.hpp"
 #include "mcx/sip.hpp"
 #include "mcx/warning.hpp"
@@ -433,16 +434,29 @@ inline bool ambient_listened_to_release(std::string_view reason) { return reason
 //------------------------------------------------------------------------------
 // The MIME bodies of the callee's failure response that go with it to the caller (relay_callee_failure): for an
 // ambient listening call every one but an SDP body (TS 24.379 clause 11.1.6.4.2: "shall forward any other SIP response
-// that does not contain SDP, including any MIME bodies contained therein"); none for a private call (its status and
-// Warning only, as before). An XML signature of the callee's bodies (TS 24.379 clause 6.6.3) is not passed on: it was
+// that does not contain SDP, including any MIME bodies contained therein"); for a private call the KMS Redirect Response
+// of a partner system only (TS 33.180 clause 5.2.8.2: it is for the initiator of the I_MESSAGE, which keys the call
+// again), next to its status and Warning. An XML signature of the callee's bodies (TS 24.379 clause 6.6.3) is not passed on: it was
 // checked on receipt, and the bodies are signed again for the caller (TS 33.180 clause 9.3).
 inline std::vector<BodyPart> relayed_failure_parts(bool ambient, const std::vector<BodyPart> &parts) {
   std::vector<BodyPart> relayed;
-  if (!ambient) return relayed;
   for (const auto &part : parts)
-    if (part.content_type != "application/sdp" && !part.content_type.ends_with("-signed+xml")) relayed.push_back(part);
+    if (ambient ? part.content_type != "application/sdp" && !part.content_type.ends_with("-signed+xml")
+                : part.content_type == keying::krr_mime)
+      relayed.push_back(part);
   return relayed;
 }
+
+//------------------------------------------------------------------------------
+// The KMS Redirect Response (TS 33.180 clause 5.2.8.2 and annex D.4) of a failure response: its body or one of its
+// parts; nothing without one.
+inline std::optional<std::string> response_redirect(const SipResponse &response) {
+  if (response.content_type == keying::krr_mime) return response.body;
+  for (const auto &part : response.parts)
+    if (part.content_type == keying::krr_mime) return part.body;
+  return std::nullopt;
+}
+
 //------------------------------------------------------------------------------
 // TS 24.379 and TS 24.281 clause 6.3.3.2.3.2 step 7: the controlling function's SIP 200 (OK) to the initial INVITE
 // "shall include Warning header field(s) received in incoming responses to the SIP INVITE request". Appends the values

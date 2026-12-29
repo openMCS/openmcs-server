@@ -602,6 +602,11 @@ SipResponse McServer::relay_incoming(const SipMessage &message, const std::strin
       return response;
     }
   }
+  // TS 33.180 clause 5.2.8.2.3 Case D: a partner's controlling function may not know the KMS of this system's user; the
+  // KMS Redirect Response goes back through it to the caller, who makes the call again.
+  if ((one_to_one || ambient) && is_partner(peer) && message.remote_media->protected_media && keys_ &&
+      kms_redirected(message, info.calling_user, user.id, response))
+    return response;
   // TS 24.379 clause 17.3.2.1.2 step 6: the user's own profile, which a partner's controlling function cannot read (a
   // controlling function of this system has checked it, invite_adhoc_member).
   if (info.session_type == "adhoc" && is_partner(peer)) {

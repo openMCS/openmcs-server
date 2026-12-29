@@ -167,7 +167,7 @@ SipResponse McServer::ambient_invite(const SipMessage &message, const User &user
   if (auto refused = ambient_media_refusal(message, user, type, response)) return *refused;
   if (auto refused = ambient_callee_refusal(message, user, request, response)) return *refused;
   // TS 33.180 clause 5.2.8.2.3: the PCK keyed to a KMS that does not key the invited user, as for a private call.
-  if (message.remote_media->protected_media && keys_ && kms_redirected(message, user, request.target, response))
+  if (message.remote_media->protected_media && keys_ && kms_redirected(message, user.id, request.target, response))
     return response;
   auto policy = private_call_policy();
   policy["protect_floor"] = message.remote_media->protected_media;

@@ -1563,6 +1563,8 @@ protected:
     std::string sharing_rules;
     // The REFER of the call over the session waits for the INVITE's answer (a transfer, a call to a functional alias).
     bool refer_awaits_answer = false;
+    // It waits only until the partner system of the called user took the call's key (pre_session_ringing).
+    bool refer_awaits_key = false;
     std::string call_leg; // the dialog of the leg (legs_) of the call over the session; empty: not in use
     // TS 24.379 clause 6.3.2.1.8.5: the Resource-Priority of the REFER of a priority call, for the re-INVITE in the
     // session after the controlling function's 2xx.
@@ -1633,6 +1635,7 @@ protected:
   void pre_session_bind(const std::shared_ptr<PreSession> &session, const std::shared_ptr<Leg> &leg);
   void pre_session_unbind(const std::shared_ptr<PreSession> &session);
   void pre_session_answer(const std::shared_ptr<Leg> &leg, const SipResponse &response);
+  void pre_session_ringing(const std::string &dialog);
   void pre_session_end_call(const std::shared_ptr<Leg> &leg);
   // TS 24.379 clause 11.1.6.3.2.3: the release of an ambient listening call over the session with a <release-reason>.
   void pre_session_release_info(const std::shared_ptr<Leg> &leg, const std::vector<BodyPart> &bye_parts);
@@ -1943,7 +1946,8 @@ protected:
   std::string user_kms_uri(const std::string &id) const;
 
   std::optional<std::string> kms_redirect(const std::string &mikey, const std::string &callee) const;
-  bool kms_redirected(const SipMessage &message, const User &user, const std::string &callee, SipResponse &response);
+  bool kms_redirected(const SipMessage &message, const std::string &caller, const std::string &callee,
+                      SipResponse &response);
 
   std::optional<std::string> protected_callee_refusal(const User &callee) const;
 

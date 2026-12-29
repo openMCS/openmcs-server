@@ -625,6 +625,19 @@ def interconnect(directory, key, network, spks):
 
 
 # ------------------------------------------------------------------------------
+def forget_partner_kms(directory):
+    """System a's servers for calls do not know the KMS of the partner's users, so only the partner's server can tell a
+    caller of a which one to use (TS 24.379 clause 11.1.1.3.2, TS 33.180 clause 5.2.8.4)."""
+    for service in ('mcptt', 'mcvideo'):
+        path = directory / f'a/generated/{SERVERS[service]}.json'
+        if path.exists():
+            config = load(path)
+            for partner in config[service]['interconnection']['partners'].values():
+                del partner['kms_uri']
+            save(path, config)
+
+
+# ------------------------------------------------------------------------------
 def migration_data(sites, clients, account):
     """The MCData part: alice's account in system b has her rights of system a, and whoever may write to her there, or hear
     from her, may do so under her ID in system b."""
@@ -766,7 +779,7 @@ def migration(directory, network):
 
 
 # ------------------------------------------------------------------------------
-def prepare(directory, project, options, gateways=False, migrating=False, large=False):
+def prepare(directory, project, options, gateways=False, migrating=False, large=False, no_partner_kms=False):
     """Make both labs and connect them."""
     if migrating and '--pre-established' not in options:
         options = [*options, '--pre-established']  # the user also leaves a call over such a session to migrate
@@ -811,6 +824,8 @@ def prepare(directory, project, options, gateways=False, migrating=False, large=
             gateways_of(directory, key, network, spks)
         else:
             interconnect(directory, key, network, spks)
+    if no_partner_kms:
+        forget_partner_kms(directory)
     lab = dict(project=project, network=network, gateways=gateways, mcvideo=video, mcdata=data,
                xml_protection='--xml-protection' in options,
                protected='--protected' in options, priority='--priority' in options, tls='--debug-sip' not in options)  # fmt: skip
@@ -948,10 +963,13 @@ def main():
     parser.add_argument('--gateways', action='store_true', help='prepare only: interconnect through gateway servers')
     parser.add_argument('--migration', action='store_true', help='prepare only: alice may migrate to system b')
     parser.add_argument('--large-files', action='store_true', help='prepare only: files of up to 8 MiB instead of 4000 bytes')
+    parser.add_argument('--partner-kms-unknown', action='store_true',
+                        help="prepare only, with --protected: system a's servers are not told the partner's KMS")
     args, options = parser.parse_known_args()
     directory = args.directory.resolve()
     if args.command == 'prepare':
-        prepare(directory, args.project, options, args.gateways, args.migration, args.large_files)
+        prepare(directory, args.project, options, args.gateways, args.migration, args.large_files,
+                args.partner_kms_unknown)
         return
     if args.command == 'run':
         run(directory, load(directory / 'interconnect.json'), options)

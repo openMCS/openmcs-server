@@ -269,6 +269,27 @@ struct KeyClient::Impl {
     return response.body;
   }
 
+  // TS 33.180 clause 5.3.3 (annex D.2.4): KMSKeyProv, this identity's keys, validated for the current key period.
+  keying::IdentityKeys fetch_identity(keying::PublicParameters &public_parameters, const transport::TransportKeys &keys,
+                                      bool protected_exchange) {
+    const auto keyprov =
+        fetch("keyprov", protected_exchange
+                             ? keying::kms_request_xml(user_uri, kms_id, request_uri("keyprov"), now_ntp(), keys)
+                             : std::string());
+    auto next_identity = keying::parse_kms_keyprov(keyprov, public_parameters, user_uri, request_uri("keyprov"),
+                                                   now_ntp(), &keys, uid_detection);
+    // The KMS's keys are for the UID form the key set validated for: every ECCSI and SAKKE operation under this KMS
+    // uses it (keying.hpp PublicParameters::uid_form).
+    public_parameters.uid_form = next_identity.uid_form;
+    try {
+      keying::validate_identity(public_parameters, next_identity, now_ntp());
+    } catch (...) {
+      clear_identity(next_identity);
+      throw;
+    }
+    return next_identity;
+  }
+
   // TS 33.180 clause 5.3.3 (annexes D.2.3 and D.2.4): KMSInit and KMSKeyProv. The identity is replaced only once
   // every response and the key validation succeed.
   void refresh() {
@@ -288,20 +309,18 @@ struct KeyClient::Impl {
                                         : std::string());
     auto public_parameters =
         keying::parse_kms_init(init, account_uri, kms_id, request_uri("init"), now_ntp(), &account_keys);
-    const auto keyprov =
-        fetch("keyprov", protected_exchange
-                             ? keying::kms_request_xml(user_uri, kms_id, request_uri("keyprov"), now_ntp(), keys)
-                             : std::string());
-    auto next_identity = keying::parse_kms_keyprov(keyprov, public_parameters, user_uri, request_uri("keyprov"),
-                                                   now_ntp(), &keys, uid_detection);
-    // The KMS's keys are for the UID form the key set validated for: every ECCSI and SAKKE operation under this KMS
-    // uses it (keying.hpp PublicParameters::uid_form).
-    public_parameters.uid_form = next_identity.uid_form;
+    // TS 33.180 annex F.2.1.1: the keys are those of the key period of the KMS's answer. A period that ended during the
+    // exchange makes them useless: those of the new period are asked for, once.
+    const auto period = [&] {
+      return (now_ntp() - public_parameters.period.offset) / public_parameters.period.seconds;
+    };
+    keying::IdentityKeys next_identity;
+    const auto asked_in = period();
     try {
-      keying::validate_identity(public_parameters, next_identity, now_ntp());
-    } catch (...) {
-      clear_identity(next_identity);
-      throw;
+      next_identity = fetch_identity(public_parameters, keys, protected_exchange);
+    } catch (const std::exception &) {
+      if (period() == asked_in) throw;
+      next_identity = fetch_identity(public_parameters, keys, protected_exchange);
     }
     clear_identity(identity);
     parameters = public_parameters;

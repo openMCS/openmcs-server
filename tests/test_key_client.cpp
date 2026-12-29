@@ -53,6 +53,7 @@ static bool partner_down = false;
 static auto brief = mcx::keying::create_authority({"https://kms.brief.example.org", 4, 0});
 static std::string brief_token;
 static int brief_requests = 0;
+static bool brief_slow = false; // its next keys arrive after the end of their key period
 // The transport keys the stub KMS shares with its users (TS 33.180 clause 5.3.2), and the users whose signed requests
 // it verified, by operation.
 static nlohmann::json shared_keys;
@@ -120,6 +121,14 @@ HttpResponse HttpClient::request(std::string_view method, const std::string &url
     if (headers.at("Authorization") != "Bearer " + brief_token) return {401, "", {}};
     const std::string user = "sip:alice@example.org";
     const auto &home = brief.public_parameters;
+    if (brief_slow && url.find("/keyprov") != std::string::npos) {
+      brief_slow = false;
+      const auto asked = now();
+      const auto late = keying::kms_keyprov_xml(home, keying::issue(brief, user, asked), url, asked);
+      while (now() / home.period.seconds == asked / home.period.seconds)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      return {200, late, {{"content-type", "application/xml"}}};
+    }
     return {200,
             url.ends_with("/init") ? keying::kms_init_xml(home, user, url, now())
             : url.ends_with("/certcache")
@@ -257,6 +266,14 @@ int main() {
       next_period();
       renewed.make_csk("sip:bob@example.org");
       check(brief_requests > requests, "the keys of the new key period fetched with the renewed token");
+      // TS 33.180 annex F.2.1.1: keys whose period ended before they arrived are followed by those of the new one.
+      {
+        mcx::KeyClient starting(http, short_period, "sip:alice@example.org");
+        brief_slow = true;
+        starting.provision(brief_token);
+        check(!brief_slow && !starting.make_csk("sip:mcptt@example.org").second.empty(),
+              "a key period that ends during the provisioning");
+      }
       brief_token = "third";
       next_period();
       reject([&] { renewed.make_csk("sip:bob@example.org"); });

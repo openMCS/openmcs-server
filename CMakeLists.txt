@@ -378,6 +378,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         target_link_libraries(test_sdp_origin PRIVATE mcx_sip)
         add_test(NAME sdp_origin COMMAND test_sdp_origin)
         add_test(NAME sip_tls COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_sip_tls.py $<TARGET_FILE:test_sip>)
+        add_test(NAME program_signals COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_program_signals.py
+            $<TARGET_FILE:openmcx-mcptt-server> $<TARGET_FILE:openmcx-mcvideo-server>
+            $<TARGET_FILE:openmcx-mcdata-server> $<TARGET_FILE:openmcx-gateway>)
+        set_tests_properties(program_signals PROPERTIES TIMEOUT 60)
         add_test(NAME sip_tcp COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_sip_tls.py $<TARGET_FILE:test_sip> tcp)
         # reSIProcate looks for TLS certificates in $HOME/.sipCerts and logs when it is missing.
         set_tests_properties(sip_tls sip_tcp PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}")

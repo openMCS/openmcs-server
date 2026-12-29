@@ -1,0 +1,63 @@
+From f4354acc1c0c0e7e21a25369cd6787275dc87e92 Mon Sep 17 00:00:00 2001
+From: Rohan <kharade@eurecom.fr>
+Date: Tue, 29 Dec 2026 17:23:23 +0530
+Subject: [PATCH] fix(nas): length of a QoS rule with several packet filters
+
+The length counted every packet filter once per packet filter, so a rule with more than one had a wrong length (TS 24.501 9.11.4.13) and the UE could not read what followed it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ nas/ies/QosRule.cpp | 33 ++++++++++++++++-----------------
+ 1 file changed, 16 insertions(+), 17 deletions(-)
+
+diff --git a/nas/ies/QosRule.cpp b/nas/ies/QosRule.cpp
+index 4389b372..90e1b3b9 100644
+--- a/nas/ies/QosRule.cpp
++++ b/nas/ies/QosRule.cpp
+@@ -1,3 +1,4 @@
++// Modified by OpenMCX, 2026-12-29 (MCX N5 QoS); see the NOTICE file distributed with this software.
+ /*
+  * SPDX-License-Identifier: LicenseRef-CSSL-1.0
+  */
+@@ -27,23 +28,21 @@ uint16_t QosRule::GetLengthIndicator() const {
+ void QosRule::SetLengthIndicator() {
+   // Calculate the actual length
+   length_ = 1;  // Rule Operation Code + DQR + Number of packet filters
+-  for (int i = 0; i < number_of_packet_filters_; i++) {
+-    if (rule_operation_code_ ==
+-        kQosRuleRuleOperationCodeModifyExistingQosRuleAndDeletePacketFilters) {
+-      length_++;  // 1 octet for each packet filter
+-    } else if (
+-        (rule_operation_code_ == kQosRuleRuleOperationCodeCreateNewQosRule) or
+-        (rule_operation_code_ ==
+-         kQosRuleRuleOperationCodeModifyExistingQosRuleAndAddPacketFilters) or
+-        (rule_operation_code_ ==
+-         kQosRuleRuleOperationCodeModifyExistingQosRuleAndReplaceAllPacketFilters)) {
+-      if (pf_create_and_modify_and_replace_list_.has_value()) {
+-        for (auto p : pf_create_and_modify_and_replace_list_.value()) {
+-          length_ +=
+-              1;  // octet 8- packet filter direction + packet filter identifier
+-          length_ += 1;                 // length of packet filter
+-          length_ += p.content.length;  // packet filter content
+-        }
++  if (rule_operation_code_ ==
++      kQosRuleRuleOperationCodeModifyExistingQosRuleAndDeletePacketFilters) {
++    length_ += number_of_packet_filters_;  // 1 octet for each packet filter
++  } else if (
++      (rule_operation_code_ == kQosRuleRuleOperationCodeCreateNewQosRule) or
++      (rule_operation_code_ ==
++       kQosRuleRuleOperationCodeModifyExistingQosRuleAndAddPacketFilters) or
++      (rule_operation_code_ ==
++       kQosRuleRuleOperationCodeModifyExistingQosRuleAndReplaceAllPacketFilters)) {
++    if (pf_create_and_modify_and_replace_list_.has_value()) {
++      for (const auto& p : pf_create_and_modify_and_replace_list_.value()) {
++        length_ +=
++            1;  // octet 8- packet filter direction + packet filter identifier
++        length_ += 1;                 // length of packet filter
++        length_ += p.content.length;  // packet filter content
+       }
+     }
+   }
+-- 
+2.53.0
+

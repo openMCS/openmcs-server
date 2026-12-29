@@ -264,7 +264,7 @@ int free_port() {
 // failing), 200 for a PATCH, 204 for a delete; it records "METHOD path body".
 struct MockPcf {
   int fd = -1, port = 0;
-  std::atomic<bool> stop{false}, fail_create{false};
+  std::atomic<bool> stop{false}, fail_create{false}, no_goaway{false};
   std::mutex mutex;
   std::vector<std::string> requests;
   std::thread thread;
@@ -317,7 +317,12 @@ struct MockPcf {
         if (r <= 0) break;
         data.append(buf, r);
       }
-      mcx::h2::serve(c, data, handler, [this] { return stop.load(); }, 500);
+      int checks = 0;  // one each 100 ms while idle
+      const auto stopping = [&] {
+        if (no_goaway && ++checks == 6) ::shutdown(c, SHUT_RDWR);  // closed without a GOAWAY
+        return stop.load();
+      };
+      mcx::h2::serve(c, data, handler, stopping, no_goaway ? 5000 : 500);
       ::close(c);
     }
   }
@@ -491,6 +496,29 @@ void test_client() {
   assert(st.at("created") == 3 && st.at("deleted") == 3 && st.at("failed") == 1 && st.at("terminations") == 1);
 }
 
+// A PCF ends a connection that is idle, with a GOAWAY or (OAI's PCF, after a minute) without; the next request comes
+// long after and goes on a new connection.
+void test_idle_connection(bool goaway) {
+  MockPcf pcf;
+  pcf.no_goaway = !goaway;
+  auto cfg = PcfConfig::parse({{"enabled", true}, {"pcf_uri", "http://127.0.0.1:" + std::to_string(pcf.port)},
+                               {"notif_bind", "127.0.0.1:" + std::to_string(free_port())},
+                               {"notif_uri_base", "http://127.0.0.1:9/n5"}});
+  PolicyAuthorizationClient client(cfg);
+  client.open("dialog-1", request());
+  auto events = pump(client, 1);
+  assert(events.size() == 1 && events[0].kind == Event::Kind::created);
+  std::this_thread::sleep_for(800ms);  // the mock has closed the connection
+  client.close("dialog-1");
+  events = pump(client, 1);
+  assert(events.size() == 1 && events[0].kind == Event::Kind::deleted);
+  std::this_thread::sleep_for(800ms);
+  client.open("dialog-2", request());
+  events = pump(client, 1);
+  assert(events.size() == 1 && events[0].kind == Event::Kind::created);
+  assert(pcf.seen().size() == 3);  // each request was handled once
+}
+
 void test_unreachable() {
   // Nothing listens: the create fails within the timeout and the caller is not blocked.
   const int notif = free_port();
@@ -512,6 +540,8 @@ int main() {
   test_bodies();
   test_lifecycle();
   test_client();
+  test_idle_connection(true);
+  test_idle_connection(false);
   test_unreachable();
   std::cout << "af tests passed\n";
 }

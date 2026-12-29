@@ -2,15 +2,15 @@
 
 Tutorial 3's 5G core is OAI CN5G v2.2.1. Four of its network functions need changes so that the MCPTT server can
 ask for MCPTT QoS over N5 (TS 29.514): the PCF turns the AF's media components into a PCC rule with 5QI 65, the SMF
-modifies the PDU session for it (a new QoS flow, TS 23.502 clause 4.3.3.2), and the UPF keeps all the flow's packet
-rules. When the RAN cannot set the flow up (tutorial 5's srsUE has one QoS flow only), the AMF passes its PDU Session
+modifies the PDU session for it (a new QoS flow, TS 23.502 clause 4.3.3.2), and the UPF puts the packets that match
+the rule's filters, and only those, in that flow. When the RAN cannot set the flow up (tutorial 5's srsUE has one QoS flow only), the AMF passes its PDU Session
 Resource Modify Response on (TS 38.413 9.2.1.6), the SMF removes the flow at the UPF and reports the PCC rule as
 inactive (RES_ALLO_FAIL, TS 29.512), and the PCF notifies the AF (FAILED_RESOURCES_ALLOCATION, TS 29.514 4.2.5): the
 traffic stays on the session's default flow. The other network functions and the RAN are OAI's unmodified images.
 
 | Path | What |
 |---|---|
-| `patches/oai-cn5g-{amf,pcf,smf,upf}/` | The changes against v2.2.1 (`git format-patch`): `0001` the feature, `0002` the notices of modification, `0003` QoS flows the RAN refuses (PCF, SMF), `0004` a flow missing from the RAN's list of added flows counts as refused (SMF) |
+| `patches/oai-cn5g-{amf,pcf,smf,upf}/` | The changes against v2.2.1 (`git format-patch`): `0001` the feature, `0002` the notices of modification, `0003` QoS flows the RAN refuses (PCF, SMF), `0004` a flow missing from the RAN's list of added flows counts as refused (SMF), `0005` one QoS rule with all packet filters of a PCC rule, as phones require (SMF, with `src/oai-cn5g-common-src/0001`), `0006` the options of a UPF configured by name (SMF); UPF `0003`: the simple switch matches the SDF filters and marks downlink packets with the QFI of the rule |
 | `build-images.sh` | Clones v2.2.1 into `src/` at the pinned commit, applies the patches and builds `oai-{amf,pcf,smf,upf}:mcx-n5` (about 30 minutes each) |
 | `package-images.sh` | Adds the license, the notices, the patches and `SOURCE` (commits, patch hashes): `openmcx/oai-{amf,pcf,smf,upf}:mcx-n5`; `--push` publishes them |
 | `LICENSE`, `NOTICE` | The Collaborative Standards Software License v1.0 that this directory is under, and what the images contain |
@@ -36,6 +36,10 @@ published images list both, with the submodule commits, in `/usr/share/doc/openm
 
 **License:** this directory is under the Collaborative Standards Software License v1.0 (CSSL), not the license of the
 rest of openmcs-server. The patent license granted with OAI covers study, testing and research only; see `NOTICE`.
+
+**UPF details:** the simple-switch datapath compares each packet with the protocol, addresses and ports of the rule's
+filters, and gives a downlink packet the QFI of the rule's QER (`enable_qers: yes` in the SMF's configuration). It does
+not enforce the bit rates of the QER.
 
 **PCF details:** AppSessionContext media components become the PCC rule `mcx-<appSessionId>-<n>` and a QoS decision.
 Audio maps to 5QI 65 GBR, with GBR = MBR = marBw. Reservation priority PRIO_16 maps to ARP 1, PRIO_12 to PRIO_15 to

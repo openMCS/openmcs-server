@@ -154,6 +154,9 @@ def main():
             continue
         if path.name == 'site.json':
             cfg['issuer'] = issuer
+        elif path.name == 'http-proxy.json':
+            # The servers fetch the IdMS's discovery document and keys through the proxy, by the issuer's address.
+            cfg['endpoints']['idms'] = f'https://{host}:{IDMS_PORT}'
         elif 'common' in cfg:
             cfg['common']['issuer'] = issuer
         elif 'oauth' in cfg:
@@ -169,7 +172,8 @@ def main():
     tls = OUT / 'tls'
     (tls / 'idms-host.ext').write_text(
         f'subjectAltName=DNS:idms,IP:{host}\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n'
-        'keyUsage=digitalSignature,keyEncipherment\n'
+        # The certificate profile the MC clients check (TS 33.310 clause 6.1.3a), as for the other certificates.
+        'keyUsage=critical,digitalSignature\ncrlDistributionPoints=URI:http://crl:8080/lab.crl\n'
     )
     openssl('req', '-new', '-key', tls / 'idms.key', '-subj', '/CN=idms', '-out', tls / 'idms-host.csr')
     openssl('x509', '-req', '-in', tls / 'idms-host.csr', '-CA', tls / 'ca.crt', '-CAkey', tls / 'ca.key',

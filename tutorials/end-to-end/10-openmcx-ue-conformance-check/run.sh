@@ -67,7 +67,8 @@ step '3. Service authorisation: the PUBLISH with the access token, MCPTT and MCD
 wait_for 'MCPTT and MCData authorised' "st().get('authorized') and st().get('mcdata_authorized')" 120
 
 step '4. Configuration: one SUBSCRIBE for the UE configuration, user profile and service configuration; NOTIFY; GETs'
-wait_for 'three documents subscribed, notified and fetched' "len((st().get('configuration') or {}).get('subscribed_documents', [])) == 3 and (st().get('configuration') or {}).get('notifies', 0) >= 1 and (st().get('ue_configuration') or {}).get('status') == 200"
+# The client may subscribe to more documents than the three of the test (its initial, MCData and location ones).
+wait_for 'the three documents subscribed, notified and fetched' "all(any(d.startswith(a + '/') for d in (st().get('configuration') or {}).get('subscribed_documents', [])) for a in ('org.3gpp.mcptt.ue-config', 'org.3gpp.mcptt.user-profile', 'org.3gpp.mcptt.service-config')) and (st().get('configuration') or {}).get('notifies', 0) >= 1 and (st().get('ue_configuration') or {}).get('status') == 200"
 show "st()['configuration']['subscribed_documents']"
 
 step '5. Group management: SUBSCRIBE to the group document of operations; NOTIFY; GET; the group key (GMK)'

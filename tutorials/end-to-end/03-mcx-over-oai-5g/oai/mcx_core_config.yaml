@@ -139,9 +139,8 @@ smf:
     - host: oai-upf
       config:
         enable_usage_reporting: no
-        # QERs carry the QFI and GBR/MBR of the N5-authorised MCPTT flows to the UPF
-        # (N4). Simple-switch UPF does not enforce them (eBPF UPF only, see
-        # oai-cn5g-fed docs/DEPLOY_SA5G_WITH_QOS.md); N1/N2 signalling is unaffected.
+        # QERs carry the QFI and GBR/MBR of the N5-authorised MCPTT flows to the UPF (N4). The simple-switch UPF
+        # marks downlink packets with the QFI; it does not enforce the bit rates.
         enable_qers: yes
   ue_dns:
     primary_ipv4: "172.21.3.100"

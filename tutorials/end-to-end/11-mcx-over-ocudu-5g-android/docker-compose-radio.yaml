@@ -1,0 +1,109 @@
+# Tutorial 11's phone part: tutorial 3's 5G core on PLMN 999/70 with the OCUDU gNB on a USRP B210 (docker-compose.yaml).
+services:
+  # Tutorial 3's setup, then this tutorial's additions to its configuration (5g/setup.py).
+  setup:
+    environment:
+      TUTORIAL_COMPOSE: docker-compose.yaml
+    volumes:
+    - ../11-mcx-over-ocudu-5g-android/5g/setup.py:/tutorial11/setup.py:ro
+    entrypoint:
+    - sh
+    - -c
+    - python3 /opt/tutorials/configure.py && python3 /tutorial3/pcf.py && python3 /tutorial3/location.py && python3
+      /tutorial3/ue-client.py && python3 /tutorial11/setup.py
+
+  oai-amf: {volumes: ['../11-mcx-over-ocudu-5g-android/5g/mcx_core_config.yaml:/openair-amf/etc/config.yaml:ro']}
+  oai-smf: {volumes: ['../11-mcx-over-ocudu-5g-android/5g/mcx_core_config.yaml:/openair-smf/etc/config.yaml:ro']}
+  oai-upf: {volumes: ['../11-mcx-over-ocudu-5g-android/5g/mcx_core_config.yaml:/openair-upf/etc/config.yaml:ro']}
+  oai-pcf: {volumes: ['../11-mcx-over-ocudu-5g-android/5g/mcx_core_config.yaml:/openair-pcf/etc/config.yaml:ro']}
+  oai-nrf: {volumes: ['../11-mcx-over-ocudu-5g-android/5g/mcx_core_config.yaml:/openair-nrf/etc/config.yaml:ro']}
+  oai-udr: {volumes: ['../11-mcx-over-ocudu-5g-android/5g/mcx_core_config.yaml:/openair-udr/etc/config.yaml:ro']}
+  oai-udm: {volumes: ['../11-mcx-over-ocudu-5g-android/5g/mcx_core_config.yaml:/openair-udm/etc/config.yaml:ro']}
+  oai-ausf: {volumes: ['../11-mcx-over-ocudu-5g-android/5g/mcx_core_config.yaml:/openair-ausf/etc/config.yaml:ro']}
+  gnb:
+    container_name: openmcx-gnb
+    image: registry.gitlab.com/ocudu/ocudu/images/gnb-uhd:ubuntu-24.04-avx512-20261221_dd68007f-stable
+    privileged: true   # USB and real-time priority for the SDR
+    ulimits: {rtprio: 99, memlock: -1}
+    environment: {UHD_IMAGES_DIR: /uhd}
+    entrypoint: [/usr/local/bin/gnb]
+    command: [-c, /config/gnb.yaml]
+    volumes:
+    - ../11-mcx-over-ocudu-5g-android/5g/gnb.ocudu.b200.n78.yaml:/config/gnb.yaml:ro
+    - ${UHD_IMAGES:?set UHD_IMAGES to the folder with the FPGA image}:/uhd:ro
+    - ../11-mcx-over-ocudu-5g-android/config/gnb:/artifacts
+    - /dev/bus/usb:/dev/bus/usb
+    networks:
+      public: {ipv4_address: 192.168.71.140}
+    depends_on: [oai-amf, oai-upf]
+  # The P-CSCF of IMS AKA, as in tutorial 3 (profile ims-aka): reached by the phone through the UPF without NAT.
+  pcscf:
+    container_name: openmcx-pcscf
+    image: ${OPENMCX_IMAGE_PREFIX-openmcx/}openmcx-kamailio:${OPENMCX_TAG:-develop}
+    cap_add: [NET_ADMIN]
+    environment: {PCSCF_IP: 192.168.72.140}
+    command: [-DD, -E, -A, CLIENT_SDP_CHECK, -f, /config/pcscf.cfg]
+    volumes:
+    - ./config/pcscf.cfg:/config/pcscf.cfg:ro
+    - ./config/pcscf-tls.cfg:/config/pcscf-tls.cfg:ro
+    - ./config/tls/ca.crt:/config/tls/ca.crt:ro
+    - ./config/tls/pcscf.crt:/config/tls/pcscf.crt:ro
+    - ./config/tls/pcscf.key:/config/tls/pcscf.key:ro
+    depends_on: {sip-core: {condition: service_healthy}}
+    networks:
+      default: {ipv4_address: 192.168.72.140}
+    healthcheck: {test: [CMD-SHELL, nc -z 127.0.0.1 5060], timeout: 3s, interval: 3s, retries: 30, start_period: 10s}
+  # The P-CSCF's route to the UE pool through the UPF's N6 address (the Kamailio image has no ip command).
+  pcscf-route:
+    container_name: openmcx-pcscf-route
+    image: ${UPF_IMG:-openmcx/oai-upf:mcx-n5}
+    network_mode: service:pcscf
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    depends_on: [pcscf]
+    healthcheck: {test: [CMD-SHELL, 'ip route show 12.1.1.0/24 | grep -q 192.168.72.134'], interval: 3s, retries: 20}
+    entrypoint: [sh, -c, 'ip route replace 12.1.1.0/24 via 192.168.72.134 && sleep infinity']
+    init: true
+  # The call partner: the Linux MC client of the test user client-a, on the N6 network with SIP digest.
+  client-a:
+    container_name: openmcx-client-a
+    image: ${OPENMCX_IMAGE_PREFIX-openmcx/}openmcx-client:${OPENMCX_TAG:-develop}
+    command: [--config, /config/client-a.json]
+    environment: {MCX_LOG: '${MCX_LOG:-info}'}
+    volumes:
+    - ./config/client-a.json:/config/client-a.json:ro
+    - ./config/tls/ca.crt:/config/tls/ca.crt:ro
+    - ./config/tls/client-a.crt:/config/tls/client-a.crt:ro
+    - ./config/tls/client-a.key:/config/tls/client-a.key:ro
+    - ./config/artifacts:/artifacts
+    tmpfs: [/run/mcx]
+    init: true
+    depends_on: {mcptt-server: {condition: service_healthy}, http-proxy: {condition: service_healthy}}
+
+  # client-a sends its media to HOST_IP, the address the MC servers announce. From inside this computer such packets
+  # would come back to the servers with another source address, which they refuse. So send them straight to the
+  # server, in client-a's own network namespace, and show client-a the server's packets as coming from HOST_IP.
+  client-a-media:
+    container_name: openmcx-client-a-media
+    image: ${UPF_IMG:-openmcx/oai-upf:mcx-n5}
+    network_mode: service:client-a
+    cap_add: [NET_ADMIN]
+    init: true
+    depends_on: [client-a]
+    environment:
+      HOST_IP: ${HOST_IP:?set HOST_IP in .env}
+    entrypoint:
+    - bash
+    - -c
+    - |
+      server=$$(getent hosts mcptt-server | cut -d' ' -f1)
+      for ports in 4000:4199 5000:5199; do
+        iptables-nft -t nat -A OUTPUT -d $$HOST_IP -p udp --dport $$ports -j DNAT --to-destination $$server
+        iptables-nft -t nat -A INPUT -s $$server -p udp --sport $$ports -j SNAT --to-source $$HOST_IP
+      done
+      echo "client-a: media to $$HOST_IP goes to $$server"
+      exec sleep infinity
+    healthcheck:
+      test: [CMD-SHELL, 'iptables-nft -t nat -S INPUT | grep -q 5000:5199']
+      interval: 3s
+      retries: 20

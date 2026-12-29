@@ -559,6 +559,14 @@ PolicyAuthorizationClient::Result PolicyAuthorizationClient::perform(const Job &
     return result;
   }
   curl_easy_reset(c);
+  // The PCF may have closed the idle connection of the last request without a GOAWAY. libcurl may use it all the same,
+  // and its error does not tell whether the PCF got the request, so that a repeated one could create a second session:
+  // look first, and take a new connection.
+  curl_socket_t last = CURL_SOCKET_BAD;
+  if (curl_easy_getinfo(c, CURLINFO_ACTIVESOCKET, &last) == CURLE_OK && last != CURL_SOCKET_BAD) {
+    pollfd idle{last, POLLRDHUP, 0};
+    if (::poll(&idle, 1, 0) > 0) curl_easy_setopt(c, CURLOPT_FRESH_CONNECT, 1L);
+  }
   Exchange exchange;
   curl_slist *headers = nullptr;
   headers = curl_slist_append(headers, "Accept: application/json, application/problem+json");

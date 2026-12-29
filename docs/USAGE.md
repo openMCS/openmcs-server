@@ -112,7 +112,8 @@ With `--mcvideo` both systems have MCVideo too: video calls and shared groups be
 along (`interconnect_video_migration_scenario`). With `--mcdata` they have MCData, with a content server each: messages,
 files and sessions between them (`interconnect_data_private_scenario`, `interconnect_data_group_scenario`,
 `interconnect_data_files_scenario`); with `--mcvideo` and `--migration` too, `migrate` takes all three services along
-(`interconnect_data_migration_scenario`). With `--large-files` beside `--mcdata` a file may have 8 MiB, and
+(`interconnect_data_migration_scenario`). With `--migration` each system also has a network (PLMN) of its own, and
+`interconnect_network_scenario` shows the client changing the system with the network. With `--large-files` beside `--mcdata` a file may have 8 MiB, and
 `interconnect_data_large_scenario` sends some of that size and breaks the connection between the systems in the middle.
 
 The configuration it writes is described in [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md), "Interconnection"; the regression

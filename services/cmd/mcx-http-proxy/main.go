@@ -298,8 +298,9 @@ func proxyHandlerWith(endpoints map[string]string, transport http.RoundTripper, 
 		}
 		// TS 24.482 annex A.2.2.1 (the proxy role of RFC 9112, section 3.2.2: a server "MUST accept the absolute-form")
 		// and A.2.2.2 step 3: a request for a server of the own MC service provider is passed to it as a reverse
-		// proxy, under the same public-path rules as the path prefixes; the provider has no partner (step 2), so an
-		// authority this proxy does not serve is refused.
+		// proxy, under the same public-path rules as the path prefixes. An authority this proxy does not serve is refused,
+		// that of a partner's server too: step 2 is done for this system's servers only (partners.go), as the clients reach
+		// what they need of a partner through them.
 		// Over HTTP/2 the target's authority comes in :authority (RFC 9113 section 8.3.1, A.2.2.2 "server role of
 		// ... IETF RFC 9113"): a request naming a served server there is forwarded the same way.
 		h2Forward := !request.URL.IsAbs() && request.ProtoMajor == 2 && forward[normalAuthority("https", request.Host)] != ""

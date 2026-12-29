@@ -715,7 +715,8 @@ then reads:
   `{"partners": {<domain>: {...}}}`, the partner MC systems by the domain of their MC service IDs. Each takes `host`,
   `service_uri` (the partner server's PSI), `port`, `media_host` and `spk` as an entry of `servers`, and `advertise`
   (this server's media address towards the partner; by default the local address of the route to it), `kms_uri` (the
-  KMS of its users) and `user_policy` (what its users may do here, in the form of a user profile; their own profile is
+  KMS of its users; when it is missing or out of date, the partner answers a protected private call with a KMS redirect,
+  which goes back to the caller) and `user_policy` (what its users may do here, in the form of a user profile; their own profile is
   checked by their own system, `McServer::partner_priority_refused` for group calls, where by default the group
   document alone decides here). By default it also allows the partner's users what their own system has checked:
   transfer and forwarding, remotely initiated group calls, and seeing, recommending and changing the affiliations of
@@ -786,6 +787,13 @@ then reads:
     - A regroup (`regroup_partners.cpp`) is controlled where it was asked for. The partner checks `mutual_aid`, tells
       its own users and publishes those affiliated to its groups as affiliated to the regroup, so that messages and
       sessions reach them as members of a group homed elsewhere.
+    - A standalone SDS over the signalling plane on a regroup (`regroup_sds.cpp`) goes instead from the controlling
+      server to the non-controlling function of each constituent group of a partner (TS 24.282 clauses 9.2.2.4.1.2 and
+      9.2.2.5), which sends it to its own members. A client that names its constituent group in
+      `<associated-group-id>` has its message sent to that group's server first, which passes it on to the
+      controlling one (clause 9.2.2.3.1 step 4).
+    - The aliases of a partner's user are given to a user here whose profile allows it; the user's own server
+      checks that right, and the partner answers the server, not the user (clause 22.2.2.2.9).
     - Ad hoc groups by criteria (`adhoc_partners.cpp`): the request waits at most three seconds for the partner's users;
       the partner then reports changes until it is told that the communication is over.
     - An MCData session identity of the partner is known to the clients here by one of this server
@@ -830,7 +838,9 @@ then reads:
   goes over to this one has an account here, with an MCPTT ID of this domain.
   - The user's own system, in `site.json`: `migrate_to` of the user (the domains), and in the `partner_systems` entry of
     such a domain what the user profile tells the client about it: `issuer`, `oauth_client_id`, `service_uri`,
-    `endpoints` and `ue_init_config` (`<MigratablePartnerMCPTTSystemInfo>`).
+    `endpoints` and `ue_init_config` (`<MigratablePartnerMCPTTSystemInfo>`). The `plmn` of that `ue_init_config` is the
+    partner's network: a client registered in it goes there by itself, or offers that system only when the user chooses
+    (TS 24.484 clause 4.2.2.1.2). The `plmn` of the site's own `ue_init_config` brings it back.
   - The partner system: `primary_mcptt_id` of the account (the user's MCPTT ID in the own system; the account needs no
     password), and in the entry of the user's system `issuer` and `idms_key_file` (the public key of its IdMS).
   - The client exchanges its access token at its own IdMS for a security token for the partner's, and that for the
@@ -863,7 +873,8 @@ then reads:
     system stays there until the return. An ad hoc group message or session goes on to the new ID, and the sender is told.
   - Lab: `tools/interconnect-lab.py prepare --migration`, with or without `--gateways`, scenario
     `interconnect_migration_scenario`; with `--mcvideo` also `interconnect_video_migration_scenario`,
-    with `--mcdata` too `interconnect_data_migration_scenario`.
+    with `--mcdata` too `interconnect_data_migration_scenario`. In these labs a.test has the network 001-01 and b.test
+    001-02, and `interconnect_network_scenario` has the client choose the system by the network it is told.
 - `media.latching` (default `false`): symmetric RTP (RFC 4961) for clients behind a NAT. Each client leg keeps a
   `MediaLatch` (`include/mcx/latching.hpp`, set from every negotiated SDP by `McServer::reset_latch`): a packet from
   elsewhere than the SDP address is a candidate (`latch_check`) that latches its stream once it passed the checks the
@@ -1089,7 +1100,8 @@ well. Its scenarios are `tests/integration/interconnect_*_scenario.py`, those of
 (`interconnect_services_scenario` once per lab, from a fresh start; the MCVideo ones for ad hoc calls, aliases and
 regroups likewise, each in a lab that has no call left). With `--mcdata` they have MCData and content servers, and the
 scenarios are `interconnect_data_*`. `interconnect_data_large_scenario` needs `--large-files` and the `sch_netem` module of
-the host's kernel:
+the host's kernel. With `--partner-kms-unknown` system a does not know the KMS of b's users, so that a protected private
+call from a is keyed for the wrong one and takes the KMS redirect of b (`interconnect_kms_redirect_scenario`):
 
     tools/interconnect-lab.py prepare --directory DIR --project NAME --images TAG --client-image IMAGE --private-call
     tools/interconnect-lab.py up --directory DIR

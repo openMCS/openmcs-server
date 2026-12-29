@@ -11,8 +11,9 @@
 """Run the lab regression matrix: prepare each lab, run its scenarios, tear it down.
 
 Each lab is a separate Docker Compose project, so labs run in parallel (--jobs);
-the call-type labs, whose timers are sensitive to load, run alone afterwards
-(--alone-jobs at a time). Every scenario starts on a freshly started lab, and
+then the labs of two interconnected systems, fewer at a time as each has twice the
+containers (--pair-jobs); then the call-type labs, whose timers are sensitive to
+load, alone (--alone-jobs at a time). Every scenario starts on a freshly started lab, and
 every lab is torn down after its last scenario, whatever the outcome; its logs are
 kept. The summary is printed as a table and written to <output>/summary.json and
 summary.md.
@@ -96,9 +97,10 @@ def lab(name, kind, flags, scenarios, tags, call_types=False, no_payload=False):
 
 # ------------------------------------------------------------------------------
 def interconnected(name, flags, scenarios, tags=()):
-    """A lab of two interconnected systems (tools/interconnect-lab.py). Two whole systems: they run alone."""
+    """A lab of two interconnected systems (tools/interconnect-lab.py). Two whole systems: they run a few at a
+    time (--pair-jobs), after the labs of one system and before those that run alone."""
     flags = ['--private-call'] + flags
-    return dict(lab(name, 'pair', flags, scenarios, ['mcptt', 'interconnect', *tags]), alone=True)
+    return lab(name, 'pair', flags, scenarios, ['mcptt', 'interconnect', *tags])
 
 
 # The scenarios of MCData between two interconnected systems.
@@ -1890,6 +1892,12 @@ def main():
         help='Call-type labs run at once, after the others (default 1; at 2 their timers fail under the load)',
     )
     parser.add_argument(
+        '--pair-jobs',
+        type=int,
+        default=3,
+        help='Labs of two interconnected systems run at once, after those of one system (default 3, at most --jobs)',
+    )
+    parser.add_argument(
         '--whole-labs', action='store_true', help='Run a lab\'s scenarios on one prepared lab, one after the other'
     )
     parser.add_argument('--no-clean', action='store_true', help='Skip tools/lab-clean at the end')
@@ -2000,10 +2008,13 @@ def main():
             where.mkdir(parents=True, exist_ok=True)
             return where
 
-        parallel = [unit for unit in plan if not unit['alone']]
         alone = [unit for unit in plan if unit['alone']]
+        pairs = [unit for unit in plan if unit['kind'] == 'pair' and not unit['alone']]
+        parallel = [unit for unit in plan if unit['kind'] != 'pair' and not unit['alone']]
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
             batches = list(pool.map(lambda unit: run_lab(unit, args, place(unit), f'{stamp}{rounds}'), parallel))
+        with ThreadPoolExecutor(max_workers=max(1, min(args.jobs, args.pair_jobs))) as pool:
+            batches += list(pool.map(lambda unit: run_lab(unit, args, place(unit), f'{stamp}{rounds}'), pairs))
         with ThreadPoolExecutor(max_workers=max(1, args.alone_jobs)) as pool:
             batches += list(pool.map(lambda unit: run_lab(unit, args, place(unit), f'{stamp}{rounds}'), alone))
         # A unit that could not even start says nothing about its duration.
@@ -2012,11 +2023,11 @@ def main():
                 transport,
                 {
                     unit['key']: batch[0]['minutes']
-                    for unit, batch in zip(parallel + alone, batches)
+                    for unit, batch in zip(parallel + pairs + alone, batches)
                     if unit['transport'] == transport and batch and batch[0]['scenario'] != '(lab)'
                 },
             )
-        for unit, batch in zip(parallel + alone, batches):
+        for unit, batch in zip(parallel + pairs + alone, batches):
             for entry in batch:
                 entry['round'], entry['transport'] = rounds, unit['transport']
             results.extend(batch)

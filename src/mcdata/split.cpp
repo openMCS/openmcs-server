@@ -1275,6 +1275,14 @@ void DataServer::PartsGlue::registration_confirmed(const std::string &id, const 
 }
 
 //------------------------------------------------------------------------------
+// The partner refused the de-affiliation, the user being no member: of a regroup of the partner, which is over then
+// (registration_refused), or of its group, which the user has left.
+void DataServer::PartsGlue::registration_left(const std::string &id, const std::string &group) {
+  if (server_.regroups_.contains(group)) return server_.regroup_end_here(group);
+  registration_confirmed(id, group, false);
+}
+
+//------------------------------------------------------------------------------
 // TS 24.282 clause 8.3.3.3: a participating-only server takes no affiliation from its peers.
 bool DataServer::PartsGlue::registration_accepted() const { return !server_.participating_only(); }
 

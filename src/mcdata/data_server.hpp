@@ -1849,6 +1849,7 @@ class DataServer {
     void registration_refused(const std::string &id, const std::string &group, bool deaffiliation) override;
     [[nodiscard]] bool registration_group_ended(const std::string &group) const override;
     void registration_confirmed(const std::string &id, const std::string &group, bool affiliate) override;
+    void registration_left(const std::string &id, const std::string &group) override;
     [[nodiscard]] bool registration_accepted() const override;
     std::optional<PeerUser> registration_user_by_id(const std::string &id) override;
     GroupAdmission registration_group_allowed(const std::string &group, const std::string &id,

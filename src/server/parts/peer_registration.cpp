@@ -19,6 +19,10 @@
 #include <tuple>
 
 namespace mcx {
+namespace {
+// TS 24.379, TS 24.281 and TS 24.282 clause 4.4.2: the warning text 116, followed by the service's name and "group".
+constexpr std::string_view no_member_text = "116 user is not part of the ";
+} // namespace
 
 //------------------------------------------------------------------------------
 PeerRegistration::PeerRegistration(PeerRegistrationHost &host, const ServiceProfile &service)
@@ -65,6 +69,16 @@ std::pair<std::string, std::string> PeerRegistration::info_of(const SipMessage &
 }
 
 //------------------------------------------------------------------------------
+// Helper: whether a de-affiliation was refused because the user is no member of the group, so not affiliated to it
+// either. TS 24.281 clause 8.2.2.3.3 and TS 24.282 clause 8.3.3.3 have no other 403 for it; TS 24.379 clause 9.2.2.3.3
+// has one that keeps the user affiliated (step 10 a0), so for MCPTT the warning text tells (receive).
+bool PeerRegistration::no_member(const SipResponse &response) const {
+  return response.status_code == 403 &&
+         (service_.service != Service::mcptt ||
+          get_header(response.headers, "Warning").find(no_member_text) != std::string_view::npos);
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clause 9.2.2.2.6: the PUBLISH of one served user's (de-)affiliation to one group, to the peer owning the
 // group: the Request-URI its PSI (step 1); the service information with the group in <mcptt-request-uri> and the user
 // in <mcptt-calling-user-id> (step 2); the service's ICSI in P-Asserted-Service (step 3); Expires 4294967295 for an
@@ -72,9 +86,9 @@ std::pair<std::string, std::string> PeerRegistration::info_of(const SipMessage &
 // (step 7) and the per-group affiliation PIDF with the user's client while it is affiliated (step 10). RFC 3856: Event
 // "presence". The bodies are protected as any body to that peer. A final response above 299 refuses the change (last
 // paragraph): an affiliation is removed from the user, a refused de-affiliation (clause 9.2.2.3.3 step 10 a0) keeps
-// the user affiliated (registration_refused). A 2xx response settles the user's group information entry
-// (registration_confirmed: TS 24.379 clause 9.2.2.2.7, the outcome this server takes from the answer rather than from a
-// subscription to the owning server's affiliation status).
+// the user affiliated (registration_refused), unless the user is no member of the group (registration_left). A 2xx
+// response settles the user's group information entry (registration_confirmed: TS 24.379 clause 9.2.2.2.7, the outcome
+// this server takes from the answer rather than from a subscription to the owning server's affiliation status).
 void PeerRegistration::publish_group(const std::string &id, const std::string &client, const std::string &group,
                                      const std::string &name, bool affiliate, bool refresh) {
   GroupAffiliation affiliation;
@@ -96,7 +110,8 @@ void PeerRegistration::publish_group(const std::string &id, const std::string &c
     host_.publish(host_.peer_table().at(name).service_uri, type, body, host_.route_to(name, std::move(headers)),
                   [this, id, client, group, name, affiliate, refresh](const SipResponse &response) {
                     if (response.status_code < 200) return;
-                    host_.schedule([this, id, client, group, name, affiliate, refresh, status = response.status_code] {
+                    host_.schedule([this, id, client, group, name, affiliate, refresh, status = response.status_code,
+                                    left = !affiliate && no_member(response)] {
                       if (status >= 300 || !refresh)
                         event(event_name("peer_affiliation_published"), {{"user_id", id},
                                                                          {"group_id", group},
@@ -117,6 +132,9 @@ void PeerRegistration::publish_group(const std::string &id, const std::string &c
                           found->second.groups.erase(group);
                       } else if (host_.registration_group_ended(group)) {
                         return; // nothing is left to be affiliated to
+                      } else if (left) {
+                        host_.registration_left(id, group);
+                        return;
                       } else {
                         auto &kept = published_[id];
                         if (kept.client.empty()) kept.client = client;
@@ -177,7 +195,8 @@ void PeerRegistration::refresh(std::uint64_t now) {
 // TS 24.379 clause 9.2.2.3.3 (TS 24.281 clause 8.2.2.3.3): the server owning the group receives a peer's affiliation
 // status change of one user to one group: the group from <mcptt-request-uri> (step 1), the user from
 // <mcptt-calling-user-id> (step 2); 423 with Min-Expires 4294967295 for no Expires or one between 0 and 4294967295
-// (step 3); 403 for a group of no GMS document or not controlled here, or a user who is no member (steps 4 and 5); 403
+// (step 3); 403 for a group of no GMS document or not controlled here, or a user who is no member (steps 4 and 5, with
+// the warning text 116, which these steps leave open), whose entry from before, as a member, goes with it; 403
 // for a de-affiliation the group document forbids (step 10 a0, before the 200 of step 6 that it replaces); else 200
 // with the Expires (step 6). A document about another group or user changes nothing (steps 7 and 8); otherwise the
 // user's entry is removed from the group (step 10 a) or set with its client (step 11), learning the peer serving the
@@ -225,7 +244,13 @@ SipResponse PeerRegistration::receive(const SipMessage &message, const std::stri
     return refuse("user served here");
   switch (host_.registration_group_allowed(group, id, peer)) { // 4, 5
   case GroupAdmission::allowed: break;
-  case GroupAdmission::refused: return refuse("unknown group or not a member");
+  case GroupAdmission::refused:
+    // The peer holds the user as not affiliated from now on, and so does this server, should the user be a member again.
+    if (const auto user = host_.registration_user_by_id(id); user && user->peer == peer && user->groups.contains(group))
+      host_.peer_affiliation(id, user->client, peer, group, false);
+    response.headers = {
+        {"Warning", host_.registration_warning(std::string(no_member_text) + service_.label + " group")}};
+    return refuse("unknown group or not a member");
   case GroupAdmission::unavailable:
     // Neither step applies: nothing is known of the group. As clause 6.3.5.2 step 3) for a call.
     response.status_code = 480;

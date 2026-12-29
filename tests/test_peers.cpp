@@ -264,6 +264,10 @@ public:
     calls.push_back((deaffiliation ? "kept " : "removed ") + id + " " + group);
   }
 
+  void registration_confirmed(const std::string &id, const std::string &group, bool affiliate) override {
+    if (!affiliate) calls.push_back("left " + id + " " + group);
+  }
+
   [[nodiscard]] bool registration_accepted() const override { return accepts; }
 
   std::optional<PeerUser> registration_user_by_id(const std::string &id) override {
@@ -504,6 +508,61 @@ void Clause_9_2_2_3_3_Receive() {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.379 clause 9.2.2.3.3 steps 4 and 5: a user who is no member of the group any more is refused with 403, here with
+// the warning text 116, for a de-affiliation too, and the entry from before goes, once; not that of a user another peer
+// serves.
+void Clause_9_2_2_3_3_NoLongerMember() {
+  const std::string bob = "sip:bob@mcx.example";
+  for (const std::string expires : {"4294967295", "0"}) {
+    Fixture fixture;
+    EventLog events;
+    const auto clients = expires == "0" ? std::vector<std::string>{} : std::vector<std::string>{"client-b"};
+    fixture.host.allowed_groups = {"group-1"};
+    assert(fixture.service.receive(peer_publish("group-1", bob, "4294967295", {"client-b"}), "part").status_code == 200);
+    fixture.host.allowed_groups.clear();
+    fixture.host.calls.clear();
+    assert(fixture.service.receive(peer_publish("group-1", bob, expires, clients), "ctl").status_code == 403);
+    assert(fixture.host.calls.empty());
+    const auto response = fixture.service.receive(peer_publish("group-1", bob, expires, clients), "part");
+    assert(response.status_code == 403 &&
+           std::string(get_header(response.headers, "Warning")) == "116 user is not part of the MCPTT group");
+    assert(fixture.host.calls == std::vector<std::string>({"deaffiliated " + bob + " group-1"}));
+    assert(fixture.host.users.at(bob).groups.empty() && fixture.host.users.at(bob).client == "client-b");
+    assert(fixture.service.receive(peer_publish("group-1", bob, expires, clients), "part").status_code == 403);
+    assert(fixture.host.calls.size() == 1U);
+  }
+}
+
+//------------------------------------------------------------------------------
+// The other side: a de-affiliation refused because the user is no member leaves the user out of the group. An MCPTT
+// refusal says so by the warning text 116 (without it, clause 9.2.2.3.3 step 10 a0 keeps the user affiliated); for
+// MCVideo and MCData a 403 has no other reason (TS 24.281 clause 8.2.2.3.3, TS 24.282 clause 8.3.3.3).
+void Clause_9_2_2_2_6_LeftNoMember() {
+  for (const auto *profile : {&mcptt_service, &mcvideo_service, &mcdata_service})
+    for (const int status : {403, 480})
+      for (const bool warned : {true, false}) {
+        Fixture fixture(*profile);
+        EventLog events;
+        fixture.service.publish(fixture.alice);
+        fixture.alice.groups.erase("group-b");
+        fixture.service.publish(fixture.alice);
+        assert(fixture.host.published.size() == 2U && fixture.host.published.back().header("Expires") == "0");
+        SipResponse refused;
+        refused.status_code = status;
+        if (warned)
+          refused.headers = {{"Warning", "399 b.example \"116 user is not part of the " + std::string(profile->label) +
+                                             " group\""}};
+        fixture.host.published.back().handler(refused);
+        const bool left = status == 403 && (warned || profile != &mcptt_service);
+        assert(fixture.host.calls.back() == (left ? "left " : "kept ") + fixture.alice.id + " group-b");
+        // Out of the group, a new affiliation is published; kept in it, it is the one published before.
+        fixture.alice.groups.insert("group-b");
+        fixture.service.publish(fixture.alice);
+        assert(fixture.host.published.size() == (left ? 3U : 2U));
+      }
+}
+
+//------------------------------------------------------------------------------
 // TS 24.282 clauses 8.3.2.6 and 8.3.3.3: MCData peer registration: the MCData service information (annex D.1: the
 // group in <mcdata-request-uri>, the user in <mcdata-calling-user-id>), the MCData ICSI and the PIDF in the MCData
 // namespace (clause 8.4.1); received the same way, and a document of another service changes nothing (as step 8).
@@ -580,6 +639,8 @@ int main() {
   Clause_9_2_2_2_6_Publish();
   RegistrationRefresh();
   Clause_9_2_2_3_3_Receive();
+  Clause_9_2_2_3_3_NoLongerMember();
+  Clause_9_2_2_2_6_LeftNoMember();
   Clause_8_3_2_6_McdataPublish();
   Clause_6_3_2_2_5_2_AutomaticCommencement();
   std::cout << "peers: all checks passed\n";

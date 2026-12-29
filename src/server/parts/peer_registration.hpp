@@ -65,6 +65,11 @@ public:
   // affiliation (affiliate) or de-affiliation to it: the user's group information entry takes the outcome
   // (TS 24.282 clause 8.3.2.7 likewise).
   virtual void registration_confirmed(const std::string & /*id*/, const std::string & /*group*/, bool /*affiliate*/) {}
+  // The server owning the group refused a served user's de-affiliation because the user is no member of it (TS 24.379
+  // clause 9.2.2.3.3 steps 4 and 5): the user has left.
+  virtual void registration_left(const std::string &id, const std::string &group) {
+    registration_confirmed(id, group, false);
+  }
   // Whether this server takes affiliations from its peers (it controls groups).
   [[nodiscard]] virtual bool registration_accepted() const = 0;
   // The user with the MC service ID (as the server finds it).
@@ -107,6 +112,7 @@ private:
   [[nodiscard]] std::string event_name(std::string_view suffix) const;
   [[nodiscard]] std::string info_body(const std::string &group, const std::string &id) const;
   [[nodiscard]] std::pair<std::string, std::string> info_of(const SipMessage &message) const;
+  [[nodiscard]] bool no_member(const SipResponse &response) const;
   void publish_group(const std::string &id, const std::string &client, const std::string &group,
                      const std::string &name, bool affiliate, bool refresh);
 

@@ -238,6 +238,10 @@ def members_change(lab):
 
     lab.wait('IDG-12 dave taken out of the group at its home system: the others go on without', lambda: reaches(
         ('alice', 'carol')), 60)
+    # System a refuses him as no member (TS 24.282 clause 8.3.3.3 step 5), so he is out of the group.
+    lab.command('dave', 'mcdata-deaffiliate sip:shared@a.test')
+    lab.wait('IDG-12 dave can give up his affiliation, no member any more',
+             lambda: 'sip:shared@a.test' not in (lab.data('dave', 'affiliations') or []))  # fmt: skip
     members(MEMBERS)
 
     def joins():
@@ -248,13 +252,7 @@ def members_change(lab):
     # System a's server refuses him until it has the new document from its GMS, some seconds after the restart.
     lab.wait('IDG-12 dave a member again, whom system a lets in', joins, 60)
     affiliate(lab, 'IDG-12 dave a member again:', 'sip:shared@a.test', ('dave',))
-
-    def hears_again():
-        # His affiliation from before passes for the new one until system a refuses him: he asks again until it lasts.
-        lab.command('dave', 'mcdata-affiliate sip:shared@a.test')
-        return reaches(('alice', 'carol', 'dave'))
-
-    lab.wait('IDG-12 and hears the group again', hears_again, 60)
+    lab.wait('IDG-12 and hears the group again', lambda: reaches(('alice', 'carol', 'dave')), 60)
 
 
 # ------------------------------------------------------------------------------

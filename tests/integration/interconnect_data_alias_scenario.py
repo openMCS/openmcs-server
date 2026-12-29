@@ -6,10 +6,11 @@
 """MCData functional aliases over two interconnected systems (tools/interconnect-lab.py prepare ... --mcdata): the system
 in an alias's domain owns it, and a message or file to it reaches a user of either system who has activated it.
 
-Specifications: TS 24.282 V19.7.0 (Rel-19) clauses 22.2.2.2.3 to 22.2.2.2.8, 22.2.2.3, 9.2.2.4.2, 10.2.4.4.2, 20.4.2 and 24.
+Specifications: TS 24.282 V19.7.0 (Rel-19) clauses 22.2.2.2.3 to 22.2.2.2.10, 22.2.2.3, 9.2.2.4.2, 10.2.4.4.2, 20.4.2 and 24.
 """
 
 import subprocess
+import time
 
 from interconnect_lab import InterconnectDataLab
 
@@ -116,6 +117,50 @@ def restarted(lab, label, system):
 
 
 # ------------------------------------------------------------------------------
+def not_followed(lab):
+    """alice may not see the aliases of a partner's user: her own system says so."""
+    bob = lab.ids['bob']
+    lab.command('alice', f'mcdata-fa watch {bob}')
+    lab.wait('IDA-14 alice has no right: 403',
+             lambda: lab.data('alice', 'alias_follow_result') == dict(target=bob, status=403))  # fmt: skip
+    refusal = dict(user_id=lab.ids['alice'], request='functional-alias-subscription', status=403)
+    lab.check('IDA-14 from her own system', lab.logged_by('a', 'mcdata_rejected', **refusal))
+    lab.check('IDA-14 which asks nothing of the partner', not lab.logged_by('b', 'mcdata_rejected', **refusal) and
+              not lab.logged_by('a', 'mcdata_affiliation_subscription_relayed', user_id=lab.ids['alice'], target=bob))  # fmt: skip
+
+
+# ------------------------------------------------------------------------------
+def follow(lab):
+    """TS 24.282 clauses 22.2.2.2.4 and 22.2.2.2.8 to 22.2.2.2.10: the aliases of a partner's user, and the users of a
+    partner's alias, followed. carol has "duty" of system a and "patrol" of system b."""
+    carol, duty, patrol = lab.ids['carol'], alias('duty', 'a'), alias('patrol', 'b')
+    seen = lambda user: set((lab.data(user, 'user_aliases') or {}).get(carol) or {})  # noqa: E731
+    users = lambda: (lab.data('carol', 'alias_users') or {}).get(patrol)  # noqa: E731
+    lab.command('dave', f'mcdata-fa watch {carol}')
+    lab.wait('IDA-13 dave sees the aliases of carol', lambda: seen('dave') == {duty, patrol})
+    release(lab, 'IDA-13', 'carol', 'duty', 'a')
+    lab.wait('IDA-13 dave sees the change', lambda: seen('dave') == {patrol})
+    lab.command('dave', f'mcdata-fa unwatch {carol}')
+    lab.wait('IDA-13 dave stops', lambda: lab.logged_by('a', 'mcdata_functional_alias_unsubscribed', target=carol))
+    hold(lab, 'IDA-13', 'carol', 'duty', 'a')
+    time.sleep(1)
+    lab.check('IDA-13 and is told no more', seen('dave') == {patrol})
+
+    if lab.follows_others:
+        not_followed(lab)
+
+    hold(lab, 'IDA-15', 'bob', 'patrol', 'b')
+    lab.command('carol', f'mcdata-fa follow {patrol}')
+    lab.wait('IDA-15 carol sees who has patrol of system b', lambda: sorted(users() or []) == sorted([lab.ids['bob'], carol]))
+    release(lab, 'IDA-15', 'bob', 'patrol', 'b')
+    lab.wait('IDA-15 carol sees bob leave', lambda: users() == [carol])
+    lab.command('carol', f'mcdata-fa unfollow {patrol}')
+    # The server's own subscriptions to the alias name a user.
+    lab.wait('IDA-15 carol stops', lambda: lab.logged_by('b', 'mcdata_functional_alias_peer_notified', alias=patrol,
+                                                         terminated=True, user_id=''))  # fmt: skip
+
+
+# ------------------------------------------------------------------------------
 def body(lab):
     """The checks in order."""
     lab.ready()
@@ -147,6 +192,7 @@ def body(lab):
     release(lab, 'IDA-10', 'dave', 'duty', 'b')
     nobody(lab, 'IDA-10', 'carol', 'duty', 'b')
     # A restart of the owner: the holder's system activates the alias there again.
+    follow(lab)
     restarted(lab, 'IDA-11', 'b')
     lab.wait('IDA-11 carol has patrol of system b again', lambda: holders(lab, 'patrol', 'b') == ['carol'], 40)
     # A restart of the holder's system, which no longer knows its users: the owner gives the alias to nobody.

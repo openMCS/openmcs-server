@@ -162,7 +162,8 @@ def alert_group_call(lab):
     clause 17.4.2.1.1, on the 302, step 2)."""
     label = 'alert\'s group:'
     select(lab, label, ('alice', 'bob'), SHARED)
-    lab.command('carol', f'adhoc-alert affiliated:{SHARED}')
+    # By membership: who is affiliated is determined again every 2 s, and alice no longer is once gone.
+    lab.command('carol', f'adhoc-alert member:{SHARED}')
     lab.wait(f'{label} alert of carol confirmed',
              lambda: lab.status('carol').get('adhoc_alert_state', '').startswith('AH-MEA 3'))  # fmt: skip
     alert = lab.status('carol')['adhoc_alert_group']
@@ -198,6 +199,8 @@ def select(lab, label, users, group):
     lab.wait(f'{label} {", ".join(users)} affiliated to {group}',
              lambda: all(lab.status(user).get('group_id') == group and lab.status(user).get('affiliated')
                          for user in users), 30)  # fmt: skip
+    if lab.lab['protected']:
+        lab.wait(f'{label} and have its key', lambda: all(lab.key_known(user, group) for user in users), 30)
 
 
 # ------------------------------------------------------------------------------

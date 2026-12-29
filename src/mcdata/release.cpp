@@ -440,6 +440,8 @@ void DataServer::media_released(const std::string &dialog) {
   if (const auto &invited = leaving->recipient_dialog; leaving->key.empty() && !invited.empty() && media_.erase(invited))
     pending_.push_back([this, invited] { end_media_leg(invited); });
   if (leaving->key.empty()) return;
+  if (leaving->adhoc && bye_reason.find("User migration") != std::string::npos)
+    adhoc_left_to_migrate(leaving->key, leaving->group, leaving->owner);
   std::size_t remaining = 0;
   for (const auto &[other_dialog, other] : media_)
     if (other->key == leaving->key) ++remaining;

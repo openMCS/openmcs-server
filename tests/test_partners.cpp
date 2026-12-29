@@ -102,6 +102,15 @@ void Clause_10_14_MCDataPolicy() {
   const auto &policy = partners.at("b.test").user_policy;
   assert(policy.at("transmit_data") == true && policy.at("emergency_alert") == true && policy.at("adhoc") == true);
   assert(policy.at("emergency_group") == false && !policy.contains("group_call"));
+  // The status of another user's functional aliases (TS 24.282 clause 22.2.2.2.4 step 4), which an operator can withdraw.
+  assert(policy.at("functional_alias_query") == true);
+  const auto withdrawn = configured_partners({{"partners",
+                                               {{"b.test",
+                                                 {{"host", "127.0.0.1"},
+                                                  {"service_uri", "sip:mcdata@b.test"},
+                                                  {"user_policy", {{"functional_alias_query", false}}}}}}}},
+                                             "a.test", false, Service::mcdata);
+  assert(withdrawn.at("b.test").user_policy.at("functional_alias_query") == false);
 }
 
 //------------------------------------------------------------------------------

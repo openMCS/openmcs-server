@@ -315,6 +315,8 @@ class DataServer {
   std::optional<SipResponse> adhoc_participant_moved(const mcdata::Info &info);
   void adhoc_redirected(const std::string &group, const std::string &initiator, const std::string &id,
                         const std::string &moved);
+  void tell_moved(const std::string &group, const std::string &told, const std::string &id, const std::string &moved);
+  void adhoc_left_to_migrate(const std::string &key, const std::string &group, const std::string &id);
   SipResponseHandler adhoc_delivery_answered(const std::string &id, const mcdata::Info &info,
                                              const std::vector<BodyPart> &binary, const std::string &what,
                                              const std::string &sender);

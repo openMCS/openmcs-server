@@ -15,11 +15,13 @@ Specifications: TS 24.282 V19.7.0, TS 24.582 V19.0.0, TS 24.481 V19.3.0, TS 33.1
 """
 
 import json
+from pathlib import Path
 import subprocess
 import time
 
-from interconnect_lab import InterconnectDataLab
+from interconnect_lab import USERS, InterconnectDataLab
 
+HERE = Path(__file__).resolve().parent
 MEMBERS = ('alice', 'carol', 'bob', 'dave')
 DELIVERED = 2
 
@@ -237,8 +239,65 @@ def members_change(lab):
     lab.wait('IDG-12 dave taken out of the group at its home system: the others go on without', lambda: reaches(
         ('alice', 'carol')), 60)
     members(MEMBERS)
+
+    def joins():
+        lab.command('dave', 'mcdata-affiliate sip:shared@a.test')
+        time.sleep(2)
+        return 'sip:shared@a.test' in (lab.data('dave', 'affiliations') or [])
+
+    # System a's server refuses him until it has the new document from its GMS, some seconds after the restart.
+    lab.wait('IDG-12 dave a member again, whom system a lets in', joins, 60)
     affiliate(lab, 'IDG-12 dave a member again:', 'sip:shared@a.test', ('dave',))
     lab.wait('IDG-12 and hears the group again', lambda: reaches(('alice', 'carol', 'dave')), 60)
+
+
+# ------------------------------------------------------------------------------
+def affiliations_of_another(lab):
+    """TS 24.282 clauses 8.3.2.3, 8.3.2.4 and 8.3.2.8 to 8.3.2.10: the affiliations of a partner's user seen and changed."""
+    bob, group = lab.ids['bob'], 'sip:shared@b.test'
+    seen = lambda: ((lab.data('alice', 'target_affiliations') or {}).get(bob) or {}).get('groups') or []  # noqa: E731
+    joined = lambda: group in (lab.data('bob', 'affiliations') or [])  # noqa: E731
+    lab.command('alice', f'mcdata-affiliation-subscribe {bob}')
+    lab.wait('IDG-13 alice sees the affiliations of bob', lambda: group in seen())
+    lab.command('bob', f'mcdata-deaffiliate {group}')
+    lab.wait('IDG-13 and that bob leaves the group', lambda: not joined() and seen() and group not in seen())
+    lab.command('alice', f'mcdata-affiliate-remote {bob} {group} affiliate mandatory')
+    lab.wait('IDG-14 alice affiliates bob, and sees it', lambda: joined() and group in seen())
+    lab.command('alice', f'mcdata-affiliate-remote {bob} {group} deaffiliate mandatory')
+    lab.wait('IDG-14 and de-affiliates bob', lambda: not joined() and group not in seen())
+    lab.command('alice', f'mcdata-affiliate-remote {bob} {group} affiliate negotiated')
+    lab.wait('IDG-14 alice asks bob to affiliate',
+             lambda: group in ((lab.data('bob', 'affiliation_command') or {}).get('affiliate') or []))  # fmt: skip
+    lab.check('IDG-14 bob is not affiliated yet', not joined())
+    lab.command('bob', 'mcdata-affiliation-accept')
+    lab.wait('IDG-14 bob accepts, and alice sees it', lambda: joined() and group in seen())
+    lab.command('alice', f'mcdata-affiliation-unsubscribe {bob}')
+    refused_to_erin(lab, bob, group)
+
+
+# ------------------------------------------------------------------------------
+def refused_to_erin(lab, bob, group):
+    """erin has none of these rights: her own system refuses each request."""
+    lab.command('erin', f'mcdata-affiliation-subscribe {bob}')
+    lab.wait('IDG-15 erin may not see them: 403',
+             lambda: lab.logged('erin', 'mcdata_target_affiliation_subscription', target=bob, status=403))  # fmt: skip
+    lab.command('erin', f'mcdata-affiliate-remote {bob} {group} affiliate negotiated')
+    lab.wait('IDG-15 nor ask bob to affiliate: 403',
+             lambda: lab.logged('erin', 'mcdata_affiliation_request_delivered', target=bob, status=403))  # fmt: skip
+    # The client changes only the affiliations it has seen: the request comes from the probe (affiliation_other_scenario.py).
+    system, role = USERS['erin']
+    for name in ('affiliation_probe.py', 'affiliation_other_probe.py', 'sip_negative.py'):
+        subprocess.run([*lab.compose(system), 'cp', str(HERE / name), f'{role}:/tmp/{name}'], check=True, capture_output=True)
+    run = subprocess.run(
+        [*lab.compose(system), 'exec', '-T', role, 'python3', '/tmp/affiliation_other_probe.py', '--config', f'/config/{role}.json',
+         '--service', 'mcdata', '--target', bob, '--target-client', 'unknown', '--groups', group,
+         *([] if lab.lab['tls'] else ['--disable-tls'])],
+        capture_output=True, text=True, timeout=60, check=True)  # fmt: skip
+    lab.check('IDG-15 nor affiliate bob: 403', json.loads(run.stdout.strip().splitlines()[-1])[0] == 403)
+    asked = dict(user_id=lab.ids['erin'], target=bob)
+    lab.check('IDG-15 and system a asks nothing of the partner', not any(
+        lab.logged_by('a', event, **asked)
+        for event in ('mcdata_affiliation_subscription_relayed', 'mcdata_affiliation_change_relayed')))  # fmt: skip
 
 
 # ------------------------------------------------------------------------------
@@ -258,6 +317,8 @@ def body(lab):
     priority(lab, 'IDG-09', 'sip:shared@b.test', 'alice', 'carol')
     priority(lab, 'IDG-10', 'sip:shared@a.test', 'bob', 'dave')
     pre_established(lab, 'IDG-11', 'sip:shared@b.test', 'alice')
+    if lab.follows_others:
+        affiliations_of_another(lab)
     members_change(lab)
 
 

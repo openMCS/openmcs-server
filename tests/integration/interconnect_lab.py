@@ -94,6 +94,19 @@ class InterconnectLab:
         return any(event['event'] == name and fields.items() <= event.items() for event in events)
 
     # ------------------------------------------------------------------------------
+    def key_known(self, user, group):
+        """The user's client has got the group's key since it signed in, or logged off, the last time."""
+        system, role = USERS[user]
+        log = subprocess.run([*self.compose(system), 'logs', '--no-log-prefix', role], capture_output=True, text=True).stdout
+        known = False
+        for line in log.splitlines():
+            if '"event":"signed_in"' in line or '"event":"log_off_started"' in line:
+                known = False
+            elif '"event":"group_key_installed"' in line:
+                known = known or json.loads(line).get('group_id') == group
+        return known
+
+    # ------------------------------------------------------------------------------
     def logged_by(self, system, name, **fields):
         """Whether a system's server of the service has logged the event with these fields."""
         run = subprocess.run(self.compose(system) + ['logs', '--no-color', '--no-log-prefix', f'{self.service}-server'],
@@ -330,6 +343,7 @@ class InterconnectDataLab(InterconnectLab):
     service = 'mcdata'
     no_conference = ()  # users whose client does not subscribe to the conference event of a session
     storage_limit = True  # a client can be told to have no room for a message
+    follows_others = True  # alice's client can see and change the affiliations and aliases of another user
     shown = tuple(f'mcdata_{key}' for key in (
         'authorized', 'affiliations', 'last_result', 'media_result', 'media_session', 'notifications',
         'media_notifications', 'last_krr', 'pck_kms', 'alert_state', 'alerts_received', 'alert_last_result',
@@ -367,19 +381,6 @@ class InterconnectDataLab(InterconnectLab):
     def restart_clients(self, system, roles):
         """Start clients of a system again."""
         subprocess.run([*self.compose(system), 'restart', '-t', '1', *roles], check=True, capture_output=True)
-
-    # ------------------------------------------------------------------------------
-    def key_known(self, user, group):
-        """The user's client has got the group's key since it signed in, or logged off, the last time."""
-        system, role = USERS[user]
-        log = subprocess.run([*self.compose(system), 'logs', '--no-log-prefix', role], capture_output=True, text=True).stdout
-        known = False
-        for line in log.splitlines():
-            if '"event":"signed_in"' in line or '"event":"log_off_started"' in line:
-                known = False
-            elif '"event":"group_key_installed"' in line:
-                known = known or json.loads(line).get('group_id') == group
-        return known
 
     # ------------------------------------------------------------------------------
     @staticmethod

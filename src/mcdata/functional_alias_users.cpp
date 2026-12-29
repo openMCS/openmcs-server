@@ -88,7 +88,11 @@ SipResponse DataServer::alias_status_subscribe(const SipMessage &request, const 
     } else {
       if (info.request_uri != subscriber) {
         const auto route = affiliation_route_of(info.request_uri, peer);
-        if (route.kind == AffiliationRoute::Kind::to_peer) return pass_on(route.peer);
+        if (route.kind == AffiliationRoute::Kind::to_peer) {
+          // Step 2: a partner's server cannot read the profile of the user who asks; another one of this system can.
+          if (peer.empty() && is_partner(route.peer) && !alias_query_allowed(subscriber)) return refused(403);
+          return pass_on(route.peer);
+        }
         if (route.kind == AffiliationRoute::Kind::unknown) return refused(404);
         if (!alias_query_allowed(subscriber)) return refused(403);
       }

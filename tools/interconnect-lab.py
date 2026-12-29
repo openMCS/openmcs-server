@@ -379,6 +379,12 @@ def data_rights(directory):
                 # The groups whose keys protect the payloads of ad hoc group communications and regroups: of every user.
                 group['mcdata'] = dict(members=everyone, sds_supported=True, allow_sds=True, transmit_all=True,
                                        fd_supported=True, allow_fd=True)  # fmt: skip
+        # A group of the same members in which only the system's own second user may transmit.
+        shared = next(group for group in site['groups'] if group['id'] == f'sip:shared@{SYSTEMS[key]["domain"]}')
+        site['groups'].append(dict(
+            id=f'sip:shared-listen@{SYSTEMS[key]["domain"]}', members=shared['members'],
+            protect_media=shared['protect_media'], protect_floor=shared['protect_floor'],
+            mcdata=dict(members=members, sds_supported=True, allow_sds=True, transmit_members=[ids[key][1]])))  # fmt: skip
         # The partner's media storage function (reference point MCData-FD-6, TS 23.282 clause 6.6.3.1.4).
         partner = site['partner_systems'][0]
         partner['content_server'] = f'https://content-server.{partner["domain"]}:8443'
@@ -394,8 +400,11 @@ def data_rights(directory):
             rights = user.get('mcdata') or {}
             if user.get('mcdata_id') == ids[key][1]:
                 rights.update(functional_alias_takeover=True, functional_alias_query=True)
+            if user.get('mcdata_id') == ids['a'][0]:  # another user's affiliations (TS 24.282 clauses 8.3.2.8 to 8.3.2.10)
+                rights.update(request_affiliated_groups=True, affiliate_others=True, recommend_affiliation=True)
             if user.get('mcdata_id') in members:
-                user['mcdata_groups'] = [f'sip:shared@{SYSTEMS["b" if key == "a" else "a"]["domain"]}']
+                there = SYSTEMS['b' if key == 'a' else 'a']['domain']
+                user['mcdata_groups'] = [f'sip:shared@{there}', f'sip:shared-listen@{there}']
             if user.get('mcdata_id'):
                 there = SYSTEMS['b' if key == 'a' else 'a']['domain']
                 user['mcdata_groups'] = [*user.get('mcdata_groups', []), f'sip:regroup-preconf@{there}']

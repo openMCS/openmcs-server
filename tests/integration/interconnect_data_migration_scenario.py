@@ -224,6 +224,65 @@ def leaves_session(lab, label):
 
 
 # ------------------------------------------------------------------------------
+def adhoc_session(lab, label, caller, others):
+    """An ad hoc group session of the caller with two others; its group."""
+    lab.command(caller, 'sds-session adhoc=' + ','.join(lab.ids[user] for user in others))
+    lab.wait(f'{label} an ad hoc session of {caller}, {" and ".join(others)}',
+             lambda: all(lab.data(user, 'media_session') for user in (caller, *others)), 30)  # fmt: skip
+    group = lambda: (lab.data(caller, 'media_result') or {}).get('group') or ''  # noqa: E731
+    # Over a pre-established session the caller learns it from the answer to the REFER, after the others have joined.
+    lab.wait(f'{label} {caller} has the identity of the group', lambda: group().startswith('sip:adhoc-'))
+    return group()
+
+
+# ------------------------------------------------------------------------------
+def goes_on(lab, label, sender, receiver):
+    """The session of these two goes on; then it is closed."""
+    text = lab.unique(label)
+    lab.command(sender, f'sds-session send {text}')
+    lab.wait(f'{label} the session goes on without alice', lambda: lab.media_received(receiver, text))
+    for user in (sender, receiver):
+        if lab.data(user, 'media_session'):
+            lab.command(user, 'sds-session close')
+    lab.wait(f'{label} released', lambda: not any(lab.data(user, 'media_session') for user in (sender, receiver)), 30)
+
+
+# ------------------------------------------------------------------------------
+def leaves_adhoc(lab):
+    """TS 24.282 clauses 24.2.4.1.1 step 3, 24.2.4.2.1 step 9 and 24.4.3.2 step 2: alice leaves an ad hoc group session to
+    migrate: it goes on, and the others are told, by the ID they know, as the new one is not known yet."""
+
+    def told(user, group):
+        entry = dict(group=group, partner_id=lab.ids['alice'], primary_id=lab.ids['alice'])
+        return (lab.data(user, 'adhoc_redirections') or []).count(entry) == 1
+
+    label = 'IDM-15 an ordinary leave:'
+    group = adhoc_session(lab, label, 'carol', ('alice', 'bob'))
+    lab.command('alice', 'sds-session close')
+    lab.wait(f'{label} alice is out', lambda: not lab.data('alice', 'media_session'))
+    goes_on(lab, label, 'carol', 'bob')
+    lab.check(f'{label} nobody is told of a migration', not any(told(user, group) for user in ('carol', 'bob')))
+
+    # Controlled in system b; then in system a, begun by alice over her pre-established session (the server invites nobody
+    # to an ad hoc group session over one).
+    for label, caller, others, over in (('IDM-13', 'bob', ('alice', 'carol'), False), ('IDM-14', 'alice', ('carol', 'bob'), True)):
+        stay = [user for user in (caller, *others) if user != 'alice']
+        if over:
+            lab.command('alice', 'mcdata-pre-establish')
+            lab.wait(f'{label} alice has a pre-established session',
+                     lambda: (lab.data('alice', 'pre_session') or {}).get('state') == 'established')  # fmt: skip
+        group = adhoc_session(lab, label, caller, others)
+        if over:
+            lab.check(f'{label} alice in it over the pre-established session',
+                      (lab.data('alice', 'pre_session') or {}).get('communication'))  # fmt: skip
+        migrate(lab, label)
+        lab.wait(f'{label} {" and ".join(stay)} are told, once each',
+                 lambda group=group, users=stay: all(told(user, group) for user in users))  # fmt: skip
+        goes_on(lab, label, *stay)
+        come_back(lab, label)
+
+
+# ------------------------------------------------------------------------------
 def alone(lab, label, reason=''):
     """alice is in system b without MCData, and told so; the other services work."""
     status = lambda field: lab.status('alice').get(field)  # noqa: E731
@@ -316,6 +375,7 @@ def body(lab):
     if waiting:
         lab.wait('IDM-07 it arrives after the return', lambda: lab.inbox('alice', waiting), 30)
     messages(lab, 'IDM-08 returned:', lab.ids)
+    leaves_adhoc(lab)
     leaves_session(lab, 'IDM-09 out of a session:')
     restart(lab, 'a')
     restart(lab, 'b')

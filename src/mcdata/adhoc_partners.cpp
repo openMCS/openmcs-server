@@ -404,16 +404,40 @@ void DataServer::adhoc_redirected(const std::string &group, const std::string &i
   }
   event("mcdata_adhoc_participant_moved",
         {{"group_id", group}, {"user_id", id}, {"moved_to", moved}, {"told", initiator}});
-  const auto *caller = by_id(initiator);
-  if (!caller) return;
+  tell_moved(group, initiator, id, moved);
+}
+
+//------------------------------------------------------------------------------
+// TS 24.282 clause 24.4.6.3: the MESSAGE to a user of an ad hoc group about a participant's new MCData ID.
+void DataServer::tell_moved(const std::string &group, const std::string &told, const std::string &id,
+                            const std::string &moved) {
+  const auto *user = target_user(told);
+  if (!user) return;
   mcdata::Info info;
-  info.calling_user = initiator;
+  info.calling_user = told;
   info.calling_group = group;
   info.forwarding_reason = "migrated";
   info.forwarding_target = moved;
   info.partner_id = moved;
   info.primary_id = id;
-  alert_message(*caller, info, {});
+  alert_message(*user, info, {});
+}
+
+//------------------------------------------------------------------------------
+// TS 24.282 clause 24.4.3.2 step 2: a participant has left the ad hoc group session to migrate (the Reason of its BYE, or
+// of its REFER over a pre-established session): those who remain are told, once each. The user leaves before the partner
+// system has permitted the migration, so the new MCData ID is mostly not known yet: <partner-mcdata-id> is then the ID
+// the user has, as in the MCPTT and MCVideo servers.
+void DataServer::adhoc_left_to_migrate(const std::string &key, const std::string &group, const std::string &id) {
+  std::set<std::string> remaining;
+  for (const auto &[dialog, leg] : media_)
+    if (leg->key == key && leg->owner != id) remaining.insert(leg->owner);
+  const auto *mark = migration_.away(id);
+  const auto moved = mark ? mark->partner_id : id;
+  event("mcdata_adhoc_participant_migrates", {{"group_id", group}, {"user_id", id},
+                                              {"moved_to", moved}, {"told", remaining}});
+  for (const auto &user : remaining)
+    pending_.push_back([this, group, user, id, moved] { tell_moved(group, user, id, moved); });
 }
 
 //------------------------------------------------------------------------------

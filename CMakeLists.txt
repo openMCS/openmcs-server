@@ -351,6 +351,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
         src/mcdata/message.cpp
         src/mcdata/alias_partners.cpp
         src/mcdata/regroup_partners.cpp
+        src/mcdata/regroup_sds.cpp
         src/mcdata/adhoc_partners.cpp
         src/mcdata/migration.cpp
         src/mcdata/seal_location.cpp
@@ -390,6 +391,11 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/sip/sip_engine.cpp")
             target_link_libraries(test_${component} PRIVATE mcx_service_parts)
             add_test(NAME ${component} COMMAND test_${component})
         endforeach()
+        # A group SDS on a regroup with a partner's groups (src/mcdata/regroup_sds.hpp, header only).
+        add_executable(test_regroup_sds tests/test_regroup_sds.cpp)
+        target_include_directories(test_regroup_sds PRIVATE src/mcdata)
+        target_link_libraries(test_regroup_sds PRIVATE mcx_service_parts)
+        add_test(NAME regroup_sds COMMAND test_regroup_sds)
         # TS 24.281: the MCVideo server (McvideoServer on the shared core McServer) built from its sources but main.cpp,
         # constructed without starting its SIP engine, its member functions driven directly.
         add_executable(test_mcvideo_server tests/test_mcvideo_server.cpp

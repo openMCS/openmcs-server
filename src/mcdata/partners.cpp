@@ -11,6 +11,7 @@
 // Specifications: TS 24.282 V19.7.0 (Rel-19), TS 23.280 V19.10.1 (Rel-19), TS 33.180 V19.4.0 (Rel-19), RFC 3261.
 
 #include "data_server.hpp"
+#include "regroup_sds.hpp"
 
 #include "parts/user_kms.hpp"
 
@@ -55,7 +56,13 @@ std::optional<SipResponse> DataServer::partner_refused(const SipMessage &request
   }
   // The copy for the message store of a user served here may be of that user's own message (clause 21.3.1).
   const auto calling = part(request, mcdata::store_copy_mime) ? std::string{} : info.calling_user;
-  const auto refusal = partner_request_refusal(peers_.at(peer), asserted, calling, info.calling_group,
+  // The function of a partner's constituent group sends to the group's members (clause 9.2.2.5.1 step 5 e)): the regroup is
+  // in <mcdata-calling-group-id>, the partner's group in <associated-group-id>.
+  const auto *regroup = partner_group_regroup(info.calling_group);
+  const bool of_constituent = regroup && std::find(regroup->groups.begin(), regroup->groups.end(),
+                                                   info.associated_group) != regroup->groups.end();
+  const auto refusal = partner_request_refusal(peers_.at(peer), asserted, calling,
+                                               of_constituent ? info.associated_group : info.calling_group,
                                                part(request, features::regroup_mime) != nullptr);
   if (!refusal) return std::nullopt;
   event("mcdata_partner_request_refused", {{"partner", peer}, {"method", request.method}, {"reason", *refusal}});
@@ -180,6 +187,11 @@ std::string DataServer::controller_of_request(const mcdata::Info &info, mcdata::
   if (type == mcdata::MessageType::SdsNotification || type == mcdata::MessageType::FdNotification)
     return controller_for(info.calling_group.empty() ? target : info.calling_group);
   if (info.request_type.starts_with("one-to-one-")) return controller_;
+  // Clause 9.2.2.3.1 step 4 a): an SDS on a regroup with a partner goes to the function of the sender's own group first.
+  if (type == mcdata::MessageType::SdsSignalling && info.request_type == "group-sds")
+    return controller_for(features::sds_group_to_ask(
+        info.request_uri, info.associated_group,
+        !partner_of(info.request_uri).empty() || !partner_of(info.associated_group).empty()));
   return controller_for(info.request_uri);
 }
 

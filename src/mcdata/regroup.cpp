@@ -107,6 +107,11 @@ SipResponse DataServer::regroup_message(const SipMessage &request, const User &u
     for (const auto &group : regroup.groups) {
       if (const auto partner = partner_of(group); !partner.empty()) {
         partners[partner]; // its members come with their affiliations (registration_group_allowed)
+        for (const auto &[sip, served] : users_) // and those served here are told here
+          if (served.peer.empty() && served.groups.contains(group)) {
+            state.members.insert(served.id);
+            state.affiliated.insert(served.id);
+          }
         continue;
       }
       const auto document = fetch_group_document(group);
@@ -280,9 +285,10 @@ SipResponse DataServer::peer_regroup_notice(const SipMessage &request, const std
 // TS 24.282 clause 23.2.4.3 with clause 23.2.2.4: a user that affiliates to a constituent group while it is regrouped is
 // told of the regroup, and is affiliated with it from then on.
 void DataServer::regroup_member_added(const std::string &id, const std::string &group) {
-  const auto by = regrouped_by_.find(group);
-  if (by == regrouped_by_.end()) return;
-  const auto found = regroups_.find(by->second);
+  // A partner's group is not in regrouped_by_, which is for the groups of this system.
+  const auto found = std::find_if(regroups_.begin(), regroups_.end(), [&](const auto &held) {
+    return std::find(held.second.groups.begin(), held.second.groups.end(), group) != held.second.groups.end();
+  });
   if (found == regroups_.end()) return;
   auto &state = found->second;
   state.members.insert(id);

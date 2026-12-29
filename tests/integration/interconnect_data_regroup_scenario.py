@@ -16,7 +16,8 @@ from interconnect_lab import InterconnectDataLab, USERS
 
 OPERATIONS = {system: f'sip:operations@{system}.test' for system in 'ab'}
 BOTH = 'groups=' + ','.join(OPERATIONS.values())
-DELIVERED = 2
+SHARED, LISTEN = 'sip:shared@b.test', 'sip:shared-listen@b.test'
+DELIVERED, READ = 2, 3
 
 
 # ------------------------------------------------------------------------------
@@ -78,7 +79,7 @@ def remove(lab, label, user, identity):
 
 # ------------------------------------------------------------------------------
 def message(lab, label, sender, identity, users):
-    """A message on the regroup reaches these users, who notify the sender, and nobody else."""
+    """A message on the regroup reaches these users, once each, who notify the sender, and nobody else; its Message ID."""
     text = lab.unique(label)
     sent = lab.send(f'{label} {sender} to the regroup: 202', sender, f'sds-group delivery {identity} {text}')
     others = [user for user in users if user != sender]
@@ -87,7 +88,9 @@ def message(lab, label, sender, identity, users):
         for user in others))  # fmt: skip
     lab.wait(f'{label} delivered: {sender} is notified by each', lambda: all(
         DELIVERED in lab.notified(sender, sent, user) for user in others))
-    lab.check(f'{label} nobody else has it', not any(lab.inbox(user, text) for user in lab.users if user not in others))
+    lab.check(f'{label} once each, and nobody else has it',
+              all(len(lab.inbox(user, text)) == (user in others) for user in lab.users))  # fmt: skip
+    return sent
 
 
 # ------------------------------------------------------------------------------
@@ -123,6 +126,78 @@ def mutual_aid(lab, label, system, value):
 
 
 # ------------------------------------------------------------------------------
+def belongs(lab, label, user, joined=(), left=()):
+    """The user affiliates to groups and leaves others."""
+    for group in left:
+        lab.command(user, f'mcdata-deaffiliate {group}')
+    for group in joined:
+        lab.command(user, f'mcdata-affiliate {group}')
+    groups = lambda: lab.data(user, 'affiliations') or []
+    lab.wait(f'{label} {user} joins {", ".join(joined) or "none"} and leaves {", ".join(left) or "none"}',
+             lambda: all(group in groups() for group in joined) and not any(group in groups() for group in left))  # fmt: skip
+
+
+# ------------------------------------------------------------------------------
+def by_groups(lab, identity):
+    """TS 24.282 clauses 9.2.2.4.2 step 6 l) and 9.2.2.5: a message on a regroup goes to the function of each group. A
+    regroup of one group of system a and two of system b; carol of system a is in one of system b only, alice in one of
+    each system, bob and dave in both of system b."""
+    path = lab.directory / 'a/generated/mcdata-server.json'
+    config = json.loads(path.read_text())
+    config['mcdata']['aggregation'] = dict(enabled=True, tdc1_ms=5000)
+    path.write_text(json.dumps(config, indent=2) + '\n')
+    restarted(lab, 'IDR-16 notifications are collected:', 'a')
+    # Neither server has its users any more since its restart, and a client does not notice that by itself.
+    for system in 'ab':
+        roles = sorted(role for where, role in (USERS[user] for user in lab.users) if where == system)
+        lab.restart_clients(system, roles)
+    known = lambda user: lab.role_status(USERS[user][0], 'mcdata-server').get('users', {}).get(lab.ids[user], {})  # noqa: E731
+    lab.wait('IDR-16 all are authorised again', lambda: all(
+        known(user).get('groups') and lab.data(user, 'authorized') and lab.data(user, 'affiliated')
+        for user in lab.users), 90)  # fmt: skip
+    belongs(lab, 'IDR-16', 'alice', [SHARED])
+    belongs(lab, 'IDR-16', 'carol', [SHARED], [OPERATIONS['a']])
+    for user in ('bob', 'dave'):
+        belongs(lab, 'IDR-16', user, [SHARED, LISTEN])
+    users = [user for user in lab.users if user not in ('frank', 'heidi')]  # in none of the groups
+    lab.wait('IDR-16 system b has them all', lambda: all(lab.logged_by(
+        'a', 'mcdata_affiliation_confirmed', user_id=lab.ids[user], group_id=SHARED) for user in ('alice', 'carol')))
+    create(lab, 'IDR-16', 'alice', identity, f'groups={OPERATIONS["a"]},{SHARED},{LISTEN}', users)
+
+    def crossed(label, sent, calling, groups):
+        lab.check(f'{label} {calling} speaks for the sender, one message for {", ".join(groups)}', lab.logged_by(
+            'a', 'mcdata_regroup_sds', message_id=sent, calling_group=calling, groups=list(groups)))
+
+    crossed('IDR-16', message(lab, 'IDR-16', 'alice', identity, users), OPERATIONS['a'], (SHARED, LISTEN))
+    crossed('IDR-16', message(lab, 'IDR-16', 'dave', identity, users), SHARED, (LISTEN,))
+
+    text = lab.unique('IDR-17')
+    sent = lab.send('IDR-17 bob asks for read notifications: 202', 'bob', f'sds-group read {identity} {text}')
+    others = [user for user in users if user != 'bob']
+    lab.wait('IDR-17 the others have it', lambda: all(lab.inbox(user, text) for user in others))
+    for user in others:
+        lab.command(user, f'sds-display {sent}')
+    lab.wait('IDR-17 bob has a notification of each', lambda: all(
+        READ in lab.notified('bob', sent, user) for user in others))
+    lab.check('IDR-17 all in one', all(
+        entry.get('aggregated') == len(others) for entry in lab.data('bob', 'notifications')
+        if entry.get('message_id') == sent))  # fmt: skip
+
+    crossed('IDR-19', message(lab, 'IDR-19', 'carol', identity, users), SHARED, (LISTEN,))
+    lab.check('IDR-20 system b sends to alice too, who has the message from her own system', lab.logged_by(
+        'b', 'mcdata_regroup_sds_delivered', group_id=SHARED, regroup=identity))
+    media_and_file(lab, 'IDR-21', 'alice', identity, users)
+    media_and_file(lab, 'IDR-21', 'dave', identity, users)
+
+    belongs(lab, 'IDR-18', 'carol', [LISTEN], [SHARED])
+    text = lab.unique('IDR-18')
+    lab.send('IDR-18 carol may not transmit in her group of system b: 403', 'carol', f'sds-group {identity} {text}', 403, '201')
+    lab.check('IDR-18 nobody has it', not any(lab.inbox(user, text) for user in users))
+    remove(lab, 'IDR-21', 'alice', identity)
+    belongs(lab, 'IDR-21', 'carol', [OPERATIONS['a']], [LISTEN])
+
+
+# ------------------------------------------------------------------------------
 def body(lab):
     """The checks in order."""
     lab.ready()
@@ -145,7 +220,11 @@ def body(lab):
     lab.wait('IDR-06 frank comes back to it and is told of the regroup', lambda: told(lab, 'frank', first))
     lab.wait('IDR-06 and affiliated with it in system a',
              lambda: lab.ids['frank'] in held(lab, 'a')[first]['affiliated'])  # fmt: skip
-    message(lab, 'IDR-06', 'frank', first, everyone)
+    # In his group frank only listens, and the rules of that group count for the regroup (clause 9.2.2.4.2 step 3).
+    text = lab.unique('IDR-06')
+    lab.send('IDR-06 frank may not transmit in his group: 403', 'frank', f'sds-group {first} {text}', 403, '201')
+    lab.check('IDR-06 nobody has it', not any(lab.inbox(user, text) for user in everyone))
+    message(lab, 'IDR-06', 'bob', first, everyone)
     media_and_file(lab, 'IDR-07', 'alice', first, everyone)
     media_and_file(lab, 'IDR-08', 'dave', first, everyone)
     # The partner refuses a group that is regrouped already; nothing of the refused regroup stays.
@@ -175,6 +254,7 @@ def body(lab):
     lab.command('carol', f'sds-group {second} no')
     lab.wait('IDR-13 the regroup is over in system a too',
              lambda: second not in held(lab, 'a') and not told(lab, 'alice', second), 40)  # fmt: skip
+    by_groups(lab, regroup('a', 5))
     # What a system gives its partner.
     third, fourth = regroup('a', 3), regroup('a', 4)
     shared = 'groups=' + OPERATIONS['a'] + ',sip:shared@b.test'

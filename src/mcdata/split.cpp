@@ -231,6 +231,9 @@ SipResponse DataServer::peer_request(const SipMessage &request, const std::strin
   // a user served here (message_store.cpp).
   if (request.method == "MESSAGE")
     if (const auto *copy = part(request, mcdata::store_copy_mime)) return peer_store_copy(request, peer, *copy);
+  // TS 24.282 clauses 9.2.2.4.2 step 6 (NOTE 5) and 9.2.2.5.1: a group SDS between the functions of a regroup.
+  if (request.method == "MESSAGE")
+    if (auto handled = regroup_sds_from_partner(request, named, peer)) return *handled;
   // A participating function only terminates; a controlling one only originates; a combined one with peers terminates
   // what names a user it serves in <mcdata-request-uri>.
   // A partner's one-to-one communication is controlled there: it can only be for a user of this system.
@@ -329,6 +332,13 @@ SipResponse DataServer::peer_terminating(const SipMessage &request, const std::s
                      : type == mcdata::MessageType::FdSignalling ? "fd"
                      : file                                      ? "fd-relayed"
                                                                  : "relayed";
+  // A second copy of a message on a regroup, for a user in several of its groups (regroup_sds.cpp).
+  if (type == mcdata::MessageType::SdsSignalling && is_partner(peer) && partner_group_regroup(info.calling_group) &&
+      regroup_copy_seen(target->id, {*signalling})) {
+    SipResponse had;
+    had.status_code = 200;
+    return had;
+  }
   // Clause 9.2.2.4.1.1 step 5c was applied by the controlling function: the <used-priority> stays (deliver sets it
   // from the requested one).
   if (!info.user_requested_priority) info.user_requested_priority = info.used_priority;

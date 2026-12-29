@@ -10,8 +10,8 @@
 //   - groups: any of its groups may be regrouped; trusted: only one that has members of the partner that asks.
 //
 // Communications on the regroup: TS 24.282 has a non-controlling function only for a standalone SDS over the signalling
-// control plane (clauses 9.2.2.4.1.2 and 9.2.2.5), none for file distribution or the media plane. Here every communication
-// goes the one way of a group with members in a partner system: the partner publishes the affiliated members of its groups
+// control plane (clauses 9.2.2.4.1.2 and 9.2.2.5: regroup_sds.cpp), none for file distribution or the media plane. These
+// go the way of a group with members in a partner system: the partner publishes the affiliated members of its groups
 // as affiliated with the regroup (clause 8.3.2.6), and the controlling function reaches each of them through it.
 //
 // Specifications: TS 24.282 V19.7.0 (Rel-19) clauses 23.2.3.1 to 23.2.3.3, 23.2.4 and 23.3.3.
@@ -153,7 +153,15 @@ SipResponse DataServer::partner_regroup(const SipMessage &request, const std::st
   const auto aid = peers_.at(peer).mutual_aid;
   std::vector<std::string> owned;
   for (const auto &group : regroup.groups) {
-    if (uri_domain(group) != own) continue;
+    if (uri_domain(group) != own) {
+      // Clause 23.2.4.1 step 5: a user served here is told of a regroup of another system's group here.
+      for (const auto &[sip, served] : users_)
+        if (served.peer.empty() && served.groups.contains(group)) {
+          state.members.insert(served.id);
+          state.affiliated.insert(served.id);
+        }
+      continue;
+    }
     if (aid == ServicePeer::MutualAid::none) return refuse(403, "", "no mutual aid");
     const auto document = fetch_group_document(group);
     if (!document) return refuse(403, "163 the group identity indicated in the request does not exist", "unknown group");

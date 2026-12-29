@@ -7,6 +7,7 @@
 // Specifications: TS 24.282 V19.7.0 (Rel-19), TS 23.282 V19.10.0 (Rel-19), TS 33.180 V19.4.0 (Rel-19).
 
 #include "data_server.hpp"
+#include "regroup_sds.hpp"
 
 namespace mcx {
 
@@ -55,6 +56,10 @@ SipResponse DataServer::sds(const SipMessage &sip_request, const User &sender, m
     if (result) return *result;
     counters_.add("sds_adhoc");
   } else {
+    if (partner_group_regroup(info.request_uri)) {
+      if (auto rejected = sds_cplane_limit(service, sender, request, size)) return *rejected;
+      return regroup_sds(sip_request, sender, info, binary, size); // clauses 9.2.2.4.2 step 6 l) and 9.2.2.5.2
+    }
     if (auto rejected = sds_group(sender, info, request, size, targets)) return *rejected;
   }
   Dispatched sent;
@@ -212,41 +217,22 @@ std::optional<SipResponse> DataServer::sds_group(const User &sender, mcdata::Inf
   const auto found = group_document(group);
   if (!found) return reject(404, unknown_group(group), sender.id, request.c_str());
   const auto &document = *found;
-  if (document.value("preconfigured_use_only", false))
-    return reject(403, "167 call is not allowed on the preconfigured group", sender.id, request.c_str());
-  if (document.value("disabled", false)) return reject(403, "115 group is disabled", sender.id, request.c_str());
-  const auto settings = document.value("mcdata", Json());
-  if (!settings.is_object() || !listed(settings.value("members", Json::array()), sender.id))
-    return reject(403, "116 user is not part of the MCData group", sender.id, request.c_str());
-  if (!settings.value("allow_sds", false))
-    return reject(403, "206 short data service not allowed for this group", sender.id, request.c_str());
-  if (!settings.value("sds_supported", false))
-    return reject(488, "207 SDS services not supported for this group", sender.id, request.c_str());
-  if (document.value("regrouped", false)) {
-    // Step 6 i) ii): the sender is told of the regroup again.
-    if (const auto by = regrouped_by_.find(group); by != regrouped_by_.end())
-      if (const auto regroup = regroups_.find(by->second); regroup != regroups_.end())
-        regroup_notify(regroup->second.request, {sender.id}, "create", regroup->second.document);
-    return reject(403, "148 group is regrouped", sender.id, request.c_str());
+  if (const auto refusal = features::group_sds_refusal(document, sender.id, size, affiliated(sender.id, group), false)) {
+    // Step 6 h) ii): the sender is told of the regroup again.
+    if (std::string_view(refusal->warning).starts_with("148"))
+      if (const auto by = regrouped_by_.find(group); by != regrouped_by_.end())
+        if (const auto regroup = regroups_.find(by->second); regroup != regroups_.end())
+          regroup_notify(regroup->second.request, {sender.id}, "create", regroup->second.document);
+    return reject(refusal->status, refusal->warning, sender.id, request.c_str());
   }
-  if (!transmit_allowed(settings, sender.id))
-    return reject(403, "201 user not authorised to transmit data on this group identity", sender.id, request.c_str());
-  if (const auto max = limit(settings, "max_request_bytes"); max && size > max)
-    return reject(403,
-                  "208 user not authorised for MCData communications on this group identity due to exceeding the "
-                  "maximum amount of data that can be sent in a single request",
-                  sender.id, request.c_str());
-  if (const auto max = limit(settings, "max_sds_bytes"); max && size > max)
-    return reject(403, "217 user not authorised for SDS communications on this group identity due to message size",
-                  sender.id, request.c_str());
-  if (!affiliated(sender.id, group))
-    return reject(403, "120 user is not affiliated to this group", sender.id, request.c_str());
+  const auto &settings = document.at("mcdata");
 
   // TS 24.282 clause 6.3.4: only affiliated members receive the message.
   for (const auto &member : settings.value("members", Json::array()))
     if (const auto *target = affiliated_member(member, group, sender.id)) targets.push_back(target);
   if (targets.empty()) return reject(403, "198 no users are affiliated to this group", sender.id, request.c_str());
   info.calling_group = group; // TS 24.282 clause 9.2.2.4.1.1 step 5b
+  info.associated_group.clear(); // the sender's constituent group, not the recipients'
   count("sds_group");
 
   return std::nullopt;
@@ -571,8 +557,12 @@ SipResponse DataServer::notification(const SipMessage &request, const User &noti
   const auto found = dispatched_.find(mcdata::uuid_text(notice.message));
   if (found == dispatched_.end())
     return reject(403, "216 unable to correlate the disposition notification", notifier.id, "notification");
-  if (found->second.originator != target || !found->second.recipients.contains(notifier.id))
+  const auto *regroup = partner_group_regroup(info.calling_group);
+  if (found->second.originator != target ||
+      !features::may_report(found->second.recipients, regroup ? &regroup->affiliated : nullptr, notifier.id,
+                            is_partner(notifier.peer)))
     return reject(403, "", notifier.id, "notification");
+  found->second.recipients.insert(notifier.id);
 
   // The optional Sender MCData user ID IE must name the notifier.
   if (notice.sender && *notice.sender != notifier.id) return reject(403, "", notifier.id, "notification");

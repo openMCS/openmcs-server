@@ -38,21 +38,21 @@ const ServiceProfile &service_of(const Json &cfg) {
 //------------------------------------------------------------------------------
 // Helper: what the service information of a message says of the request: nothing when there is none that can be read.
 struct RequestInfo {
-  std::string session_type, calling_user, calling_group;
+  std::string session_type, calling_user, calling_group, associated_group;
 };
 
 RequestInfo service_info(const SipMessage &message, const ServiceProfile &service) {
   try {
     if (service.service != Service::mcdata) {
       const auto info = message_info(message, service);
-      return {info.session_type, info.calling_user, info.calling_group};
+      return {info.session_type, info.calling_user, info.calling_group, {}};
     }
     RequestInfo out;
     bool copy = false;
     for (const auto &part : message.parts) {
       if (part.content_type == mcdata::info_mime) {
         const auto info = mcdata::parse_info(part.body);
-        out = {info.request_type, info.calling_user, info.calling_group};
+        out = {info.request_type, info.calling_user, info.calling_group, info.associated_group};
       }
       copy = copy || part.content_type == mcdata::store_copy_mime;
     }
@@ -310,7 +310,11 @@ Partner *Gateway::admit(Side side, const SipMessage &message, SipResponse &refus
     // no single identity: refused below
   }
   const auto info = service_info(message, service_);
-  if (const auto reason = partner_request_refusal(partner->peer, asserted, info.calling_user, info.calling_group,
+  // TS 24.282 clause 9.2.2.5.1 step 5 e): a partner's non-controlling function sends an SDS on a regroup to the members of
+  // its group, named in <associated-group-id>.
+  const bool of_constituent = uri_domain(info.associated_group) == partner->domain && !info.associated_group.empty();
+  if (const auto reason = partner_request_refusal(partner->peer, asserted, info.calling_user,
+                                                  of_constituent ? info.associated_group : info.calling_group,
                                                   regroup_request(message, service_))) {
     refusal = refuse(side, message, 403, *reason);
     return nullptr;

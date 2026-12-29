@@ -1078,6 +1078,23 @@ class DataServer {
   SipResponse partner_regroup(const SipMessage &request, const std::string &peer, const Regroup &regroup);
   void regroup_end_here(const std::string &tgi);
 
+  // ---- A group SDS on a regroup with a partner's groups (regroup_sds.cpp): TS 24.282 clauses 9.2.2.4 and 9.2.2.5 ----
+  std::set<std::pair<std::string, std::string>> regroup_copies_; // user and message ID (regroup_copy_seen)
+  std::deque<std::pair<std::string, std::string>> regroup_copy_order_;
+  [[nodiscard]] const RegroupState *partner_group_regroup(const std::string &tgi) const;
+  bool regroup_copy_seen(const std::string &id, const std::vector<BodyPart> &binary);
+  std::set<std::string> regroup_sds_members(const std::string &tgi, const RegroupState &regroup,
+                                            const std::string &group, mcdata::Info info,
+                                            const std::vector<BodyPart> &binary);
+  void regroup_sds_send(const std::string &partner, mcdata::Info info, const std::vector<BodyPart> &binary,
+                        SipResponseHandler answered);
+  SipResponse regroup_sds_controlling(const std::string &tgi, const User &sender, mcdata::Info info,
+                                      const std::string &calling, const std::vector<BodyPart> &binary);
+  SipResponse regroup_sds(const SipMessage &request, const User &sender, mcdata::Info info,
+                          const std::vector<BodyPart> &binary, std::size_t size);
+  std::optional<SipResponse> regroup_sds_from_partner(const SipMessage &request, const mcdata::Info &info,
+                                                      const std::string &peer);
+
   std::map<std::string, RegroupState> regroups_; // by temporary group identity
   std::set<std::string> ended_regroups_;         // identities of regroups that ended (unknown_group)
   [[nodiscard]] const char *unknown_group(const std::string &group) const;

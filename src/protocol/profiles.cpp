@@ -965,6 +965,10 @@ static InitialConfiguration initial_configuration(xmlNode *root) {
   }
   const auto on = unique_child(root, "on-network", ns, false);
   if (!on) return out;
+  for (const auto *name : {"HPLMN", "VPLMN"})
+    for (auto *node = on->children; node; node = node->next)
+      if (is(node, name, ns))
+        if (auto plmn = attr(node, "PLMN"); !plmn.empty()) out.networks.push_back(std::move(plmn));
   const auto timers = unique_child(on, "Timers", ns);
   for (const auto *name : {"T100", "T101", "T103", "T104", "T132"})
     out.timers[name] = static_cast<unsigned>(number(scalar(unique_child(timers, name, ns)), 255));

@@ -267,7 +267,17 @@ LABS = [
             ('-gateways-protected', ['--gateways'] + KEYS + XML, ['mcdata', 'mcvideo', 'protected']),
         )
     ),
-    interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario']),
+    # A caller learns the KMS of a partner's user from the partner alone, over new and pre-established sessions.
+    *(
+        interconnected(
+            f'interconnect-kms-redirect{name}',
+            ['--mcvideo', '--pre-established'] + options + KEYS + XML + ['--priority', '--partner-kms-unknown'],
+            ['interconnect_kms_redirect_scenario'],
+            ['mcvideo', 'protected'],
+        )
+        for name, options in (('', []), ('-gateways', ['--gateways']))
+    ),
+    interconnected('interconnect-migration', ['--migration'], ['interconnect_migration_scenario', 'interconnect_network_scenario']),
     interconnected('interconnect-migration-gateways', ['--migration', '--gateways'], ['interconnect_migration_scenario']),
     interconnected(
         'interconnect-migration-protected',

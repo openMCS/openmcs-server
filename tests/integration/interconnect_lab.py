@@ -69,6 +69,12 @@ class InterconnectLab:
             return {}
 
     # ------------------------------------------------------------------------------
+    def config(self, user):
+        """The configuration of a user's client."""
+        system, role = USERS[user]
+        return json.loads((self.directory / system / f'generated/{role}.json').read_text())
+
+    # ------------------------------------------------------------------------------
     def status(self, user):
         """The status of a user's client."""
         return self.role_status(*USERS[user])

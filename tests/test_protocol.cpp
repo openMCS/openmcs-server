@@ -1273,6 +1273,12 @@ int main() {
               whole.servers.at("mcptt") == "sip:mcptt@x" && whole.ipv6_required.at("mcptt") &&
               !whole.servers.contains("mcdata") && !whole.default_profile,
           "settings of the UE initial configuration");
+    check(whole.networks.empty() &&
+              parse_initial_configuration(initial("<HPLMN PLMN=\"001-01\"><service><MCPTT-to-con-ref>x</MCPTT-to-con-ref>"
+                                                  "</service></HPLMN><VPLMN PLMN=\"001-02\"/><VPLMN PLMN=\"26203\"/>" +
+                                                  timers + rest))
+                      .networks == std::vector<std::string>{"001-01", "001-02", "26203"},
+          "networks of the UE initial configuration");
     const auto off = parse_initial_configuration(
         "<mcptt-UE-initial-configuration xmlns=\"urn:3gpp:mcptt:mcpttUEinitConfig:1.0\" domain=\"x\">"
         "<Default-user-profile User-ID=\"sip:a@x\" user-profile-index=\"2\"/></mcptt-UE-initial-configuration>");

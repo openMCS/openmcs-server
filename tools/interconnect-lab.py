@@ -51,6 +51,7 @@ SYSTEMS = {
     'a': dict(domain='a.test', users=['alice', 'carol', 'erin', 'grace']),
     'b': dict(domain='b.test', users=['bob', 'dave', 'frank', 'heidi']),
 }
+PLMNS = {'a': '001-01', 'b': '001-02'}  # with --migration: the network of each system
 ROLES = ['client-a', 'client-b', 'client-c', 'client-d']
 # The services a partner system reaches. The CRL point: a certificate's CRL is fetched by whoever checks it.
 SHARED = ['mcptt-server', 'gms', 'idms', 'crl']
@@ -681,6 +682,13 @@ def migration(directory, network):
     if data:
         entry['mcdata_service'] = sites['b']['mcdata_service']
     next(user for user in sites['a']['users'] if user['mcptt_id'] == primary)['migrate_to'] = [there]
+    # The network of each system (TS 24.484 clause 4.2.2.1.2.2.2), b's also in what a says of it. carol may write the user
+    # profile documents of the others.
+    for key, plmn in PLMNS.items():
+        sites[key].setdefault('ue_init_config', {})['plmn'] = plmn
+    entry['ue_init_config'] = dict(entry.get('ue_init_config') or {}, plmn=PLMNS['b'])
+    carol = load(labs['a'] / 'generated/client-b.json')['mcptt']['user_id']
+    next(user for user in sites['a']['users'] if user['mcptt_id'] == carol)['config_management'] = True
     # System b: the key of a's IdMS, and alice's account, which has no password.
     sites['b']['partner_systems'][0].update(issuer=sites['a']['issuer'], idms_key_file='/config/partner-oidc-public.pem')
     account = next(user for user in sites['b']['users'] if user['mcptt_id'] == partner_id)
@@ -730,6 +738,7 @@ def migration(directory, network):
     address = f'client-a.{home}'
     core = other['sip']['core_uri'].replace('sip-core', f'sip-core.{there}')
     client['tls']['ca_file'] = '/config/tls/ca-partners.crt'
+    client['mcptt']['network_settle_ms'] = 5000
     client['partners'] = {there: dict(
         sip=dict(core_uri=core, advertise=address, username=other['sip']['username'], password=other['sip']['password']),
         media=dict(advertise=address), trusted_core=f'sip-core.{there}', server_address=f'mcptt-server.{there}',

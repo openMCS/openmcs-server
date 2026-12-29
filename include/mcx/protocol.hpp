@@ -587,6 +587,8 @@ std::string parse_initial_kms(std::string_view xml);
 // TS 24.484 clause 7.2.2.7: the settings of an MCS UE initial configuration document for on-network operation.
 struct InitialConfiguration {
   std::string domain;
+  // The PLMN codes of <HPLMN> and of every <VPLMN>, as written there.
+  std::vector<std::string> networks;
   // <Default-user-profile>: its "User-ID" and "user-profile-index"; empty and absent without one.
   std::string default_user;
   std::optional<unsigned> default_profile;

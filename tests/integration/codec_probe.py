@@ -220,6 +220,8 @@ def main():
                     server_audio,
                 )
             floor_messages()
+        # The last packet, on another socket, is to reach the server before the release: after it, it is not relayed.
+        time.sleep(0.1)
         floor.sendto(floor_message(RELEASE, server_ssrc), server_floor)
         last = received[-1]
         outcomes['sent'] = {

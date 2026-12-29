@@ -20,7 +20,17 @@ from interconnect_private_scenario import active, raw_message
 
 # Host names of a system that only its own servers use.
 HOSTS = ['sip-core', 'mcptt-server', 'mcptt-gateway:', 'mcptt-gateway.', 'mcvideo-server', 'mcvideo-gateway:',
-         'mcvideo-gateway.', 'mcdata-server', 'mcdata-gateway:', 'mcdata-gateway.', 'content-server', 'http-proxy', 'idms', 'cms', 'mcx-user-db']  # fmt: skip
+         'mcvideo-gateway.', 'mcdata-server', 'mcdata-gateway:', 'mcdata-gateway.', 'content-server', 'http-proxy', 'mcx-user-db']  # fmt: skip
+# Names so short that they turn up in base64 text by chance: these count only as a whole host name.
+SHORT_HOSTS = ['idms', 'cms']
+
+
+# ------------------------------------------------------------------------------
+def leaked(names, text):
+    """The names found in the text, each with what surrounds it."""
+    patterns = [re.escape(name) for name in names] + [rf'(?<![\w+-]){name}(?![\w+-])' for name in SHORT_HOSTS]
+    found = (re.search(pattern, text) for pattern in patterns)
+    return [text[max(0, match.start() - 40) : match.end() + 40] for match in found if match]
 
 
 # ------------------------------------------------------------------------------
@@ -130,7 +140,7 @@ def checks(lab, prefix, call, refused, further=()):
         for what, (here, there) in identifiers.items():
             lab.check(f'{prefix}-03 {system}: no {what} in common ({len(here)}, {len(there)})',
                       here and there and not here & there)  # fmt: skip
-        leaks = [name for name in [*inside, *HOSTS] if name in external]
+        leaks = leaked([*inside, *HOSTS], external)
         lab.check(f'{prefix}-03 {system}: no internal address or host name in what is sent ({leaks})', not leaks)
         psi = [name for name in (f'sip:{lab.service}@', 'sip:partner-') if name in external]
         lab.check(f'{prefix}-03 {system}: no URI of the servers ({psi})', not psi)

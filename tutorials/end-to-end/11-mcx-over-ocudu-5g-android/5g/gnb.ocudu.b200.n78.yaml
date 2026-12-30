@@ -1,0 +1,45 @@
+# OCUDU gNB for tutorial 11's phone part: band n78, 20 MHz, 30 kHz, PLMN 999/70, a USRP B210 (here a LibreSDR clone).
+gnb_id: 411
+cu_cp:
+  amf:
+    addrs: 192.168.71.132
+    port: 38412
+    bind_addrs: 192.168.71.140
+    supported_tracking_areas:
+    - tac: 1
+      plmn_list:
+      - plmn: "99970"
+        tai_slice_support_list:
+        - sst: 1
+  inactivity_timer: 7200
+ru_sdr:
+  device_driver: uhd
+  device_args: type=b200,num_recv_frames=64,num_send_frames=64
+  srate: 23.04
+  otw_format: sc12
+  tx_gain: 60   # the clone has a +17 dB transmit amplifier; a USRP B210 needs more (80)
+  rx_gain: 20   # for a phone within a metre or two; 40 overloads the receiver ("pusch_rsrp_db=ovl" in the metrics)
+cell_cfg:
+  dl_arfcn: 632640
+  band: 78
+  channel_bandwidth_MHz: 20
+  common_scs: 30
+  plmn: "99970"
+  tac: 1
+  pci: 1
+expert_phy:
+  pusch_channel_estimator_td_strategy: average
+  pusch_channel_estimator_cfo_compensation: true
+log:
+  filename: stdout
+  all_level: warning
+  ngap_level: info
+  rrc_level: info
+  sdap_level: info
+pcap:
+  ngap_enable: true
+  ngap_filename: /artifacts/gnb_ngap.pcap
+metrics:
+  enable_log: true          # one line per second with the phone's MCS, error rate and bit rate, in docker logs
+  layers:
+    enable_sched: true

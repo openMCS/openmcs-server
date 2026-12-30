@@ -19,9 +19,10 @@ and RANs.
 | 8 | [MC&nbsp;client&nbsp;registration&nbsp;with&nbsp;IMS&nbsp;AKA&nbsp;over&nbsp;5GS](end-to-end/08-ims-aka-over-oai-5g/README.md) | An MC client in the 5G UE with IMS AKA, IPsec and the home HTTP proxy: test 5.1 of TS 37.579-2. |
 | 9 | [Sign&nbsp;in&nbsp;with&nbsp;Keycloak&nbsp;as&nbsp;IdMS](end-to-end/09-keycloak-idms/README.md) | Keycloak as the IdMS for the phones and the dispatcher. |
 | 10 | [OpenMCS&nbsp;UE&nbsp;conformance&nbsp;check](end-to-end/10-openmcx-ue-conformance-check/README.md) | Test 5.1 of TS 37.579-2 for OpenMCS's MC clients (Linux, Android) against OpenMCS, on IP access. |
+| 11 | [MCX&nbsp;over&nbsp;a&nbsp;real&nbsp;5G&nbsp;cell&nbsp;with&nbsp;an&nbsp;Android&nbsp;phone&nbsp;(OCUDU&nbsp;gNB)](end-to-end/11-mcx-over-ocudu-5g-android/README.md) | A phone with its own SIM card on an SDR cell: IMS AKA from the card, and MCPTT speech on 5QI 65. |
 
 Each tutorial has its own folder in `end-to-end/` with its Docker Compose file and `.env.example`; tutorial 7 has its
-Helm chart and values instead, tutorials 4 and 8 build on tutorial 3's folder and `.env`, and tutorial 10 needs no
+Helm chart and values instead, tutorials 4, 8 and 11 build on tutorial 3's folder and `.env`, and tutorial 10 needs no
 `.env` (it runs on its own network, like the unit-test tutorials).
 
 ## Unit Test Tutorials

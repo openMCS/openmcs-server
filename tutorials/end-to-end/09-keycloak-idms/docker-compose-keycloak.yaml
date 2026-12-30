@@ -422,7 +422,7 @@ services:
     container_name: openmcx-kc-http-proxy
     image: ${OPENMCX_IMAGE_PREFIX-openmcx/}openmcx-http-proxy:${OPENMCX_TAG:-develop}
     entrypoint: [/usr/local/bin/mcx-http-proxy]
-    command: [--config, /config/http-proxy.json, --tls-cert, /config/tls/http-proxy.crt, --tls-key, /config/tls/http-proxy.key, --ca-file, /config/tls/ca.crt]
+    command: [--config, /config/http-proxy.json, --tls-cert, /config/tls/http-proxy.crt, --tls-key, /config/tls/http-proxy.key, --ca-file, /config/tls/ca.crt, --trusted-listen, ':9443']
     environment:
       MCX_LOG: ${MCX_LOG:-info}
     init: true

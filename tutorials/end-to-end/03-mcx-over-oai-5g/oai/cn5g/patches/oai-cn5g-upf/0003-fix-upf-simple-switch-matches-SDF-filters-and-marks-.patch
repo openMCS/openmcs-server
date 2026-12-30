@@ -1,0 +1,435 @@
+From c8ee9df79d10998f93e93b9d271378d09e3586dc Mon Sep 17 00:00:00 2001
+From: Rohan <kharade@eurecom.fr>
+Date: Tue, 29 Dec 2026 17:01:33 +0530
+Subject: [PATCH] fix(upf): simple-switch matches SDF filters and marks the
+ QER's QFI
+
+During an MCPTT call every downlink packet of the phone could go into the
+call's 5QI 65 flow, and the call's own speech could go out of it:
+
+- The SDF filter of a PDR was not evaluated: each packet took the PDR with the
+  lowest precedence value. The protocol, addresses and ports of the Flow
+  Description are now compared (TS 29.244 8.2.5), uplink with source and
+  destination swapped. A description that is not understood is logged and, as
+  before, matches every packet.
+- The QFI in the GTP-U header of a downlink packet was the one of the UE's last
+  uplink packet, and QERs were ignored unless the eBPF datapath was on. It is
+  now the QFI of the matched PDR's QER (TS 23.501 5.7.1.5); without a QER, as
+  before.
+- A PDR that does not match is normal now: logged at trace level.
+
+The bit rates of the QER are still not enforced by the simple switch.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/upf_app/simpleswitch/pfcp_pdr.cpp     |  40 +++++--
+ src/upf_app/simpleswitch/pfcp_pdr.hpp     |  18 ++-
+ src/upf_app/simpleswitch/pfcp_session.cpp |   5 +
+ src/upf_app/simpleswitch/pfcp_session.hpp |   4 +
+ src/upf_app/simpleswitch/pfcp_switch.cpp  |  23 +++-
+ src/upf_app/simpleswitch/sdf_match.hpp    | 137 ++++++++++++++++++++++
+ 6 files changed, 211 insertions(+), 16 deletions(-)
+ create mode 100644 src/upf_app/simpleswitch/sdf_match.hpp
+
+diff --git a/src/upf_app/simpleswitch/pfcp_pdr.cpp b/src/upf_app/simpleswitch/pfcp_pdr.cpp
+index 461569e..7e734e2 100644
+--- a/src/upf_app/simpleswitch/pfcp_pdr.cpp
++++ b/src/upf_app/simpleswitch/pfcp_pdr.cpp
+@@ -1,3 +1,4 @@
++// Modified by OpenMCX, 2026-12-29 (MCX N5 QoS); see the NOTICE file distributed with this software.
+ /*
+  * SPDX-License-Identifier: LicenseRef-CSSL-1.0
+  */
+@@ -15,6 +16,23 @@ using namespace oai::upf::app;
+ extern upf_n4* upf_n4_inst;
+ extern oai::config::upf_config upf_cfg;
+ 
++//------------------------------------------------------------------------------
++void pfcp_pdr::parse_sdf_filter() {
++  std::shared_ptr<const sdf_match> filter = {};
++  if (pdi.first && pdi.second.sdf_filter.first &&
++      pdi.second.sdf_filter.second.fd) {
++    const auto& text  = pdi.second.sdf_filter.second.flow_description;
++    const auto parsed = sdf_match::parse(text);
++    if (parsed)
++      filter = std::make_shared<const sdf_match>(*parsed);
++    else
++      Logger::pfcp_switch().warn(
++          "PDR ID %u: SDF filter \"%s\" not understood, every packet matches",
++          pdr_id.rule_id, text.c_str());
++  }
++  std::atomic_store(&sdf, filter);
++}
++
+ //------------------------------------------------------------------------------
+ bool pfcp_pdr::look_up_pack_in_access(
+     struct iphdr* const iph, const std::size_t num_bytes,
+@@ -51,11 +69,8 @@ bool pfcp_pdr::look_up_pack_in_access(
+       }
+     }
+     // SDF filter
+-    if (pdi.second.sdf_filter.first) {
+-      // TODO (create ss_pdi_t with ss_sdf_filter_t with optimized flow
+-      // description matching )
+-      return true;
+-    }
++    const auto filter = std::atomic_load(&sdf);
++    if (filter) return filter->matches(iph, num_bytes, false);
+     return true;  // No SDF filter actually
+   } else {
+     // Mandatory IE
+@@ -91,13 +106,11 @@ bool pfcp_pdr::look_up_pack_in_core(
+       return false;
+     }
+   }
+-  // SDF filters TODO vector
+-  // if (pdi.second.sdf_filter.first) {
+-  // TODO (create ss_pdi_t with ss_sdf_filter_t with optimized flow description
+-  // matching )
++  // SDF filter: without this check every packet to the UE would take the PDR of
++  // lowest precedence value, e.g. the one of a call's GBR QoS flow
++  const auto filter = std::atomic_load(&sdf);
++  if (filter) return filter->matches(iph, num_bytes, true);
+   return true;
+-  //}
+-  // return false;
+ }
+ 
+ //------------------------------------------------------------------------------
+@@ -105,7 +118,10 @@ bool pfcp_pdr::update(const pfcp::update_pdr& update, uint8_t& cause_value) {
+   if (update.get(outer_header_removal.second))
+     outer_header_removal.first = true;
+   if (update.get(precedence.second)) precedence.first = true;
+-  if (update.get(pdi.second)) pdi.first = true;
++  if (update.get(pdi.second)) {
++    pdi.first = true;
++    parse_sdf_filter();
++  }
+   if (update.get(far_id.second)) far_id.first = true;
+   if (update.get(urr_id.second)) urr_id.first = true;
+   if (update.get(qer_id.second)) qer_id.first = true;
+diff --git a/src/upf_app/simpleswitch/pfcp_pdr.hpp b/src/upf_app/simpleswitch/pfcp_pdr.hpp
+index 0080267..b7258a5 100644
+--- a/src/upf_app/simpleswitch/pfcp_pdr.hpp
++++ b/src/upf_app/simpleswitch/pfcp_pdr.hpp
+@@ -1,3 +1,4 @@
++// Modified by OpenMCX, 2026-12-29 (MCX N5 QoS); see the NOTICE file distributed with this software.
+ /*
+  * SPDX-License-Identifier: LicenseRef-CSSL-1.0
+  */
+@@ -9,6 +10,7 @@
+ #include <linux/ipv6.h>
+ #include "endpoint.hpp"
+ #include "msg_pfcp.hpp"
++#include "sdf_match.hpp"
+ #include <mutex>
+ #include <memory>
+ #include "framed_routing/FramedRouting.hpp"
+@@ -29,6 +31,13 @@ class pfcp_pdr {
+   std::pair<bool, pfcp::qer_id_t> qer_id;
+   std::pair<bool, pfcp::activate_predefined_rules_t> activate_predefined_rules;
+   bool notified_cp;
++  // The PDI's SDF filter, parsed; null: none, or one that is not understood. The
++  // packet path reads it while an Update PDR may replace it: only with
++  // std::atomic_load and std::atomic_store
++  std::shared_ptr<const sdf_match> sdf;
++  // The QFI of the PDR's QER, for the GTP-U header of downlink packets; set
++  // before the PDR is in the lookup
++  std::optional<uint8_t> dl_qfi;
+ 
+   explicit pfcp_pdr(uint64_t lseid)
+       : lock(),
+@@ -54,7 +63,9 @@ class pfcp_pdr {
+         urr_id(c.urr_id),
+         qer_id(c.qer_id),
+         activate_predefined_rules(c.activate_predefined_rules),
+-        notified_cp(false) {}
++        notified_cp(false) {
++    parse_sdf_filter();
++  }
+ 
+   pfcp_pdr(const pfcp_pdr& c)
+       : lock(),
+@@ -68,6 +79,8 @@ class pfcp_pdr {
+         notified_cp(c.notified_cp) {
+     local_seid = c.local_seid;
+     pdr_id     = c.pdr_id;
++    sdf        = std::atomic_load(&c.sdf);
++    dl_qfi     = c.dl_qfi;
+   }
+ 
+   // virtual ~pfcp_pdr() {};
+@@ -80,6 +93,7 @@ class pfcp_pdr {
+   void set(const pfcp::pdi& v) {
+     pdi.first  = true;
+     pdi.second = v;
++    parse_sdf_filter();
+   }
+   void set(const pfcp::outer_header_removal_t& v) {
+     outer_header_removal.first  = true;
+@@ -160,6 +174,8 @@ class pfcp_pdr {
+     return false;
+   }
+ 
++  void parse_sdf_filter();
++
+   bool update(const pfcp::update_pdr& update, uint8_t& cause_value);
+ 
+   bool look_up_pack_in_access(
+diff --git a/src/upf_app/simpleswitch/pfcp_session.cpp b/src/upf_app/simpleswitch/pfcp_session.cpp
+index 394407b..189181c 100644
+--- a/src/upf_app/simpleswitch/pfcp_session.cpp
++++ b/src/upf_app/simpleswitch/pfcp_session.cpp
+@@ -353,6 +353,11 @@ bool pfcp_session::create(
+     pfcp_pdr* pdr                  = new pfcp_pdr(cr_pdr);
+     std::shared_ptr<pfcp_pdr> spdr = std::shared_ptr<pfcp_pdr>(pdr);
+     pdr->set(get_up_seid());
++    pfcp::qer_id_t qer_id = {};
++    if (pdr->get(qer_id)) {
++      const auto qer = qer_qfis.find(qer_id.qer_id);
++      if (qer != qer_qfis.end()) pdr->dl_qfi = qer->second;
++    }
+     if ((pdi.ue_ip_address.first) && (pdi.ue_ip_address.second.v4)) {
+       pfcp_switch_inst->add_pfcp_dl_pdr_by_ue_ip(
+           be32toh(pdi.ue_ip_address.second.ipv4_address.s_addr), spdr);
+diff --git a/src/upf_app/simpleswitch/pfcp_session.hpp b/src/upf_app/simpleswitch/pfcp_session.hpp
+index b454dd1..6bc4044 100644
+--- a/src/upf_app/simpleswitch/pfcp_session.hpp
++++ b/src/upf_app/simpleswitch/pfcp_session.hpp
+@@ -1,3 +1,4 @@
++// Modified by OpenMCX, 2026-12-29 (MCX N5 QoS); see the NOTICE file distributed with this software.
+ /*
+  * SPDX-License-Identifier: LicenseRef-CSSL-1.0
+  */
+@@ -10,6 +11,7 @@
+ #include "pfcp_far.hpp"
+ #include "pfcp_pdr.hpp"
+ #include "pfcp_qer.hpp"
++#include <map>
+ #include "framed_routing/FramedRouting.hpp"
+ 
+ namespace pfcp {
+@@ -38,6 +40,8 @@ class pfcp_session {
+   pfcp::pdn_type_value_e pdn_type;  // PDN type, default is 0 (undefined)
+   uint8_t qfi =
+       0x05;  // Set to default qfi if first ue packet is originated from DN
++  // Simple switch: the QFI of each QER, by QER ID (N4 thread only)
++  std::map<uint32_t, uint8_t> qer_qfis;
+ 
+   // TO DO better than this :(sooner the better)  when inserting or removing new
+   // PDRs, FARS, should not conflict with switching operations
+diff --git a/src/upf_app/simpleswitch/pfcp_switch.cpp b/src/upf_app/simpleswitch/pfcp_switch.cpp
+index 79f96bc..4277492 100644
+--- a/src/upf_app/simpleswitch/pfcp_switch.cpp
++++ b/src/upf_app/simpleswitch/pfcp_switch.cpp
+@@ -581,6 +581,15 @@ std::shared_ptr<pdr_list_t> with_pdr(
+   return pdrs;
+ }
+ 
++// The QFIs of the QERs, for the DL PDRs created after them
++void keep_qer_qfis(
++    pfcp::pfcp_session& session, const std::vector<pfcp::create_qer>& qers) {
++  for (const auto& qer : qers)
++    if (qer.qer_id.first && qer.qos_flow_identifier.first)
++      session.qer_qfis[qer.qer_id.second.qer_id] =
++          qer.qos_flow_identifier.second.qfi;
++}
++
+ // Copy of a lookup list without "pdr" (same session and PDR ID).
+ std::shared_ptr<pdr_list_t> without_pdr(
+     const std::shared_ptr<pdr_list_t>& current, const pfcp::pfcp_pdr& pdr) {
+@@ -745,6 +754,8 @@ void pfcp_switch::handle_pfcp_session_establishment_request(
+         }
+       }
+ 
++      keep_qer_qfis(*session, req->pfcp_ies.create_qers);
++
+       if (cause.cause_value == CAUSE_VALUE_REQUEST_ACCEPTED) {
+         //--------------------------------
+         // Process PDR to be created
+@@ -991,6 +1002,10 @@ void pfcp_switch::handle_pfcp_session_modification_request(
+       }
+     }
+ 
++    for (const auto& it : req->pfcp_ies.remove_qers)
++      if (it.qer_id.first) session->qer_qfis.erase(it.qer_id.second.qer_id);
++    keep_qer_qfis(*session, req->pfcp_ies.create_qers);
++
+     if (cause.cause_value == CAUSE_VALUE_REQUEST_ACCEPTED) {
+       for (auto it : req->pfcp_ies.create_fars) {
+         create_far& cr_far = it;
+@@ -1301,7 +1316,7 @@ void pfcp_switch::pfcp_session_look_up_pack_in_access(
+           }
+ 
+         } else {
+-          Logger::pfcp_switch().info(
++          Logger::pfcp_switch().trace(
+               "pfcp_session_look_up_pack_in_access failed PDR id %4x ",
+               (*it_pdr)->pdr_id.rule_id);
+         }
+@@ -1366,7 +1381,9 @@ void pfcp_switch::pfcp_session_look_up_pack_in_core(
+               pfcp::far_id_t far_id = {};
+               if ((*it)->get(far_id)) {
+                 std::shared_ptr<pfcp::pfcp_far> sfar = {};
+-                uint8_t qfi                          = ssession->qfi;
++                // The QFI of the PDR's QER (TS 23.501 5.7.1.5); without one, the
++                // QFI of the UE's last uplink packet
++                uint8_t qfi = (*it)->dl_qfi.value_or(ssession->qfi);
+                 if (ssession->get(far_id.far_id, sfar)) {
+                   sfar->apply_forwarding_rules(iph, num_bytes, nocp, buff, qfi);
+                   if (buff) {
+@@ -1381,7 +1398,7 @@ void pfcp_switch::pfcp_session_look_up_pack_in_core(
+           }
+           return;
+         } else {
+-          Logger::pfcp_switch().info(
++          Logger::pfcp_switch().trace(
+               "look_up_pack_in_core failed PDR id %4x ", (*it)->pdr_id.rule_id);
+         }
+       }
+diff --git a/src/upf_app/simpleswitch/sdf_match.hpp b/src/upf_app/simpleswitch/sdf_match.hpp
+new file mode 100644
+index 0000000..cf56e0a
+--- /dev/null
++++ b/src/upf_app/simpleswitch/sdf_match.hpp
+@@ -0,0 +1,137 @@
++/*
++ * SPDX-License-Identifier: LicenseRef-CSSL-1.0
++ */
++// Added by OpenMCX, 2026-12-29 (MCX N5 QoS); see the NOTICE file distributed with this software.
++
++#ifndef FILE_SDF_MATCH_HPP_SEEN
++#define FILE_SDF_MATCH_HPP_SEEN
++
++#include <arpa/inet.h>
++#include <endian.h>
++#include <linux/ip.h>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <optional>
++#include <sstream>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace pfcp {
++
++// The Flow Description of an SDF filter (TS 29.244 8.2.5: an IPFilterRule of
++// RFC 6733 4.3.1 as restricted by TS 29.212 5.4.2): "permit out <protocol> from
++// <remote address> [<ports>] to <UE address> [<ports>]". It is written for the
++// downlink; an uplink packet matches with source and destination swapped.
++class sdf_match {
++ public:
++  // No value if the text is not such a rule
++  static std::optional<sdf_match> parse(const std::string& text) {
++    std::istringstream in(text);
++    std::vector<std::string> w;
++    for (std::string s; in >> s;) w.push_back(s);
++    sdf_match m;
++    std::size_t i = 0;
++    auto next = [&]() { return i < w.size() ? w[i++] : std::string{}; };
++    if (next() != "permit" || next() != "out") return std::nullopt;
++    const std::string protocol = next();
++    if (protocol != "ip") {
++      const auto number = to_number(protocol, 255);
++      if (!number) return std::nullopt;
++      m.protocol_ = *number;
++    }
++    if (next() != "from" || !m.remote_.read(next())) return std::nullopt;
++    if (i < w.size() && w[i] != "to" && !m.remote_.read_ports(next()))
++      return std::nullopt;
++    if (next() != "to" || !m.ue_.read(next())) return std::nullopt;
++    if (i < w.size() && !m.ue_.read_ports(next())) return std::nullopt;
++    if (i != w.size()) return std::nullopt;
++    return m;
++  }
++
++  bool matches(
++      const struct iphdr* iph, std::size_t num_bytes, bool downlink) const {
++    if (num_bytes < sizeof(struct iphdr)) return false;
++    if (protocol_ && *protocol_ != iph->protocol) return false;
++    const end& source      = downlink ? remote_ : ue_;
++    const end& destination = downlink ? ue_ : remote_;
++    if (!source.has(iph->saddr) || !destination.has(iph->daddr)) return false;
++    if (source.ports.empty() && destination.ports.empty()) return true;
++    // The ports are in the first fragment only, and in these protocols
++    if (iph->protocol != 6 && iph->protocol != 17 && iph->protocol != 132)
++      return false;
++    if (be16toh(iph->frag_off) & 0x1fff) return false;
++    const std::size_t header = iph->ihl * 4u;
++    if (header < sizeof(struct iphdr) || num_bytes < header + 4) return false;
++    uint16_t ports[2];
++    std::memcpy(
++        ports, reinterpret_cast<const char*>(iph) + header, sizeof(ports));
++    return source.has_port(be16toh(ports[0])) &&
++           destination.has_port(be16toh(ports[1]));
++  }
++
++ private:
++  struct end {
++    uint32_t address = 0;  // network byte order
++    uint32_t mask    = 0;
++    std::vector<std::pair<uint16_t, uint16_t>> ports;
++
++    bool has(uint32_t a) const { return (a & mask) == address; }
++    bool has_port(uint16_t p) const {
++      if (ports.empty()) return true;
++      for (const auto& r : ports)
++        if (p >= r.first && p <= r.second) return true;
++      return false;
++    }
++    bool read(std::string text) {
++      // "assigned": the UE's address, which the PDI's UE IP Address checks
++      if (text == "any" || text == "assigned") return true;
++      uint32_t bits    = 32;
++      const auto slash = text.find('/');
++      if (slash != std::string::npos) {
++        const auto number = to_number(text.substr(slash + 1), 32);
++        if (!number) return false;
++        bits = *number;
++        text.resize(slash);
++      }
++      struct in_addr a = {};
++      if (inet_pton(AF_INET, text.c_str(), &a) != 1) return false;
++      mask    = bits ? htobe32(0xffffffffu << (32 - bits)) : 0;
++      address = a.s_addr & mask;
++      return true;
++    }
++    bool read_ports(const std::string& text) {
++      std::istringstream in(text);
++      for (std::string item; std::getline(in, item, ',');) {
++        const auto dash  = item.find('-');
++        const auto first = to_number(item.substr(0, dash), 65535);
++        const auto last  = dash == std::string::npos ?
++                               first :
++                               to_number(item.substr(dash + 1), 65535);
++        if (!first || !last || *first > *last) return false;
++        ports.emplace_back(*first, *last);
++      }
++      return !ports.empty();
++    }
++  };
++
++  static std::optional<uint32_t> to_number(
++      const std::string& text, uint32_t highest) {
++    if (text.empty() || text.size() > 5) return std::nullopt;
++    uint32_t value = 0;
++    for (const char c : text) {
++      if (c < '0' || c > '9') return std::nullopt;
++      value = value * 10 + (c - '0');
++    }
++    if (value > highest) return std::nullopt;
++    return value;
++  }
++
++  std::optional<uint8_t> protocol_;
++  end remote_;
++  end ue_;
++};
++}  // namespace pfcp
++
++#endif
+-- 
+2.53.0
+

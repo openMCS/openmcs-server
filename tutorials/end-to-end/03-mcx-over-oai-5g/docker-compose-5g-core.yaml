@@ -569,6 +569,8 @@ services:
     - /config/tls/http-proxy.key
     - --ca-file
     - /config/tls/ca.crt
+    - --trusted-listen
+    - :9443
     environment:
       MCX_LOG: ${MCX_LOG:-info}
     init: true

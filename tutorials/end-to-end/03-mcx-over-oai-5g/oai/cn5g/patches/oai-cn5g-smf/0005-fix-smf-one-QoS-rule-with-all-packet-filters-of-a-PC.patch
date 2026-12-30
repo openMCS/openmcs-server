@@ -1,0 +1,118 @@
+From e6f57b7996f8698cc9b5cbc8db92d46b3f1698bb Mon Sep 17 00:00:00 2001
+From: Rohan <kharade@eurecom.fr>
+Date: Tue, 29 Dec 2026 17:23:23 +0530
+Subject: [PATCH 5/6] fix(smf): one QoS rule with all packet filters of a PCC
+ rule
+
+A PCC rule with several flow informations (an MCPTT call: speech, RTCP and floor control) gave the UE one QoS rule per flow, all with the PCC rule's precedence. A UE refuses two QoS rules of one PDU session with the same precedence with 5GSM cause #83 (TS 24.501 6.3.2); a Moto G67 did, and gave up the PDU session some seconds later. The flows are now the packet filters of one QoS rule, at most 15.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/smf_app/session_handler.cpp | 61 ++++++++++++++++++++++++---------
+ src/smf_app/session_handler.hpp |  7 ++++
+ 2 files changed, 51 insertions(+), 17 deletions(-)
+
+diff --git a/src/smf_app/session_handler.cpp b/src/smf_app/session_handler.cpp
+index 566766c3..96b2582b 100644
+--- a/src/smf_app/session_handler.cpp
++++ b/src/smf_app/session_handler.cpp
+@@ -65,27 +65,26 @@ qos_flow_context_updated session_handler::build_qos_flow_context(
+     flow.set_dl_fteid(edge->next_hop_fteid);
+     flow.set_ul_fteid(edge->fteid);
+ 
+-    // add QoS rule(s) to flow. A dynamic QoS flow (PCF-initiated) may consist
+-    // of several access edges with the same QFI (one per flow information of
+-    // the PCC rule): one QoS rule with one packet filter is created per edge
+-    // (TS 24.501 allows several QoS rules per QoS flow)
+-    std::vector<std::shared_ptr<qos_upf_edge>> rule_edges = {edge};
++    // Add the QoS rule to the flow. A dynamic QoS flow (PCF-initiated) may
++    // consist of several access edges with the same QFI, one per flow
++    // information of the PCC rule: they are the packet filters of one QoS rule.
++    // One rule per edge would give several rules the PCC rule's precedence,
++    // which the UE refuses with 5GSM cause #83 (TS 24.501 6.3.2)
++    auto rule = qos_rule_from_edge(edge);
+     if (!edge->default_qos) {
+       for (const auto& other : get_access_edges_for_qfi(edge->qfi.qfi)) {
+-        if (other != edge && !other->default_qos) rule_edges.push_back(other);
++        if (other == edge || other->default_qos) continue;
++        add_packet_filters_from_edge(other, rule);
+       }
+     }
+-    for (const auto& rule_edge : rule_edges) {
+-      auto rule = qos_rule_from_edge(rule_edge);
+-      if (rule.GetNumberOfPacketFilters() != 0) {
+-        flow.add_qos_rule(rule);
+-      } else {
+-        Logger::smf_n1().warn(
+-            "QoS rule %u does not have a packet filter. This rule is not sent "
+-            "to UE (NAS). Please set packetFilterUsage to true in the PCC "
+-            "rules.",
+-            rule_edge->qos_rule_id);
+-      }
++    if (rule.GetNumberOfPacketFilters() != 0) {
++      flow.add_qos_rule(rule);
++    } else {
++      Logger::smf_n1().warn(
++          "QoS rule %u does not have a packet filter. This rule is not sent "
++          "to UE (NAS). Please set packetFilterUsage to true in the PCC "
++          "rules.",
++          edge->qos_rule_id);
+     }
+ 
+     // add flow_description_content
+@@ -228,6 +227,34 @@ void session_handler::set_nas_filter_from_edge(
+   }
+ }
+ 
++//------------------------------------------------------------------------------
++void session_handler::add_packet_filters_from_edge(
++    const std::shared_ptr<qos_upf_edge>& edge, oai::nas::QosRule& qos_rule) {
++  if (m_pdu_session_type == PDU_SESSION_TYPE_E_UNSTRUCTURED) return;
++
++  oai::nas::QosRule edge_rule;
++  edge_rule.SetQosRuleId(qos_rule.GetQosRuleId());
++  set_nas_filter_from_edge(edge, edge_rule);
++  if (edge_rule.GetNumberOfPacketFilters() == 0) return;
++
++  auto filters = edge_rule.GetPacketFilterCreateAndModifyAndReplaceList();
++  if (!filters.has_value()) return;
++  for (auto filter : filters.value()) {
++    uint8_t number = qos_rule.GetNumberOfPacketFilters();
++    if (number >= kMaxPacketFiltersPerQosRule) {
++      Logger::smf_n1().warn(
++          "QoS rule %u has %u packet filters, the most a rule can have: a "
++          "packet filter of QFI %u is not sent to the UE",
++          qos_rule.GetQosRuleId(), number, edge->qfi.qfi);
++      return;
++    }
++    // the packet filter identifier is unique within the QoS rule
++    filter.packet_filter_id = number + 1;
++    qos_rule.SetNumberOfPacketFilters(number + 1);
++    qos_rule.AddPacketFilterCreateAndModifyAndReplace(filter);
++  }
++}
++
+ //------------------------------------------------------------------------------
+ void session_handler::set_port_filter(
+     oai::nas::PacketFilterCreateAndModifyAndReplace& nas_filter,
+diff --git a/src/smf_app/session_handler.hpp b/src/smf_app/session_handler.hpp
+index b3d22fb3..c9af68a3 100644
+--- a/src/smf_app/session_handler.hpp
++++ b/src/smf_app/session_handler.hpp
+@@ -272,6 +272,13 @@ class session_handler {
+       oai::nas::PacketFilterCreateAndModifyAndReplace& nas_filter,
+       uint8_t protocol_id);
+ 
++  // Adds the packet filters of a further edge of the same QoS flow to its rule
++  void add_packet_filters_from_edge(
++      const std::shared_ptr<qos_upf_edge>& edge, oai::nas::QosRule& qos_rule);
++
++  // "Number of packet filters" is 4 bits (TS 24.501 9.11.4.13)
++  static constexpr uint8_t kMaxPacketFiltersPerQosRule = 15;
++
+   oai::nas::QosRule qos_rule_from_edge(
+       const std::shared_ptr<qos_upf_edge>& edge);
+ 
+-- 
+2.53.0
+

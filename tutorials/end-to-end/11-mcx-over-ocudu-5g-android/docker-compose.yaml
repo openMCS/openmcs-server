@@ -1,0 +1,6 @@
+name: openmcx-5g
+include:
+- path:
+  - ../03-mcx-over-oai-5g/docker-compose-5g-core.yaml
+  - ../03-mcx-over-oai-5g/docker-compose-5g-core-aka.yaml
+  - docker-compose-radio.yaml

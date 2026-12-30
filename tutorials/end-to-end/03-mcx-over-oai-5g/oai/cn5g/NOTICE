@@ -27,8 +27,10 @@ v2.2.1:
                           PATCH and delete of app sessions, SmPolicyUpdateNotify; rule reports of the SMF notify
                           the AF (FAILED_RESOURCES_ALLOCATION)
   patches/oai-cn5g-smf/   PCF-initiated PDU session modification (TS 23.502 clause 4.3.3.2): QoS flow setup, change
-                          and release; QoS flows the RAN refuses are released and reported (RES_ALLO_FAIL)
-  patches/oai-cn5g-upf/   simple-switch keeps all PDRs of a session in the UL/DL lookups
+                          and release; QoS flows the RAN refuses are released and reported (RES_ALLO_FAIL);
+                          one QoS rule per PCC rule; the options of a UPF configured by name
+  patches/oai-cn5g-upf/   simple-switch keeps all PDRs of a session in the UL/DL lookups, matches their SDF
+                          filters and marks downlink packets with the QFI of the PDR's QER
 
 Corresponding source
 --------------------

@@ -50,6 +50,16 @@ of this computer's addresses: SIP over TLS (5061), IdMS, HTTP proxy, KMS, MCX Ad
 Creating it takes a few minutes: Docker sets up one forwarding per port. kind makes `kind-openmcx` kubectl's
 current context.
 
+If the DNS pods stay unready (`kubectl -n kube-system get pods`: `coredns` 0/1), look at
+`kubectl -n kube-system logs ds/kube-proxy`. `missing kernel module` there means that this computer has not loaded the
+netfilter modules Kubernetes uses, and the node cannot load them itself. Load them (until the next restart of the
+computer); kube-proxy tries again every 30 seconds:
+
+```bash
+sudo modprobe -a xt_comment xt_mark xt_statistic xt_REDIRECT xt_multiport xt_recent xt_CT xt_nfacct xt_limit \
+    xt_physdev ipt_REJECT ip6t_REJECT nfnetlink_queue nft_queue nft_ct nft_masq nft_nat nft_numgen nft_reject_inet
+```
+
 ## 2. Install the OpenMCS system
 
 `HOST_IP` is this computer's address on the Wi-Fi, as in tutorial 1:

@@ -51,8 +51,8 @@ Leaks that only show in a running system (a server that keeps state for every ca
 runs in Jenkins: the servers built with the sanitizers through a regression, and the memory of each server sampled
 through a long run.
 
-When a run has finished, `.github/workflows/ci-comment.yml` writes its result on the pull request: one comment, updated
-by each run, with a table of the jobs, their results and times, and a link to the run. It is a workflow of its own
+When a run has finished, `.github/workflows/ci-comment.yml` writes its result on the pull request: one comment,
+posted anew at the end by each run, with a table of the jobs, their results and times, and a link to the run. It is a workflow of its own
 (`workflow_run`), since a pull request from a fork gets a read-only token in CI; it reads only the run's job list and
 runs no code of the pull request. GitHub runs a `workflow_run` workflow from `main` only, so it comments once it is
 merged.

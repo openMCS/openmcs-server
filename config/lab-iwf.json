@@ -1,0 +1,178 @@
+{
+  "domain": "mcx.test",
+  "service_user": "mcptt",
+  "group_user": "operations",
+  "oauth_client_id": "mcx-lab-client",
+  "server_client_id": "mcx-lab-server",
+  "oauth_redirect_uri": "http://127.0.0.1:8900/callback",
+  "token_ttl_seconds": 3600,
+  "users": [
+    {
+      "role": "client-a",
+      "username": "alice",
+      "mcptt_user": "alice.mcptt",
+      "private_call": {
+        "allow": true,
+        "automatic_commencement": true,
+        "manual_commencement": true,
+        "targets": [
+          "bob.mcptt",
+          "tetra-1001"
+        ],
+        "emergency": true,
+        "emergency_cancel": true,
+        "emergency_recipients": [
+          "tetra-1001"
+        ]
+      },
+      "adhoc_call": {
+        "allow": true,
+        "alert": true,
+        "alert_cancel": true
+      },
+      "group_call": {
+        "emergency": true,
+        "emergency_cancel": true,
+        "alert": true,
+        "alert_cancel": true
+      },
+      "emergency_location": {
+        "latitude": 1,
+        "longitude": 2
+      },
+      "mcdata": {
+        "transmit_data": true,
+        "incoming_any": true,
+        "adhoc": true,
+        "adhoc_participation": true,
+        "emergency_alert": true,
+        "alert_cancel": true,
+        "alert_cancel_any_user": true
+      }
+    },
+    {
+      "role": "client-b",
+      "username": "bob",
+      "mcptt_user": "bob.mcptt",
+      "private_call": {
+        "allow": true,
+        "automatic_commencement": true,
+        "manual_commencement": true,
+        "targets": [
+          "alice.mcptt"
+        ]
+      },
+      "adhoc_call": {
+        "allow": true
+      },
+      "mcdata": {
+        "transmit_data": true,
+        "incoming_any": true,
+        "adhoc": true,
+        "adhoc_participation": true,
+        "emergency_alert": true,
+        "alert_cancel": true,
+        "alert_cancel_any_user": true
+      }
+    }
+  ],
+  "iwf": {
+    "psi_user": "iwf",
+    "mcptt_user": "tetra-iwf",
+    "tetra": {
+      "mni": {
+        "mcc": 208,
+        "mnc": 1234
+      },
+      "mc_system_mni": {
+        "mcc": 208,
+        "mnc": 4321
+      },
+      "issis": [
+        1001,
+        1002
+      ],
+      "group_call": {
+        "emergency": true,
+        "emergency_cancel": true,
+        "alert": true,
+        "alert_cancel": true
+      },
+      "mc_users": {
+        "alice.mcptt": 2001
+      },
+      "gssi": 9001
+    },
+    "decisions": {
+      "emergency": {
+        "send_emergency_alert_with_emergency_call": false,
+        "send_tetra_emergency_status_for_mc_emergency_call": true,
+        "convert_tetra_emergency_status_to_mc_alert": true,
+        "imminent_peril_call_priority": 14
+      },
+      "group": {
+        "call_type": "prearranged",
+        "affiliation": "on_behalf_of_members"
+      },
+      "codec": {
+        "codec_termination": "transcode_at_iwf",
+        "tetra_e2ee": "not_supported",
+        "use_3gpp_e2ee_in_private_call": false
+      },
+      "sds": {
+        "tetra_max_bits": 2047,
+        "mcdata_max_bytes": 1000,
+        "tetra_concatenation_threshold_bits": 2047,
+        "mcdata_media_plane_threshold_bytes": 1000,
+        "block_individual_dispositions": false,
+        "block_group_dispositions": true,
+        "block_individual_dispositions_above_load_percent": null,
+        "block_group_dispositions_above_load_percent": null,
+        "long_sds_from_mcdata": "udh"
+      },
+      "calls": {
+        "resource_priority": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          15
+        ],
+        "floor_priority": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "floor_queueing": false,
+        "hang_time_ms": 5000,
+        "transmission_time_limit_ms": 30000,
+        "private_call_limit_ms": 600000
+      }
+    },
+    "tetra_group": {
+      "user": "tetra-9002",
+      "gssi": 9002
+    },
+    "chat_group": {
+      "user": "operations-chat",
+      "gssi": 9004
+    },
+    "tetra_chat_group": {
+      "user": "tetra-chat-9003",
+      "gssi": 9003,
+      "max_participants": 1
+    }
+  }
+}

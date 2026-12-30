@@ -233,6 +233,188 @@ def participating_routes(servers, users_by_role):
     return "\n".join(lines)
 
 
+# The Enhanced Status operational values of the IWF lab's groups (TS 24.481 clause 7.2.4.2), numbered as TETRA pre-coded
+# statuses.
+IWF_ENHANCED_STATUS = {
+    "allow_enhanced_status": True,
+    "enhanced_status_values": [
+        {"id": "1", "value": "On scene"},
+        {"id": "2", "value": "En route"},
+        {"id": "3", "value": "Available"},
+    ],
+}
+
+
+# ------------------------------------------------------------------------------
+def iwf_config(
+    iwf_source, iwf_psi, iwf_mcptt_id, iwf_mcdata_id, service, group, domain, mcptt_server, spk, tetra_group,
+    members, chat_group, tetra_chat_group, mcdata_service, mcdata_ids, mcdata_spk,
+):
+    """The configuration of openmcx-iwf (its config/iwf.example.json layout): SIP towards the MCPTT and MCData servers
+    directly, the lab group bound to a TETRA GSSI controlled by the MC system (its MCPTT and MCData groups), the TETRA
+    MSs, and the annex A.1 decisions of TS 100 392-19-1 as the lab sets them."""
+    tetra = iwf_source["tetra"]
+    return {
+        "sip": {
+            "listen": "0.0.0.0",
+            "advertise": "iwf",
+            "port": 5061,
+            "identity": iwf_psi,
+            "core_uri": "sip:sip-core:5061;transport=tls",
+            "username": "",
+            "password": "",
+        },
+        "tls": {"ca_file": "/config/tls/ca.crt", "cert_file": "/config/tls/iwf.crt", "key_file": "/config/tls/iwf.key"},
+        "trusted_core": "sip-core",
+        "mcptt": {
+            "service_uri": iwf_psi,
+            "controlling_psi": service,
+            # TS 29.379 clause 10.1.4.1.1 step 2: one openmcx server is the users' participating function too.
+            "participating_psi": service,
+            "route": f"<sip:{mcptt_server}:5061;transport=tls;lr>",
+            # The RAND keys the SRTCP of floor control with the SPK (TS 33.180 clauses 9.4.5 and 9.4.6).
+            "spk": {"id": spk["id"], "key": spk["key"], "rand": spk["rand"]},
+        },
+        # TS 100 392-19-1 clause 13.4.2: the SDS applications the IWF carries: LIP (clause 13.4.5) as a binary payload
+        # with Application ID 5, OTAK key management (clause 13.4.3) as the Non-3GPP security message (Interworking
+        # Security Data, TS 29.582 clause 17) one to one, the native TETRA message in a group SDS.
+        "sds_applications": [
+            {"protocol_identifier": 10, "application_id": 5, "format": "binary"},
+            {"protocol_identifier": 1, "format": "interworking_security_data"},
+        ],
+        # IWF-2 (TS 29.582 clauses 8.3.2.6 and 8.3.2.7): the MCData server directly, the IWF's PSI the same.
+        "mcdata": {
+            "service_uri": iwf_psi,
+            "controlling_psi": mcdata_service,
+            "route": "<sip:mcdata-server:5061;transport=tls;lr>",
+            # TS 29.582 clauses 4.5, 6.5 and 6.6: the SPK shared with the MCData server, and the Protected Payload
+            # wire profile the servers use (TS 33.180 table 8.5.4.1-1).
+            "spk": {"id": mcdata_spk["id"], "key": mcdata_spk["key"]},
+            "key_parameter_profile": {
+                "message_type": 10, "algorithm": 1, "key_parameters_iei": 0x79, "encrypted_payload_iei": 0x78
+            },
+        },
+        "swmi": {"listen": "0.0.0.0", "port": 15000},
+        # IWF-3 (TS 23.283 clause 7.4.3; TS 24.481 clauses 6.2.5.1, 6.2.5.3): the IWF serves the group documents of its
+        # groups over XCAP; the MCPTT PSI stands for this lab's GMS subscription proxy and its MCS server.
+        "group_management": {
+            "listen": "0.0.0.0",
+            "port": 8443,
+            "xcap_root": "https://iwf:8443/xcap-root",
+            "documents_psi": f"sip:iwf-documents@{domain}",
+            "authorized_gms": [service],
+            "authorized_servers": [service],
+            "maximum_duration_s": 3600,
+            # TNG2, <on-network-in-progress-emergency-state-cancellation-timeout> (TS 29.379 clause 6.6.3.1.10).
+            "emergency_cancellation_timeout_s": 600,
+        },
+        # The IWF's speech and floor control ports (TS 29.379 clause 6.1.1), advertised by name as the servers do.
+        "media": {"address": "iwf", "port_base": 40000},
+        "tetra_system": {"mni": tetra["mni"]},
+        "mc_system": {
+            "mni": tetra["mc_system_mni"],
+            "iwf_mcptt_id": iwf_mcptt_id,
+            "iwf_mcptt_client_id": f"urn:uuid:{uuid.uuid4()}",
+            "iwf_mcdata_id": iwf_mcdata_id,
+            "iwf_mcdata_client_id": f"urn:uuid:{uuid.uuid4()}",
+        },
+        "decisions": iwf_source["decisions"],
+        "identities": {
+            "tetra_users": [
+                {
+                    "issi": issi,
+                    "mcptt_id": f"sip:tetra-{issi}@{domain}",
+                    "mcdata_id": f"sip:tetra-{issi}.mcdata@{domain}",
+                }
+                for issi in tetra["issis"]
+            ],
+            # TS 100 392-19-1 clause 8.2.1: the SSIs that represent MCPTT users to the TETRA MSs (individual calls).
+            "mc_users": [
+                {"ssi": ssi, "mcptt_id": f"sip:{name}@{domain}"}
+                # Its MCData ID too (TS 100 392-19-1 clause 8.2.1), the calling party of its SDS (clause 13.2.4.2).
+                | ({"mcdata_id": mcdata_ids[f"sip:{name}@{domain}"]} if f"sip:{name}@{domain}" in mcdata_ids else {})
+                for name, ssi in tetra.get("mc_users", {}).items()
+            ],
+            # TS 100 392-19-1 clause 9.2.1: the GSSI stands for the group's MCPTT and MCData groups (one identity here).
+            # TS 29.380 clause 13.3.2 (decision 2026-11-08): its floor control protected, as its group document says.
+            "groups": [{"gssi": tetra["gssi"], "control": "mc_system", "mcptt_group_id": group, "mcdata_group_id": group,
+                        "protect_floor_control": True}]
+            # TS 100 392-19-1 clause 9.3.1.2.2: a GSSI mapped to an MCPTT chat group, joined rather than affiliated.
+            + (
+                [
+                    {
+                        "gssi": iwf_source["chat_group"]["gssi"],
+                        "control": "mc_system",
+                        "mcptt_group_id": chat_group,
+                        "call_type": "chat",
+                    }
+                ]
+                if chat_group
+                else []
+            )
+            + (
+                [
+                    {
+                        "gssi": iwf_source["tetra_group"]["gssi"],
+                        "control": "tetra_system",
+                        "mcptt_group_id": tetra_group,
+                        # Its MCData group, the IWF owning it too (TS 29.582 clause 8.3.3), with the same identity.
+                        "mcdata_group_id": tetra_group,
+                        "mc_members": members,
+                        "mcdata_members": list(mcdata_ids.values()),
+                        # The IWF as controlling function authorises emergency calls and alerts (TS 29.379 clauses
+                        # 6.6.3.1.8.1 and 6.6.3.1.8.2).
+                        "allow_emergency_call": True,
+                        "allow_emergency_alert": True,
+                    }
+                ]
+                if tetra_group
+                else []
+            )
+            # TS 29.379 clause 10.2.3: a chat group controlled by the TETRA system, which the MCPTT users join at the IWF.
+            + (
+                [
+                    {
+                        "gssi": iwf_source["tetra_chat_group"]["gssi"],
+                        "control": "tetra_system",
+                        "mcptt_group_id": tetra_chat_group,
+                        "call_type": "chat",
+                        "mc_members": members,
+                        # TS 29.379 clause 10.2.3.1.1 step 6: the IWF authorises emergency calls (clause 6.6.3.1.8.2).
+                        "allow_emergency_call": True,
+                    }
+                    # <on-network-max-participant-count> (TS 24.481 clause 7.2.4.2), which the IWF enforces.
+                    | (
+                        {"max_participants": iwf_source["tetra_chat_group"]["max_participants"]}
+                        if "max_participants" in iwf_source["tetra_chat_group"]
+                        else {}
+                    )
+                ]
+                if tetra_chat_group
+                else []
+            ),
+        },
+    }
+
+
+# ------------------------------------------------------------------------------
+def interworking_peer(service, psi, spk, member, users, groups):
+    """Adds an interworking function to the peers of an MC service server's configuration (docs/LIMITATIONS.md): it
+    controls the interworking groups it owns; `member`, its own MC service ID, is the member of the groups for which it
+    takes the GMKs (TS 29.380 clause 13.1) and affiliates on behalf of its users (TS 100 392-19-1 clause 9.2.1 NOTES 3
+    and 5); `users` are the TETRA MSs' MC service IDs, reached through it (clause 8.2.1)."""
+    service.setdefault("servers", {})["iwf"] = {
+        "host": "iwf",
+        "service_uri": psi,
+        "controlling": True,
+        "spk": spk,
+        "group_member": member,
+    }
+    service.setdefault("participating_servers", {}).update({user: "iwf" for user in users})
+    if groups:
+        service.setdefault("group_controllers", {}).update({owned: "iwf" for owned in groups})
+
+
 # ------------------------------------------------------------------------------
 def save_mcdata_server(save, name, servers, mcdata_service, service, endpoints, site, message_store, content_server):
     """The configuration of one MCData server: combined, or participating or controlling with its peers
@@ -424,6 +606,7 @@ def main():
         ]
         + [source_user["role"] for source_user in source["users"]]
         + list(source.get("extra_roles", []))
+        + (["iwf"] if "iwf" in source else [])
         + (["pcscf"] if aka else [])
     )
     for role in roles:
@@ -494,6 +677,44 @@ def main():
     # MCVideo server public service identity (TS 24.281 clause 4.2).
     mcvideo_service = f"sip:{mcvideo_user}@{domain}"
     group = f"sip:{source['group_user']}@{domain}"
+    # An interworking function with a TETRA system (TS 23.283, TS 29.379; the openMCX iwf repository), when the lab
+    # names one: its PSI, the MCPTT ID with which it affiliates on behalf of the TETRA MSs (TS 100 392-19-1 clause 9.2.1,
+    # a group member, NOTE 5), and its TETRA identities.
+    iwf_source = source.get("iwf")
+    iwf_psi = f"sip:{iwf_source['psi_user']}@{domain}" if iwf_source else ""
+    iwf_mcptt_id = f"sip:{iwf_source['mcptt_user']}@{domain}" if iwf_source else ""
+    # The IWF's MCData ID (TS 29.582 clause 8.3.2.6), distinct from its MCPTT ID as every user's are.
+    iwf_mcdata_id = f"sip:{iwf_source['mcptt_user']}.mcdata@{domain}" if iwf_source else ""
+    # A group controlled by the TETRA system (TS 100 392-19-1 clause 9.2.2), owned by the IWF: the MC system knows it
+    # as an interworking group whose controller is the IWF (TS 23.283 clause 10.1.2.4).
+    tetra_group = (
+        f"sip:{iwf_source['tetra_group']['user']}@{domain}" if iwf_source and "tetra_group" in iwf_source else ""
+    )
+    # A chat group of the MC system (TS 24.379 clause 10.1.2) that a TETRA GSSI is mapped to (TS 100 392-19-1 clause
+    # 9.3.1.2.2): the IWF joins it for the MSs that attach.
+    chat_group = (
+        f"sip:{iwf_source['chat_group']['user']}@{domain}" if iwf_source and "chat_group" in iwf_source else ""
+    )
+    # A chat group controlled by the TETRA system, owned by the IWF like tetra_group (TS 29.379 clause 10.2.3).
+    tetra_chat_group = (
+        f"sip:{iwf_source['tetra_chat_group']['user']}@{domain}"
+        if iwf_source and "tetra_chat_group" in iwf_source
+        else ""
+    )
+    # TS 29.379 clause 6.8.1.4 and TS 33.180 clause 5.5: the SPK the IWF and the MCPTT servers share, provisioned
+    # directly; its SPK-ID carries purpose tag 3.
+    iwf_spk = (
+        {"id": (3 << 28) | secrets.randbelow(1 << 28), "key": secrets.token_hex(16), "rand": secrets.token_hex(16)}
+        if iwf_source
+        else None
+    )
+    # TS 29.582 clauses 4.5 and 6.6.1: the SPK the IWF and the MCData server share; the IWF opens what it receives by
+    # the key ID, so its SPK-ID differs from the MCPTT one.
+    iwf_mcdata_spk = None
+    while iwf_source and (iwf_mcdata_spk is None or iwf_mcdata_spk["id"] == iwf_spk["id"]):
+        iwf_mcdata_spk = {
+            "id": (3 << 28) | secrets.randbelow(1 << 28), "key": secrets.token_hex(16), "rand": secrets.token_hex(16)
+        }
     endpoints = {function: f"https://{function}:8443" for function in ("idms", "gms", "cms", "lms", "kms")}
     # <MCDataContentServerURI>: the media storage function (TS 24.282 clause 10.2.2.1).
     # Clients and file URLs use the HTTP proxy (TS 24.482 annex A); the servers reach
@@ -520,7 +741,8 @@ def main():
             "sip_uri": f"sip:{source_user['username']}@{domain}",
             "sip_password": secrets.token_hex(20),
             "client_id": f"urn:uuid:{uuid.uuid4()}",
-            "groups": [group],
+            "groups": [group]
+            + [extra for extra in (tetra_group, chat_group, tetra_chat_group) if extra],
         }
         for source_user in source["users"]
     ]
@@ -556,8 +778,10 @@ def main():
         if "private_call" in entry:
             policy = dict(entry["private_call"])
             policy["targets"] = [f"sip:{name}@{domain}" for name in policy.get("targets", [])]
-            if "incoming_from" in policy:
-                policy["incoming_from"] = [f"sip:{name}@{domain}" for name in policy["incoming_from"]]
+            # TS 24.379 clauses 6.3.3.1.13.1 and 6.3.3.1.13.2: the recipients of emergency private calls and alerts.
+            for listed in ("incoming_from", "emergency_recipients", "alert_recipients"):
+                if listed in policy:
+                    policy[listed] = [f"sip:{name}@{domain}" for name in policy[listed]]
             user["private_call"] = policy
         if "adhoc_call" in entry:
             user["adhoc_call"] = dict(entry["adhoc_call"])
@@ -597,22 +821,162 @@ def main():
                     "3gpp:mc:ptt_key_management_service",
                 ),
             )
-        ],
+        ]
+        # TS 23.283 clause 10.9.1: the IWF's key management client, keyed as its PSI and for the MC identities it
+        # serves (its own MCPTT and MCData IDs, and the TETRA MSs'), with both key management scopes.
+        + (
+            [
+                {
+                    "client_id": "iwf-key",
+                    "secret": secrets.token_hex(24),
+                    "identity": iwf_psi,
+                    "scope": "3gpp:mc:ptt_key_management_service 3gpp:mc:data_key_management_service",
+                    "served_identities": [iwf_mcptt_id, iwf_mcdata_id]
+                    + [
+                        identity
+                        for issi in iwf_source["tetra"]["issis"]
+                        for identity in (f"sip:tetra-{issi}@{domain}", f"sip:tetra-{issi}.mcdata@{domain}")
+                    ],
+                }
+            ]
+            if iwf_source
+            else []
+        ),
         "token_ttl_seconds": source["token_ttl_seconds"],
-        "users": users,
+        # The IWF's MCPTT ID is a user of the MC system (TS 100 392-19-1 clause 9.2.1 NOTE 5: a group member); no client
+        # signs in with it.
+        "users": users
+        + (
+            [
+                {
+                    "username": iwf_source["mcptt_user"],
+                    "password": secrets.token_hex(20),
+                    "mc_id": f"sip:{iwf_source['mcptt_user']}.mc@{domain}",
+                    "mcptt_id": iwf_mcptt_id,
+                    # Its MCData ID too (TS 29.582 clause 8.3.2.6): it affiliates on behalf of the MSs on both planes.
+                    "mcdata_id": iwf_mcdata_id,
+                    "sip_uri": iwf_mcptt_id,
+                    "sip_password": secrets.token_hex(20),
+                    "client_id": f"urn:uuid:{uuid.uuid4()}",
+                    "groups": [group] + ([chat_group] if chat_group else []),
+                }
+            ]
+            # The MC identities of the TETRA MSs (TS 100 392-19-1 clause 8.2.1): users of the MC system with a
+            # profile for their calls, not group members (clause 9.2.1 NOTE 5: the IWF affiliates on their behalf).
+            + [
+                {
+                    "username": f"tetra-{issi}",
+                    "password": secrets.token_hex(20),
+                    "mc_id": f"sip:tetra-{issi}.mc@{domain}",
+                    "mcptt_id": f"sip:tetra-{issi}@{domain}",
+                    "sip_uri": f"sip:tetra-{issi}@{domain}",
+                    "sip_password": secrets.token_hex(20),
+                    "client_id": f"urn:uuid:{uuid.uuid4()}",
+                    "groups": [],
+                    # Their MCData ID and SDS right (TS 24.282 clause 9.2.2.3.1 step 7a): an MS's SDS through the IWF
+                    # (TS 100 392-19-1 clause 13.2.3).
+                    "mcdata_id": f"sip:tetra-{issi}.mcdata@{domain}",
+                    "mcdata": {"transmit_data": True},
+                    # Their emergency rights (TS 24.379 clause 6.3.3.1.13.2): a TETRA emergency call becomes an MCPTT
+                    # emergency group call (TS 29.379 clause 6.4.1.1).
+                    **(
+                        {"group_call": dict(iwf_source["tetra"]["group_call"])}
+                        if "group_call" in iwf_source["tetra"]
+                        else {}
+                    ),
+                }
+                for issi in iwf_source["tetra"]["issis"]
+            ]
+            if iwf_source
+            else []
+        ),
         "groups": [
             {
                 "id": group,
-                "members": [source_user["mcptt_id"] for source_user in users],
+                "members": [source_user["mcptt_id"] for source_user in users] + ([iwf_mcptt_id] if iwf_source else []),
                 "protect_media": False,
-                "protect_floor": False,
+                # With an IWF: floor control protected (<protect-floor-control-signalling>), under the clients' CSKs and,
+                # towards the IWF, the SPK (TS 29.380 clause 13.3.2, TS 33.180 clauses 9.4.2 and 9.4.5).
+                "protect_floor": bool(iwf_source),
+                # With an IWF: <allow-MCPTT-emergency-call> for every member (TS 24.481 clause 7.2.12.1), for the
+                # emergency calls of the TETRA MSs and of the MC users towards them (TS 100 392-19-1 clause 4.4).
+                **({"allow_emergency_call": True} if iwf_source else {}),
+                # With an IWF: <allow-MCPTT-emergency-alert> (TS 24.481 clause 7.2.12.1), for the alerts of the TETRA
+                # MSs (TS 29.379 clause 12.1.1).
+                **({"allow_emergency_alert": True} if iwf_source else {}),
                 "mcdata": {
-                    "members": [source_user["mcdata_id"] for source_user in users],
+                    # With an IWF: its MCData ID, which affiliates on behalf of the MSs (TS 29.582 clause 8.3.2.6).
+                    "members": [source_user["mcdata_id"] for source_user in users]
+                    + ([iwf_mcdata_id] if iwf_source else []),
                     "sds_supported": True,
                     "allow_sds": True,
+                    # With an IWF: <mcdata-allow-transmit-data-in-this-group> for every member (TS 24.481 clause 7.2.4.2),
+                    # for the group SDS between the MSs and the MCData users (TS 100 392-19-1 clause 13.2).
+                    **({"transmit_all": True} if iwf_source else {}),
+                    # With an IWF: Enhanced Status (TS 24.282 clause 14.2), whose operational value ids are the TETRA
+                    # pre-coded statuses (TS 100 392-19-1 clause 13.4.4).
+                    **(IWF_ENHANCED_STATUS if iwf_source else {}),
                 },
             }
-        ],
+        ]
+        + (
+            [
+                {
+                    "id": tetra_group,
+                    "members": [source_user["mcptt_id"] for source_user in users],
+                    "protect_media": False,
+                    "protect_floor": False,
+                    # As the IWF's own document states it (<allow-MCPTT-emergency-call>, <allow-MCPTT-emergency-alert>).
+                    "allow_emergency_call": True,
+                    "allow_emergency_alert": True,
+                    # Its MCData group, which the IWF owns too (TS 29.582 clause 8.3.3): the members and the Enhanced
+                    # Status values the clients read.
+                    "mcdata": {
+                        "members": [source_user["mcdata_id"] for source_user in users],
+                        "sds_supported": True,
+                        "allow_sds": True,
+                        "transmit_all": True,
+                        "allow_emergency_alert": True,
+                        **IWF_ENHANCED_STATUS,
+                    },
+                }
+            ]
+            if tetra_group
+            else []
+        )
+        + (
+            [
+                {
+                    "id": chat_group,
+                    "type": "chat",
+                    # The IWF's MCPTT ID joins on behalf of the MSs (TS 100 392-19-1 clause 9.3.1.2.2 NOTE 2).
+                    "members": [source_user["mcptt_id"] for source_user in users] + [iwf_mcptt_id],
+                    "protect_media": False,
+                    "protect_floor": False,
+                    # A short inactivity timer (TS 24.379 T4), so the lab sees the release and the IWF's join again.
+                    "call_policy": {"inactivity_timeout_ms": 20000},
+                    # <allow-MCPTT-emergency-call> for every member: the chat group's emergency calls with TETRA MSs.
+                    "allow_emergency_call": True,
+                }
+            ]
+            if chat_group
+            else []
+        )
+        + (
+            [
+                {
+                    "id": tetra_chat_group,
+                    "type": "chat",
+                    "members": [source_user["mcptt_id"] for source_user in users],
+                    "protect_media": False,
+                    "protect_floor": False,
+                    # As the IWF's own document states it (<allow-MCPTT-emergency-call>).
+                    "allow_emergency_call": True,
+                }
+            ]
+            if tetra_chat_group
+            else []
+        ),
         "endpoints": {
             **endpoints,
             "msgstore_internal": message_store,
@@ -624,6 +988,14 @@ def main():
         # TS 24.482 annex A.2.1.3: the home HTTP proxy of the MCData content server and message store.
         "http_proxy": TRUSTED_HTTP_PROXY,
     }
+    if iwf_source:
+        # A protected group (the IWF lab's floor control, TS 29.380 clause 13.3.2) needs the agreed key parameter
+        # profile at the GMS, as tools/prepare-prearranged-test.py sets up a protected lab.
+        site["security"] = {
+            "key_parameter_profile": {
+                "message_type": 10, "algorithm": 1, "key_parameters_iei": 0x79, "encrypted_payload_iei": 0x78
+            }
+        }
     save("site.json", site)
     save(
         "http-proxy.json",
@@ -761,6 +1133,11 @@ TLS_CA = "/config/tls/ca.crt";
                     },
                 )
             )
+            # TS 23.283 IWF-1: the IWF is a peer of the MCPTT servers, trusted by its address (TS 29.379 clause 4.1).
+            if iwf_source:
+                interworking_peer(cfg["mcptt"], iwf_psi, iwf_spk, iwf_mcptt_id,
+                                  [f"sip:tetra-{issi}@{domain}" for issi in iwf_source["tetra"]["issis"]],
+                                  [owned for owned in (tetra_group, tetra_chat_group) if owned])
         else:
             user = users[[source_user["role"] for source_user in source["users"]].index(role)]
             cfg["sip"].update(identity=user["sip_uri"], username=user["username"], password=user["sip_password"])
@@ -784,6 +1161,12 @@ TLS_CA = "/config/tls/ca.crt";
                     "client_id": user["client_id"],
                     "service_uri": service,
                     "group_id": group,
+                    # The interworking chat group may be selected as well (mcx-client "group").
+                    **(
+                        {"allowed_groups": [group] + [extra for extra in (chat_group, tetra_chat_group) if extra]}
+                        if chat_group or tetra_chat_group
+                        else {}
+                    ),
                     # TS 24.484 clause 8.2.1A: the MCSUEID of the UE configuration document's XCAP URI.
                     "ue_instance_id": user["ues"][0],
                 },
@@ -803,6 +1186,10 @@ TLS_CA = "/config/tls/ca.crt";
                     "user_id": user["mcdata_id"],
                     "service_uri": mcdata_service,
                     "group_id": group,
+                    # The MCData group of the group the IWF controls (TS 29.582 clause 8.3.3), affiliated too.
+                    **({"groups": [tetra_group]} if tetra_group else {}),
+                    # The IWF's LIP application (TS 100 392-19-1 clauses 13.4.2, 13.4.5), Application ID 5.
+                    **({"applications": [5]} if iwf_source else {}),
                     "fd": {"auto_receive_bytes": 0},
                     "ipconn": {
                         "address": f"10.77.0.{[source_user['role'] for source_user in source['users']].index(role) + 1}"
@@ -834,8 +1221,73 @@ TLS_CA = "/config/tls/ca.crt";
             )
             if user["username"] in isims:
                 cfg["trusted_core"] = "pcscf"
+            # TS 24.379 clause 6.2.8.1.1 (with annex F.3): the location an emergency alert carries, when the lab
+            # gives the user one.
+            source_entry = source["users"][[source_user["role"] for source_user in source["users"]].index(role)]
+            if "emergency_location" in source_entry:
+                cfg["mcptt"]["emergency_location"] = dict(source_entry["emergency_location"])
+            if iwf_source:
+                # The service configuration enables signalling protection when it names none (TS 24.379 clause
+                # 6.6.2.3.1), so the client provisions its keys at sign-in (TS 33.180 clause 5.3.3), as tutorial 3
+                # sets it up; the groups stay unprotected.
+                cfg["security"] = {
+                    "kms_uri": endpoints["kms"],
+                    "key_parameter_profile": {
+                        "message_type": 10,
+                        "algorithm": 1,
+                        "key_parameters_iei": 0x79,
+                        "encrypted_payload_iei": 0x78,
+                    },
+                }
         save(f"{role}.json", cfg)
         (ROOT / "artifacts" / role).mkdir(parents=True, exist_ok=True)
+    if iwf_source:
+        # With the clients keyed (above), the MC servers need their own key management clients to take the clients'
+        # CSKs (TS 33.180 clauses 5.3.3 and 5.3.2), as tools/prepare-prearranged-test.py sets up a protected lab.
+        for name, identity in (("mcptt-server", service), ("mcdata-server", mcdata_service)):
+            path = out / f"{name}.json"
+            if not path.exists():
+                continue
+            server_cfg = json.loads(path.read_text())
+            entry = next(client for client in site["key_clients"] if client["identity"] == identity)
+            server_cfg.setdefault("common", {})["kms"] = endpoints["kms"]
+            server_cfg["security"] = {
+                "kms_uri": endpoints["kms"],
+                "gms_uri": endpoints["gms"] + "/xcap-root/org.openmobilealliance.groups",
+                "key_parameter_profile": {
+                    "message_type": 10,
+                    "algorithm": 1,
+                    "key_parameters_iei": 0x79,
+                    "encrypted_payload_iei": 0x78,
+                },
+                "key_client": {"client_id": entry["client_id"], "secret": entry["secret"], "scope": entry["scope"]},
+            }
+            # TS 23.283 IWF-2: the IWF is a peer of the MCData server too, with an SPK of its own (TS 29.582 clauses 4.5
+            # and 6.6.1); the MCData group of the group it controls is owned by it as well (clause 8.3.3).
+            if name == "mcdata-server":
+                interworking_peer(server_cfg["mcdata"], iwf_psi, iwf_mcdata_spk, iwf_mcdata_id,
+                                  [f"sip:tetra-{issi}.mcdata@{domain}" for issi in iwf_source["tetra"]["issis"]],
+                                  [tetra_group] if tetra_group else [])
+            save(f"{name}.json", server_cfg)
+        iwf_cfg = iwf_config(
+            iwf_source, iwf_psi, iwf_mcptt_id, iwf_mcdata_id, service, group, domain, next(iter(servers)), iwf_spk,
+            tetra_group, [source_user["mcptt_id"] for source_user in users], chat_group, tetra_chat_group,
+            mcdata_service, {source_user["mcptt_id"]: source_user["mcdata_id"] for source_user in users},
+            iwf_mcdata_spk,
+        )
+        # TS 33.180 clause 5.3.3: the IWF's key management client (above) at the KMS and IdMS.
+        entry = next(client for client in site["key_clients"] if client["identity"] == iwf_psi)
+        iwf_cfg["security"] = {
+            "kms_uri": endpoints["kms"],
+            "issuer": endpoints["idms"],
+            "key_client": {"client_id": entry["client_id"], "secret": entry["secret"], "scope": entry["scope"]},
+            "key_parameter_profile": {
+                "message_type": 10, "algorithm": 1, "key_parameters_iei": 0x79, "encrypted_payload_iei": 0x78
+            },
+            # TS 33.180 clause 5.7: the GMS that signs the GKTP documents of the groups' GMKs.
+            "gms_uri": endpoints["gms"] + "/xcap-root/org.openmobilealliance.groups",
+        }
+        save("iwf.json", iwf_cfg)
     # The MCVideo server: the openmcx-mcvideo-server executable, on the same core as the
     # MCPTT server, with the MCVideo service profile
     # It has no

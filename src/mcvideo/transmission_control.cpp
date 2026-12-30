@@ -313,7 +313,7 @@ void McvideoServer::transmission_request(Leg &leg, const std::shared_ptr<Session
   if (!leg.function_link) leg.transmission_request = packet.fields;
   // A constituent group's participant stands for its members (its non-controlling function checks them).
   if (!session->private_call && !session->adhoc && !leg.function_link &&
-      !member(group_profile(session->group), leg.user) && !regroup_participant(session->group, leg.user)) {
+      !member(group_profile(session->group), leg.user) && !call_participant(session->group, leg.user)) {
     disconnect_user(leg.user, session);
     return;
   }

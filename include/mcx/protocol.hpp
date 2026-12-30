@@ -701,6 +701,8 @@ struct Affiliation {
 struct GroupAffiliation {
   std::string group_id, user_id, publication_id;
   std::vector<std::string> clients;
+  // In a notification (clause 9.2.2.3.5 step 3), the "expires" of the clients (Unix seconds); 0: none written.
+  std::int64_t expires = 0;
   // MCVideo (urn:3gpp:ns:mcvideoPresInfo:1.0) or MCData (TS 24.282 clause 8.4.1, urn:3gpp:ns:mcdataPresInfo:1.0)
   // instead of MCPTT (urn:3gpp:ns:mcpttPresInfo:1.0).
   bool mcvideo = false, mcdata = false;
@@ -1029,6 +1031,11 @@ std::string group_affiliation_xml(const GroupAffiliation &affiliation);
 // PIDF: its "entity", its one <tuple> with its "id" and the "client" of each <affiliation>, and its <p-id>. A per-user
 // document (an <affiliation> with no "client") is refused.
 GroupAffiliation parse_group_affiliation(std::string_view xml);
+//------------------------------------------------------------------------------
+// TS 24.379 clause 9.3.2.2 (TS 24.281 clause 8.3.2.2, TS 24.282 clause 8.4.2.2) with RFC 4661: whether an
+// application/simple-filter+xml body restricts a subscription to affiliation status: its namespace bindings name the
+// affiliation namespace of an MC service (a functional alias status filter names another one).
+bool affiliation_status_filter(std::string_view xml);
 //------------------------------------------------------------------------------
 // TS 24.379 clause 7.2.3 with clause 7.4.1.2.2: writes the application/poc-settings+xml of a client.
 std::string poc_settings_xml(std::string_view client_id, unsigned profile_index = 0);

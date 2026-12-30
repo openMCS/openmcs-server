@@ -1312,6 +1312,9 @@ SipResponse McServer::relay_subscription(const SipMessage &message, const User &
   relay->client_dialog = message.dialog_id;
   relay->alias = alias;
   auto headers = relayed_to(target.peer, relayed_headers(message.headers));
+  // The service's ICSI asserted, which the controlling function asks for (TS 24.379 clause 10.1.3.4.1 step 1, TS 29.379
+  // clause 10.3.3.1), where the client's request has it only in P-Preferred-Service.
+  if (get_header(message.headers, "P-Asserted-Service").empty()) headers.push_back({"P-Asserted-Service", svc_.icsi});
   headers.push_back({"Accept", std::string(get_header(message.headers, "Accept"))});
   // TS 24.281 clause 9.2.3.3 step 6 (TS 24.379 clause 10.1.3.3 step 6): a Record-Route with this function's address.
   headers.push_back({"Record-Route", "<" + sip_.contact_target() + ";lr>"});

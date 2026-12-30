@@ -333,13 +333,13 @@ bool McServer::has_leg(const Session &session, const std::string &id) const {
 
 //------------------------------------------------------------------------------
 // Helper: register the leg under its dialog and add the dialog to its session. A partner's user who takes part in a
-// regroup directly becomes one of the members, who may have the floor.
+// regroup directly, or an interworking function's in a group call, becomes one of the members, who may have the floor.
 void McServer::add_leg(const std::shared_ptr<Leg> &leg) {
   legs_[leg->dialog] = leg;
   auto &session = *leg->session;
   session.dialogs.insert(leg->dialog);
   if (session.private_call || session.adhoc || leg->function_link || !session.arbitrator ||
-      !regroup_participant(session.group, leg->user))
+      !call_participant(session.group, leg->user))
     return;
   if (std::find(session.members.begin(), session.members.end(), leg->user) == session.members.end())
     session.members.push_back(leg->user);

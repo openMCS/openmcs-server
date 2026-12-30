@@ -943,7 +943,7 @@ void McServer::invite_private_target(const std::shared_ptr<Session> &session, co
                 // A malformed info body carries no Replaces value.
               }
             }
-        if (response.status_code < 300) return;
+        if (response.status_code < 300 || (from_peer && renegotiate_commencement(session, target, response))) return;
         session->failure_status = response.status_code;
         session->failure_from_peer = from_peer;
         session->failure_warning = std::string(get_header(response.headers, "Warning"));
@@ -954,6 +954,37 @@ void McServer::invite_private_target(const std::shared_ptr<Session> &session, co
   add_leg(leg);
   event("private_call_invite",
         {{"user_id", target}, {"session_uri", session->uri}, {"first_to_answer", session->first_to_answer}});
+}
+
+//------------------------------------------------------------------------------
+// TS 100 392-19-1 clause 11.3.4.2 (RFC 5373 section 4.4): the called user, behind an interworking function, asks for the
+// other commencement mode with a 403 "Automatic answer forbidden" or "Manual answer forbidden": it is invited once more
+// with that Answer-Mode, the caller's setup waiting for it. Returns false for any other response.
+bool McServer::renegotiate_commencement(const std::shared_ptr<Session> &session, const std::string &target,
+                                        const SipResponse &response) {
+  if (response.status_code != 403 || session->commencement_renegotiated || session->first_to_answer ||
+      !session->ambient.empty())
+    return false;
+  std::string reason = response.reason;
+  for (auto &character : reason) character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+  const std::string mode = reason == "automatic answer forbidden" ? "Manual"
+                           : reason == "manual answer forbidden"  ? "Auto"
+                                                                  : "";
+  if (mode.empty()) return false;
+  session->commencement_renegotiated = true;
+  session->invitation_deferred = true;
+  std::erase_if(session->answer_headers, [](const SipHeader &header) {
+    return header.name == "Answer-Mode" || header.name == "Priv-Answer-Mode";
+  });
+  session->answer_headers.push_back({"Answer-Mode", mode});
+  event("private_call_renegotiated", {{"session_uri", session->uri}, {"user_id", target}, {"answer_mode", mode}});
+  schedule([this, session, target] {
+    if (!current_session(session)) return;
+    session->invitation_deferred = false;
+    invite_private_target(session, target);
+    complete_setup(session);
+  });
+  return true;
 }
 
 //------------------------------------------------------------------------------

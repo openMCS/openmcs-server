@@ -217,7 +217,8 @@ std::optional<SipResponse> DataServer::sds_group(const User &sender, mcdata::Inf
   const auto found = group_document(group);
   if (!found) return reject(404, unknown_group(group), sender.id, request.c_str());
   const auto &document = *found;
-  if (const auto refusal = features::group_sds_refusal(document, sender.id, size, affiliated(sender.id, group), false)) {
+  if (const auto refusal = features::group_sds_refusal(document, group_speaker(sender, group), size,
+                                                       affiliated(sender.id, group), false)) {
     // Step 6 h) ii): the sender is told of the regroup again.
     if (std::string_view(refusal->warning).starts_with("148"))
       if (const auto by = regrouped_by_.find(group); by != regrouped_by_.end())
@@ -548,7 +549,8 @@ SipResponse DataServer::notification(const SipMessage &request, const User &noti
     // TS 24.282 clause 12.2.3 step 15b.
     const auto document = group_document(info.calling_group);
     if (!document) return reject(404, unknown_group(info.calling_group), notifier.id, "notification");
-    if (!listed(document->value("mcdata", Json::object()).value("members", Json::array()), notifier.id))
+    if (!listed(document->value("mcdata", Json::object()).value("members", Json::array()),
+                group_speaker(notifier, info.calling_group)))
       return reject(403, "116 user is not part of the MCData group", notifier.id, "notification");
   }
 

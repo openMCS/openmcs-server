@@ -66,6 +66,9 @@ SipResponse DataServer::message_from(const SipMessage &sip_request, User &user) 
       return emergency_alert(sip_request, user, alert_info);
     }
   }
+  // TS 29.582 clause 17.4.1.1: a "SIP MESSAGE request for Interworking Security Data for originating participating MCData
+  // function", told by its interworking-data body.
+  if (part(sip_request, mcdata::interworking_data_mime)) return security_data(sip_request, user);
   if (parsed_info && parsed_info->request_type == "ad-hoc-group-determination") {
     // TS 24.282 clauses 24.3.7.2 and 24.4.7.2: a "SIP MESSAGE request for ad hoc group determination", passed on by a
     // participating function to its controlling function.

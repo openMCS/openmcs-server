@@ -12,6 +12,7 @@
 #endif
 #include "parts/peer_registration.hpp"
 #include "parts/peers.hpp"
+#include "parts/served_users.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -298,6 +299,16 @@ public:
     else
       user.groups.erase(group);
     calls.push_back((affiliated ? "affiliated " : "deaffiliated ") + id + " " + group);
+  }
+
+  struct Notify {
+    std::string dialog, state, pidf;
+  };
+
+  std::vector<Notify> notified;
+
+  void registration_notify(const std::string &dialog, const std::string &state, const std::string &pidf) override {
+    notified.push_back({dialog, state, pidf});
   }
 };
 
@@ -610,6 +621,108 @@ void Clause_8_3_2_6_McdataPublish() {
   message.parts.front() = {mcptt_service.info_mime, mcptt_info_xml(mcptt)};
   assert(fixture.service.receive(message, "part").status_code == 400);
 }
+
+//------------------------------------------------------------------------------
+// A peer's SUBSCRIBE to bob's affiliation status in group-1 (TS 24.379 clause 9.2.2.3.4), as an IWF sends it (TS 29.379
+// clause 9.2.1.2.7).
+SipMessage peer_subscribe(const std::string &expires, const std::string &dialog,
+                          const std::string &urn = "urn:3gpp:ns:mcpttPresInfo:1.0") {
+  SipMessage message;
+  message.method = "SUBSCRIBE";
+  message.dialog_id = dialog;
+  message.headers = {{"Event", "presence"}, {"P-Asserted-Service", mcptt_service.icsi}};
+  if (!expires.empty()) message.headers.push_back({"Expires", expires});
+  McpttInfo info;
+  info.request_uri = "group-1";
+  info.calling_user = "sip:bob@mcx.example";
+  message.parts = {
+      {mcptt_service.info_mime, mcptt_info_xml(info)},
+      {std::string(simple_filter_mime),
+       "<filter-set xmlns=\"urn:ietf:params:xml:ns:simple-filter\"><ns-bindings><ns-binding prefix=\"p\" "
+       "urn=\"" +
+           urn +
+           "\"/></ns-bindings><filter id=\"1\"><what><include>"
+           "//pidf:presence/pidf:tuple[@id=&quot;sip:bob@mcx.example&quot;]</include></what></filter></filter-set>"}};
+  return message;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clauses 9.2.2.3.4 and 9.2.2.3.5: the checks of a peer's subscription; a NOTIFY at once, one with the p-id
+// after each PUBLISH, one for a change without a PUBLISH, and a last one when the subscription ends; a functional
+// alias's filter is another procedure's.
+void Clause_9_2_2_3_4_Subscribe() {
+  Fixture fixture;
+  EventLog events;
+  const std::string bob = "sip:bob@mcx.example", most = "4294967295";
+  auto &notified = fixture.host.notified;
+  assert(!fixture.service.subscribe(peer_subscribe(most, "d1", "urn:3gpp:ns:mcpttPresInfoFA:1.0"), "part"));
+  assert(!fixture.service.subscribe(SipMessage{}, "part"));
+  assert(fixture.service.subscribe(peer_subscribe(most, "d1"), "part")->status_code == 403); // no such group
+  fixture.host.allowed_groups = {"group-1"};
+  assert(fixture.service.subscribe(peer_subscribe("3600", "d1"), "part")->status_code == 423);
+  auto unasserted = peer_subscribe(most, "d1");
+  std::erase_if(unasserted.headers, [](const SipHeader &header) { return header.name == "P-Asserted-Service"; });
+  assert(fixture.service.subscribe(unasserted, "part")->status_code == 403 && notified.empty());
+  // Accepted: the present status, not affiliated.
+  const auto response = fixture.service.subscribe(peer_subscribe(most, "d1"), "part");
+  assert(response->status_code == 200 && std::string(get_header(response->headers, "Expires")) == most);
+  assert(notified.size() == 1 && notified[0].dialog == "d1" && notified[0].state.starts_with("active"));
+  assert(parse_group_affiliation(notified[0].pidf).clients.empty());
+  // Affiliated by a PUBLISH: the client with "expires", and the p-id.
+  assert(fixture.service.receive(peer_publish("group-1", bob, most, {"client-b"}), "part").status_code == 200);
+  assert(notified.size() == 2);
+  auto document = parse_group_affiliation(notified[1].pidf);
+  assert(document.group_id == "group-1" && document.user_id == bob && !document.publication_id.empty());
+  assert(document.clients == std::vector<std::string>{"client-b"});
+  fixture.host.users.at(bob).expires = 1;
+  // Nothing changed: no NOTIFY; the user lost the group here: one without a p-id.
+  fixture.service.refresh(1);
+  assert(notified.size() == 2);
+  fixture.host.users.at(bob).groups.clear();
+  fixture.service.refresh(2);
+  assert(notified.size() == 3);
+  document = parse_group_affiliation(notified[2].pidf);
+  assert(document.clients.empty() && document.publication_id.empty());
+  // In the dialog: another peer is refused, Expires 0 ends it.
+  auto end = peer_subscribe("0", "d1");
+  end.parts.clear();
+  assert(fixture.service.subscribe(end, "ctl")->status_code == 403);
+  assert(fixture.service.subscribe(end, "part")->status_code == 200);
+  assert(notified.size() == 4 && notified[3].state == "terminated;reason=timeout");
+  assert(!fixture.service.subscription_ended("d1"));
+  // A NOTIFY that failed ended the subscription.
+  assert(fixture.service.subscribe(peer_subscribe(most, "d2"), "part")->status_code == 200);
+  assert(fixture.service.subscription_ended("d2"));
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 9.2.2.3.5 step 3: the "expires" of a notification is an xs:dateTime; a request has none.
+void Clause_9_3_1_2_NotificationExpires() {
+  GroupAffiliation document{"group-1", "sip:bob@mcx.example", "p-1", {"client-b"}};
+  assert(group_affiliation_xml(document).find("expires") == std::string::npos);
+  document.expires = 86400;
+  assert(group_affiliation_xml(document).find("expires=\"1970-01-02T00:00:00Z\"") != std::string::npos);
+  assert(parse_group_affiliation(group_affiliation_xml(document)).clients == document.clients);
+}
+
+//------------------------------------------------------------------------------
+// TS 100 392-19-1 clause 9.2.1 NOTES 3 and 5: a user of an interworking function has the groups its function's own
+// identity is affiliated to, for as long as that lasts, and keeps those of its own affiliations.
+void Clause_9_2_1_VouchedGroups() {
+  ServedUser ms, iwf;
+  ms.groups = {"own"};
+  iwf.groups = {"own", "fire"};
+  vouch_groups(ms, &iwf);
+  assert(ms.groups == std::set<std::string>({"fire", "own"}) && ms.vouched == std::set<std::string>{"fire"});
+  iwf.groups = {"police"};
+  vouch_groups(ms, &iwf);
+  assert(ms.groups == std::set<std::string>({"own", "police"}) && ms.vouched == std::set<std::string>{"police"});
+  vouch_groups(ms, nullptr);
+  assert(ms.groups == std::set<std::string>{"own"} && ms.vouched.empty());
+  const Json entry = {
+      {"host", "10.0.0.2"}, {"service_uri", "sip:iwf@b.example"}, {"group_member", "sip:own@b.example"}};
+  assert(configured_peer("iwf", entry, true).group_member == "sip:own@b.example");
+}
 } // namespace
 
 //------------------------------------------------------------------------------
@@ -640,6 +753,9 @@ int main() {
   RegistrationRefresh();
   Clause_9_2_2_3_3_Receive();
   Clause_9_2_2_3_3_NoLongerMember();
+  Clause_9_2_2_3_4_Subscribe();
+  Clause_9_3_1_2_NotificationExpires();
+  Clause_9_2_1_VouchedGroups();
   Clause_9_2_2_2_6_LeftNoMember();
   Clause_8_3_2_6_McdataPublish();
   Clause_6_3_2_2_5_2_AutomaticCommencement();

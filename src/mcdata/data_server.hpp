@@ -1108,6 +1108,7 @@ class DataServer {
   // At a participating function: the controlling server that manages a regroup, by the regroup's identity.
   std::map<std::string, std::string> regroup_controllers_;
   [[nodiscard]] std::string controller_for(const std::string &group) const;
+  [[nodiscard]] std::string configured_controller(const std::string &group) const;
 
   // ---- Conference event package (conference_event.cpp): TS 24.282 clauses 25.3 and 25.4 ----
   struct ConferenceSubscription {
@@ -1681,6 +1682,7 @@ class DataServer {
   // service_uri and the SPK provisioned for the pair, as the MCPTT server's peers; requests between them go
   // directly, trusted by source address).
   std::string role_ = "both", controller_;
+  std::map<std::string, std::string> group_controllers_; // mcdata.group_controllers: {group: controlling peer}
   PeerMap peers_;
 
   [[nodiscard]] bool participating_only() const { return role_ == "participating"; }
@@ -1735,6 +1737,13 @@ class DataServer {
   [[nodiscard]] std::string request_target(const User &user) const;
   std::vector<SipHeader> request_headers(const User &user, std::vector<SipHeader> headers) const;
   User &peer_served(const std::string &id, const std::string &peer, const std::string &client = {});
+  // TS 100 392-19-1 clause 9.2.1 NOTES 3 and 5: who speaks for a user in a group.
+  const std::string &group_speaker(const User &user, const std::string &group) const;
+  // Interworking Security Data (TS 29.582 clause 17.4, security_data.cpp).
+  SipResponse security_data(const SipMessage &request, const User &sender);
+  SipResponse peer_security_data(const SipMessage &request, const std::string &peer);
+  std::optional<SipResponse> security_data_to_user(const User &target, const mcdata::Info &info,
+                                                   const std::string &data, SipResponseHandler handler);
   [[nodiscard]] PeerUser peer_user(const User &user) const;
   void publish_affiliations();
   void withdraw_affiliations(const User &user);
@@ -1857,6 +1866,7 @@ class DataServer {
     bool deaffiliation_refused(const std::string &id, const std::string &group) override;
     void peer_affiliation(const std::string &id, const std::string &client, const std::string &peer,
                           const std::string &group, bool affiliated) override;
+    void registration_notify(const std::string &dialog, const std::string &state, const std::string &pidf) override;
     // LocationHost (location.cpp).
     [[nodiscard]] Json location_settings() const override;
 

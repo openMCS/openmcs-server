@@ -108,12 +108,24 @@ void McServer::PartsGlue::peer_affiliation(const std::string &id, const std::str
                                            const std::string &group, bool affiliated) {
   auto &user = server_.peer_served(id, peer);
   if (!client.empty()) user.client = client;
+  user.vouched.erase(group); // its own affiliation from now on
   auto groups = user.groups;
   if (affiliated)
     groups.insert(group);
   else
     groups.erase(group);
   if (groups != user.groups) server_.apply_affiliation(user, std::move(groups));
+  // An interworking function's own identity left a group: the users it vouched for left it too.
+  if (!affiliated && server_.peers_.at(peer).group_member == id)
+    for (auto &[sip, other] : server_.users_)
+      if (other.peer == peer && other.vouched.contains(group)) vouch_groups(other, server_.by_id(id));
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 9.2.2.3.5 step 4: the NOTIFY to the peer.
+void McServer::PartsGlue::registration_notify(const std::string &dialog, const std::string &state,
+                                              const std::string &pidf) {
+  server_.sip_.notify(dialog, "presence", state, "application/pidf+xml", pidf);
 }
 
 //------------------------------------------------------------------------------

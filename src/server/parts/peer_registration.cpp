@@ -15,6 +15,7 @@
 #include "mcx/mcdata.hpp"
 #include "request_values.hpp"
 
+#include <algorithm>
 #include <ctime>
 #include <tuple>
 
@@ -183,6 +184,7 @@ void PeerRegistration::publish(const PeerUser &user, bool withdraw, bool refresh
 // Helper: the affiliations published again every <service>.registration_refresh_ms, so that a restarted peer learns
 // them again.
 void PeerRegistration::refresh(std::uint64_t now) {
+  notify_changes();
   const auto period = host_.registration_refresh_ms();
   if (!period || host_.peer_table().empty() || now - last_refresh_ < period) return;
   last_refresh_ = now;
@@ -273,6 +275,133 @@ SipResponse PeerRegistration::receive(const SipMessage &message, const std::stri
                                          {"server", peer},
                                          {"affiliated", affiliated},
                                          {"p_id", document->publication_id}});
+  // Steps 12 and 13 (clause 9.2.2.3.5): the subscribers to the user's status in the group are told, with the p-id.
+  host_.schedule([this, group, id, p_id = document->publication_id] {
+    for (auto &[dialog, subscription] : subscriptions_)
+      if (subscription.group == group && subscription.user == id)
+        notify(dialog, subscription, p_id, "active;expires=" + std::to_string(max_expires_s));
+  });
+  return response;
+}
+
+//------------------------------------------------------------------------------
+// Helper: whether the subscription's user is affiliated to its group, as the peer's user.
+bool PeerRegistration::affiliated(const Subscription &subscription) {
+  const auto user = host_.registration_user_by_id(subscription.user);
+  return user && user->peer == subscription.peer && user->groups.contains(subscription.group);
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 9.2.2.3.5 (TS 24.281 clause 8.2.2.3.5, TS 24.282 clause 8.3.3.5): a NOTIFY with the user's status in
+// the group: the per-group PIDF (clause 9.3.1.2), the user's client with its "expires" while the user is affiliated
+// (step 3), and the p-id when a PUBLISH caused it.
+void PeerRegistration::notify(const std::string &dialog, Subscription &subscription, const std::string &publication_id,
+                              const std::string &state) {
+  subscription.affiliated = affiliated(subscription);
+  GroupAffiliation document;
+  document.group_id = subscription.group;
+  document.user_id = subscription.user;
+  document.publication_id = publication_id;
+  document.mcvideo = service_.service == Service::mcvideo;
+  document.mcdata = service_.service == Service::mcdata;
+  if (subscription.affiliated) {
+    const auto user = host_.registration_user_by_id(subscription.user);
+    document.clients = {user->client};
+    document.expires = user->expires;
+  }
+  try {
+    host_.registration_notify(dialog, state, group_affiliation_xml(document));
+  } catch (const std::exception &error) {
+    event(event_name("peer_affiliation_notify_failed"),
+          {{"user_id", subscription.user}, {"group_id", subscription.group}, {"reason", error.what()}});
+    return;
+  }
+  event(event_name("peer_affiliation_notified"), {{"user_id", subscription.user},
+                                                  {"group_id", subscription.group},
+                                                  {"server", subscription.peer},
+                                                  {"affiliated", subscription.affiliated},
+                                                  {"p_id", publication_id}});
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 9.2.2.3.5: a status that changed without a PUBLISH of the peer (a user no longer a member, for
+// example) is notified too.
+void PeerRegistration::notify_changes() {
+  for (auto &[dialog, subscription] : subscriptions_)
+    if (affiliated(subscription) != subscription.affiliated)
+      notify(dialog, subscription, {}, "active;expires=" + std::to_string(max_expires_s));
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 9.2.2.3.4 (TS 24.281 clause 8.2.2.3.4, TS 24.282 clause 8.3.3.4): the subscription to the affiliation
+// status of the user in <...-calling-user-id> in the group in <...-request-uri>, told from the other presence
+// subscriptions by its filter (clause 9.3.2.2, affiliation_status_filter). 403 without the service's ICSI in
+// P-Asserted-Service, for a group not controlled here and for a user who is no member; 423 with Min-Expires for an
+// Expires between 0 and 4294967295; else 200 and a NOTIFY at once (RFC 6665 section 4.2.1.2). Expires 0 fetches the
+// status, or in the dialog ends the subscription.
+std::optional<SipResponse> PeerRegistration::subscribe(const SipMessage &message, const std::string &peer) {
+  SipResponse response;
+  const auto header = get_header(message.headers, "Expires");
+  const auto expires = parse_expires(header);
+  const auto dialog = message.dialog_id;
+  Subscription subscription;
+  if (const auto held = subscriptions_.find(dialog); held != subscriptions_.end()) {
+    if (held->second.peer != peer) {
+      response.status_code = 403;
+      return response;
+    }
+    subscription = held->second;
+  } else {
+    if (std::none_of(message.parts.begin(), message.parts.end(), [](const BodyPart &part) {
+          return part.content_type == simple_filter_mime && affiliation_status_filter(part.body);
+        }))
+      return std::nullopt;
+    response.status_code = 403;
+    try {
+      std::tie(subscription.group, subscription.user) = info_of(message);
+    } catch (const std::exception &) {
+      return std::nullopt; // no service information: not this procedure
+    }
+    subscription.peer = peer;
+    if (!host_.registration_accepted() || get_header(message.headers, "P-Asserted-Service") != service_.icsi)
+      return response;
+    if (header.empty() || (expires && *expires != 0 && *expires < max_expires_s)) {
+      response.status_code = 423;
+      response.headers = {{"Min-Expires", std::to_string(max_expires_s)}};
+      return response;
+    }
+    const auto admission = subscription.user.empty()
+                               ? GroupAdmission::refused
+                               : host_.registration_group_allowed(subscription.group, subscription.user, peer);
+    if (admission != GroupAdmission::allowed) {
+      if (admission == GroupAdmission::unavailable) response.status_code = 480;
+      event(event_name("peer_affiliation_subscription_refused"), {{"user_id", subscription.user},
+                                                                  {"group_id", subscription.group},
+                                                                  {"server", peer},
+                                                                  {"status", response.status_code}});
+      return response;
+    }
+  }
+  if (!header.empty() && !expires) {
+    response.status_code = 400;
+    return response;
+  }
+  response.status_code = 200;
+  if (expires && *expires == 0) {
+    subscriptions_.erase(dialog);
+    response.headers = {{"Expires", "0"}};
+    host_.schedule(
+        [this, dialog, subscription]() mutable { notify(dialog, subscription, {}, "terminated;reason=timeout"); });
+    return response;
+  }
+  if (subscriptions_.insert_or_assign(dialog, subscription).second)
+    event(event_name("peer_affiliation_subscribed"),
+          {{"user_id", subscription.user}, {"group_id", subscription.group}, {"server", peer}});
+  response.headers = {{"Expires", std::to_string(max_expires_s)}};
+  host_.schedule([this, dialog] {
+    if (const auto held = subscriptions_.find(dialog); held != subscriptions_.end())
+      notify(dialog, held->second, {}, "active;expires=" + std::to_string(max_expires_s));
+  });
   return response;
 }
 

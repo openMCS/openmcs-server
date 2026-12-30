@@ -27,6 +27,7 @@ namespace mcx {
 void McServer::subscription_ended(const std::string &dialog, int status) {
   std::vector<std::string> ended;
   if (affiliation_subscriptions_.erase(dialog)) ended.emplace_back("affiliation");
+  if (peer_registration_.subscription_ended(dialog)) ended.emplace_back("peer_affiliation");
   if (settings_subscriptions_.erase(dialog)) ended.emplace_back("service_settings");
   if (gdd_subscriptions_.erase(dialog)) ended.emplace_back("group_dynamic_data");
   if (alias_subscriptions_.erase(dialog)) ended.emplace_back("functional_alias");
@@ -697,7 +698,7 @@ void McServer::revalidate_group_call(const std::string &group, const std::shared
     if (session->hierarchy.empty()) {
       auto members = policy.at("members").get<std::vector<std::string>>();
       for (const auto &leg : session_legs(*session))
-        if (!leg->function_link && regroup_participant(group, leg->user) &&
+        if (!leg->function_link && call_participant(group, leg->user) &&
             std::find(members.begin(), members.end(), leg->user) == members.end())
           members.push_back(leg->user);
       for (const auto &id : session->members)

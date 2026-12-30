@@ -150,6 +150,7 @@ void DataServer::subscription_ended(const std::string &dialog, int status) {
     }
   if (other_affiliation_subscriptions_.erase(dialog)) ended.push_back("affiliation_of_another_user");
   peer_affiliation_dialogs_.erase(dialog);
+  if (peer_registration_.subscription_ended(dialog)) ended.push_back("affiliation_of_a_peers_user");
   // TS 24.282 clause 8.3.2.10: the subscriber of a forwarded subscription is gone: it ends where it was forwarded to.
   if (const auto relay = subscription_relays_.find(dialog);
       relay != subscription_relays_.end() && relay->second->downstream_dialog == dialog) {

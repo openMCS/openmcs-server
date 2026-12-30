@@ -703,7 +703,8 @@ then reads:
 - `service`: `mcptt` (default) or `mcvideo`; it must match the program (`McServer::configured_service`).
 - `trusted_core`: the SIP core host, the only non-peer source accepted.
 - The service block, named after the service (`mcptt`, `mcvideo`): `service_uri` (the PSI), `role`, `servers` (the
-  peers with their SPKs), `controller`, `group_controllers`, `participating_servers` (a server that controls calls:
+  peers with their SPKs; `group_member` on an interworking function: its own MC service ID, which affiliates on behalf
+  of its users, `vouch_groups`), `controller`, `group_controllers`, `participating_servers` (a server that controls calls:
   {MC service ID: peer} for users served by peers, TS 24.379 clause 10.1.1.4.1.1 NOTE 4),
   `functional_alias_controller`, `regroup_controllers` (peers tried in turn when the controlling function of a
   regroup's preconfigured group answers a creation 480, TS 24.379 / TS 24.281 clauses 16.2.2.2 / 21.2.2.2 p2),

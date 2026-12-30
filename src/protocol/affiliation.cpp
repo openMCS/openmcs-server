@@ -106,7 +106,17 @@ std::string group_affiliation_xml(const GroupAffiliation &affiliation) {
   std::string out = "<?xml version=\"1.0\"?><presence xmlns=\"" + std::string(pidf_ns) + "\" xmlns:mc=\"" + ns +
                     "\" entity=\"" + xml_escape(affiliation.group_id) + "\"><tuple id=\"" +
                     xml_escape(affiliation.user_id) + "\"><status>";
-  for (const auto &client : affiliation.clients) out += "<mc:affiliation client=\"" + xml_escape(client) + "\"/>";
+  std::string expires;
+  if (affiliation.expires > 0) {
+    const auto time = static_cast<std::time_t>(affiliation.expires);
+    std::tm calendar{};
+    gmtime_r(&time, &calendar);
+    char text[32];
+    std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &calendar); // xs:dateTime
+    expires = " expires=\"" + std::string(text) + "\"";
+  }
+  for (const auto &client : affiliation.clients)
+    out += "<mc:affiliation client=\"" + xml_escape(client) + "\"" + expires + "/>";
   out += "</status></tuple>";
   if (!affiliation.publication_id.empty()) out += "<mc:p-id>" + xml_escape(affiliation.publication_id) + "</mc:p-id>";
   out += "</presence>";
@@ -151,6 +161,28 @@ GroupAffiliation parse_group_affiliation(std::string_view xml) {
   if (auto id = unique_child(root, "p-id", affiliation_namespace(affiliation.mcdata, affiliation.mcvideo), false))
     affiliation.publication_id = text(id);
   return affiliation;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 9.3.2.2: the affiliation namespace among the <ns-binding> elements; false for a body that is no
+// filter.
+bool affiliation_status_filter(std::string_view xml) {
+  static constexpr const char *filter_ns = "urn:ietf:params:xml:ns:simple-filter";
+  try {
+    auto doc = document(xml);
+    auto root = xmlDocGetRootElement(doc.get());
+    if (!is(root, "filter-set", filter_ns)) return false;
+    const auto bindings = unique_child(root, "ns-bindings", filter_ns, false);
+    if (!bindings) return false;
+    for (auto node = bindings->children; node; node = node->next)
+      if (is(node, "ns-binding", filter_ns))
+        if (const auto urn = attr(node, "urn");
+            urn == affiliation_ns || urn == mcvideo_affiliation_ns || urn == mcdata_affiliation_ns)
+          return true;
+  } catch (const std::exception &) {
+    // Not a well-formed filter.
+  }
+  return false;
 }
 
 //------------------------------------------------------------------------------

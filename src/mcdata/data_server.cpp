@@ -330,6 +330,16 @@ DataServer::DataServer(Json cfg, bool disable_tls)
     throw std::runtime_error("a participating MCData server needs mcdata.controller");
   if (!controller_.empty() && (!peers_.contains(controller_) || !peers_.at(controller_).controlling))
     throw std::runtime_error("mcdata.controller is not a configured controlling server");
+  group_controllers_ = mcdata.value("group_controllers", std::map<std::string, std::string>{});
+  for (const auto &[group, name] : group_controllers_)
+    if (!peers_.contains(name) || !peers_.at(name).controlling)
+      throw std::runtime_error("mcdata.group_controllers: " + name + " is not a configured controlling server");
+  // TS 24.282 clause 9.2.2.4.1.1 (how the controlling function finds the terminating participating function of a user is
+  // not specified): the peer serving each of these users, known before it passes on anything of theirs.
+  const auto users = configured_peer_users(mcdata.value("participating_servers", Json::object()), peers_);
+  if (!users.empty() && participating_only())
+    throw std::runtime_error("a participating server takes no mcdata.participating_servers");
+  for (const auto &[id, peer] : users) (void)peer_served(id, peer);
   partners_setup(mcdata, disable_tls);
   status_ = {{"sip_transport", disable_tls ? "tcp" : "tls"},
              {"instance_id", random_id()},

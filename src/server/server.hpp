@@ -145,6 +145,9 @@ protected:
     // the first to answer becomes private_request.target and the others are
     // cancelled or released with "not selected for call".
     bool first_to_answer = false, progress_sent = false;
+    // TS 100 392-19-1 clause 11.3.4.2: the callee asked for the other commencement mode and was invited again with it
+    // (once per call).
+    bool commencement_renegotiated = false;
     // MCVideo one-to-one video push or pull (TS 24.281 clauses 13.2 and 12.2): a private call
     // whose <session-type> the callee also receives; the pushing caller, or the
     // pulled callee, is the one that transmits. Empty for any other private call.
@@ -1278,6 +1281,11 @@ protected:
 
   User &authenticated(const SipMessage &message);
   User &peer_requester(const SipMessage &message, const std::string &peer);
+  // TS 100 392-19-1 clause 9.2.1 NOTES 3 and 5: the users of an interworking function (users.cpp).
+  bool interworking_user(const User &user) const;
+  bool interworking_vouched(const std::string &group, const std::string &id);
+  bool call_participant(const std::string &group, const std::string &id);
+  bool interworking_talker(const std::string &leg_user, const std::string &named);
   std::string conference_subscriber(const std::string &dialog) const;
 
   // The user with the MCPTT ID (or MCVideo ID), whether its service authorisation lasts or not.
@@ -1984,6 +1992,8 @@ protected:
   SipResponse private_invite(const SipMessage &message, const User &user, const McpttInfo &info);
 
   void invite_private_target(const std::shared_ptr<Session> &session, const std::string &target);
+  bool renegotiate_commencement(const std::shared_ptr<Session> &session, const std::string &target,
+                                const SipResponse &response);
   void private_call_ringing(const std::shared_ptr<Session> &session);
 
   bool private_resource_priority_allowed(const SipMessage &message, const PriorityState &state,
@@ -2366,6 +2376,7 @@ protected:
     bool deaffiliation_refused(const std::string &id, const std::string &group) override;
     void peer_affiliation(const std::string &id, const std::string &client, const std::string &peer,
                           const std::string &group, bool affiliated) override;
+    void registration_notify(const std::string &dialog, const std::string &state, const std::string &pidf) override;
 
   private:
     McServer &server_;
@@ -2915,6 +2926,10 @@ protected:
   static std::optional<std::uint64_t> refreshed_expires(const SipMessage &message);
   // TS 24.481 clause 7.7: a group member's subscription to the group's GKTP document.
   void key_subscribe(const SipMessage &message, const User &user, SipResponse &response);
+  void add_key_subscription(const SipMessage &message, const User &user, const std::string &group,
+                            SipResponse &response);
+  bool peer_key_subscribe(const SipMessage &message, const std::string &peer, const std::string &event_name,
+                          SipResponse &response);
   // RFC 6665 section 4.2.1.2: a re-SUBSCRIBE in the dialog of a key subscription; false when it is none's.
   bool refresh_key_subscription(const SipMessage &message, const User &user, SipResponse &response);
   void probe_key_subscriptions(const std::string &dialog, const std::string &user, const std::string &group);

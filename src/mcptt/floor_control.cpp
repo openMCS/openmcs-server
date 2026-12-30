@@ -117,8 +117,12 @@ void McpttServer::floor_packet(Leg &leg, const Datagram &datagram) {
   if (leg.function_link) {
     for (auto &field : packet.fields)
       if (field.id == static_cast<unsigned>(FloorFieldId::TrackInfo)) track = read_track_info(field);
-  } else if (!id.empty() && id != leg.user)
-    throw std::runtime_error("floor identity mismatch");
+  } else {
+    // TS 29.380 clause 6.4.4.4 step 1 c): an interworking function names the user it requests the floor for.
+    const bool named = !id.empty() && id != leg.user;
+    if (named && !interworking_talker(leg.user, id)) throw std::runtime_error("floor identity mismatch");
+    if (packet.type == FloorType::Request) leg.link_talker = named ? id : std::string{};
+  }
   // TS 24.380 clause 6.3.4.1: 'G: Initialising' (clause 6.3.4.8) has no procedure for a floor control message from a
   // participant: it is discarded; but the participant interface in 'U: not permitted and initiating' takes a Floor
   // Request (clause 6.3.5.10.5: queued) and a Floor Release (clause 6.3.5.10.7: its Floor Ack above, the queued
@@ -307,9 +311,9 @@ void McpttServer::floor_request(Leg &leg, const std::shared_ptr<Session> &sessio
   // was resolved at setup.
   const bool member_now =
       unprovisioned || leg.function_link ||
-      (session->hierarchy.empty() ? member(policy, leg.user) || regroup_participant(session->group, leg.user)
-                                  : std::find(session->members.begin(), session->members.end(), leg.user) !=
-                                        session->members.end());
+      (session->hierarchy.empty()
+           ? member(policy, leg.user) || call_participant(session->group, leg.user)
+           : std::find(session->members.begin(), session->members.end(), leg.user) != session->members.end());
   if (!member_now) {
     if (auto *requester = by_id(leg.user)) requester->groups.erase(session->group);
     disconnect_user(leg.user, session);

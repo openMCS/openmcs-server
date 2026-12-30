@@ -29,6 +29,18 @@ Affiliation service_affiliation(const ServiceProfile &service, const std::string
 }
 
 //------------------------------------------------------------------------------
+void vouch_groups(ServedUser &user, const ServedUser *member) {
+  std::erase_if(user.vouched, [&](const std::string &group) {
+    if (member && member->groups.contains(group)) return false;
+    user.groups.erase(group);
+    return true;
+  });
+  if (!member) return;
+  for (const auto &group : member->groups)
+    if (user.groups.insert(group).second) user.vouched.insert(group);
+}
+
+//------------------------------------------------------------------------------
 std::string_view affiliation_state_name(AffiliationState state) {
   switch (state) {
   case AffiliationState::affiliating: return "affiliating";

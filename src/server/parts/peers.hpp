@@ -35,6 +35,11 @@ struct ServicePeer {
   std::shared_ptr<ProtectedCall> spk;
   // TS 33.180 clauses 5.5 and 11.1.3: the SPK of the signalling bodies and XML exchanged with the peer (the XPK).
   std::optional<keying::KeyMessage> spk_key;
+  // An interworking function (TS 23.283, TS 29.379): the MC service ID under which it is a member of this system's
+  // groups and affiliates to them on behalf of the users it serves (TS 100 392-19-1 clause 9.2.1 NOTES 3 and 5: the
+  // users need not be members or affiliated themselves). It takes the groups' GMKs too (TS 29.380 clause 13.1). Empty
+  // for an MC server.
+  std::string group_member;
   // The server of a partner MC system (parts/partners.hpp): the partner's domain, empty for a server of this system;
   // this server's media address towards it, when configured; the KMS of its users, when configured (TS 33.180 clause
   // 5.2.8); and what the partner's users may do here.

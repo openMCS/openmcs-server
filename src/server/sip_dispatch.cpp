@@ -286,6 +286,14 @@ bool McServer::peer_request(const SipMessage &message, const std::string &peer, 
   // data (its per-group dynamic data filter tells it from the functional alias status subscription below), or a
   // request in its dialog.
   if (peer_group_dynamic_data_subscribe(message, peer, event_name, response)) return true;
+  // TS 24.379 clause 9.2.2.3.4: a peer's subscription to one of its users' affiliation status in a group.
+  if (message.method == "SUBSCRIBE" && event_name == "presence")
+    if (auto handled = peer_registration_.subscribe(message, peer)) {
+      response = std::move(*handled);
+      return true;
+    }
+  // TS 29.380 clause 13.1: an interworking function's subscription to a group's keys.
+  if (peer_key_subscribe(message, peer, event_name, response)) return true;
   // TS 24.379 clauses 9.2.2.2.4 and 9.2.2.2.10: a subscription to the affiliation status of a user, passed on by the
   // originating participating function, or a request in its dialog.
   if (peer_affiliation_subscribe(message, peer, event_name, response)) return true;
@@ -1267,6 +1275,44 @@ void McServer::key_subscribe(const SipMessage &message, const User &user, SipRes
     response.status_code = 403;
     return;
   }
+  add_key_subscription(message, user, info.request_uri, response);
+}
+
+//------------------------------------------------------------------------------
+// TS 24.481 clause 7.7 with TS 29.380 clause 13.1 ("The GMK and the GMK-ID are distributed to the IWF by the MCPTT
+// GMS per the procedures specified in 3GPP TS 24.481 for distribution of the GMK and GMK-ID to an MCPTT server", which
+// TS 24.481 does not specify): an interworking function subscribes to a group's GKTP document for its own identity
+// (ServicePeer::group_member), a member of the group to whom the GMS encrypts the GMK, at the GMS subscription proxy
+// PSI. It has no access token: the peer is trusted as for its other requests. Returns true when `response` is the
+// answer.
+bool McServer::peer_key_subscribe(const SipMessage &message, const std::string &peer, const std::string &event_name,
+                                  SipResponse &response) {
+  if (message.method != "SUBSCRIBE" || event_name != "xcap-diff" || peers_.at(peer).group_member.empty()) return false;
+  const auto &member = peer_served(peers_.at(peer).group_member, peer);
+  if (refresh_key_subscription(message, member, response)) return true;
+  const auto group = message_info(message, svc_).request_uri;
+  const auto &service = cfg_.at(svc_.name);
+  bool allowed = keys_ && message.request_uri ==
+                              service.value("gms_subscription_psi", service.at("service_uri").get<std::string>());
+  try {
+    allowed = allowed && key_member(group_profile(group), member.id);
+  } catch (const std::exception &) {
+    allowed = false; // no group document
+  }
+  if (!allowed) {
+    response.status_code = 403;
+    return true;
+  }
+  add_key_subscription(message, member, group, response);
+  event("peer_key_subscription", {{"server", peer}, {"user_id", member.id}, {"group_id", group}});
+  return true;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.481 clause 7.7: the resource list and Expires of an authorised subscription to the group's GKTP document, the
+// subscription kept, and its first NOTIFY.
+void McServer::add_key_subscription(const SipMessage &message, const User &user, const std::string &group,
+                                    SipResponse &response) {
   const BodyPart *resources = nullptr;
   for (const auto &part : message.parts)
     if (part.content_type == "application/resource-lists+xml") {
@@ -1274,7 +1320,7 @@ void McServer::key_subscribe(const SipMessage &message, const User &user, SipRes
       resources = &part;
     }
   if (!resources) throw std::runtime_error("missing key resource selector");
-  keying::validate_gktp_resource_list(resources->body, info.request_uri);
+  keying::validate_gktp_resource_list(resources->body, group);
 
   // RFC 3261 section 20.19: a missing or malformed Expires is a bad request (400), as is one above the
   // subscription limit of this server.
@@ -1283,8 +1329,8 @@ void McServer::key_subscribe(const SipMessage &message, const User &user, SipRes
     response.status_code = 400;
     return;
   }
-  probe_key_subscriptions(message.dialog_id, user.id, info.request_uri);
-  key_subscriptions_[message.dialog_id] = {user.id, info.request_uri, message.dialog_id,
+  probe_key_subscriptions(message.dialog_id, user.id, group);
+  key_subscriptions_[message.dialog_id] = {user.id, group, message.dialog_id,
                                            std::time(nullptr) + static_cast<std::int64_t>(*expiry)};
   key_subscriptions_[message.dialog_id].identity_hiding = csk_in_subscribe(message);
   response.headers = {{"Expires", std::to_string(*expiry)}};
@@ -1766,8 +1812,8 @@ void McServer::group_alert_message(const SipMessage &message, User &user, McpttI
       info.client_id == user.client)
     (void)implicitly_affiliate(user, info.request_uri, profile, response, implicit);
   if (info.client_id != user.client || (!user.groups.contains(info.request_uri) && !regrouped_member) ||
-      !member(profile, user.id) || message.request_uri != cfg_.at(svc_.name).at("service_uri").get<std::string>() ||
-      !accepts_mcptt(message)) {
+      (!member(profile, user.id) && !interworking_vouched(info.request_uri, user.id)) ||
+      message.request_uri != cfg_.at(svc_.name).at("service_uri").get<std::string>() || !accepts_mcptt(message)) {
     response.status_code = 403;
     // TS 24.281 clause 11.2.3.1 p1 4)b)i)II) (TS 24.379 clause 12.1.3.1 likewise): an alert by a user not affiliated
     // and not eligible to implicit affiliation is refused with warning 120.
@@ -2330,8 +2376,9 @@ bool McServer::group_call_type_allowed(const User &user, const McpttInfo &info, 
     response.headers = {{"Warning", warning_value(warn(Warning::group_disabled))}};
     return false;
   }
-  // Step 5b: the caller is not in the group's <list> (a partner looks after the members of its constituent groups).
-  if (!member(profile, user.id) && !regroup_participant(info.request_uri, user.id)) {
+  // Step 5b: the caller is not in the group's <list> (a partner looks after the members of its constituent groups, an
+  // interworking function after its users).
+  if (!member(profile, user.id) && !call_participant(info.request_uri, user.id)) {
     response.status_code = 403;
     response.headers = {{"Warning", warning_value(warn(Warning::not_group_member))}};
     return false;

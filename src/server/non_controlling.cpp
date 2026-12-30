@@ -1282,10 +1282,11 @@ void McServer::send_floor_packet(Leg &leg, FloorPacket packet) {
 
 //------------------------------------------------------------------------------
 // TS 24.380 clause 8.2.3.6: the Granted Party's Identity of a Floor Taken: for the floor participant of a
-// non-controlling function, the user behind it that asked for the floor (TS 24.380 clause 6.5.4.2 step 1d).
+// non-controlling function, the user behind it that asked for the floor (TS 24.380 clause 6.5.4.2 step 1d); for that of
+// an interworking function, the user it named in its Floor Request (TS 29.380 clause 6.4.4.4 step 1 c)).
 std::string McServer::floor_party(const Session &session, const std::string &participant) const {
   for (const auto &[dialog, leg] : legs_)
-    if (leg->session.get() == &session && leg->function_link && leg->user == participant && !leg->link_talker.empty())
+    if (leg->session.get() == &session && leg->user == participant && !leg->link_talker.empty())
       return leg->link_talker;
   return participant;
 }

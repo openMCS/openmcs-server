@@ -69,6 +69,7 @@ ServicePeer configured_peer(const std::string &name, const Json &entry, bool dis
   peer.service_uri = entry.at("service_uri");
   peer_keys(peer, name, entry, mcvideo);
   peer.controlling = entry.value("controlling", false);
+  peer.group_member = entry.value("group_member", std::string{});
   return peer;
 }
 

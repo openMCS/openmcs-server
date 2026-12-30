@@ -53,7 +53,44 @@ McServer::User &McServer::peer_requester(const SipMessage &message, const std::s
     throw std::runtime_error("user is served here");
   auto &user = peer_served(id, peer);
   if (!client.empty()) user.client = client;
+  if (interworking_user(user)) vouch_groups(user, by_id(peers_.at(peer).group_member));
   return user;
+}
+
+//------------------------------------------------------------------------------
+// Helper: whether the user is one an interworking function serves (ServicePeer::group_member), not its own identity.
+bool McServer::interworking_user(const User &user) const {
+  const auto peer = peers_.find(user.peer);
+  return peer != peers_.end() && !peer->second.group_member.empty() && peer->second.group_member != user.id;
+}
+
+//------------------------------------------------------------------------------
+// TS 100 392-19-1 clause 9.2.1 NOTE 3: where the IWF affiliates on behalf of its users, the MCPTT system "will need to
+// accept call setup and floor control requests" from users that are not affiliated; NOTE 5: these users need not be
+// members, the IWF's own identity is. Whether the user is vouched for that way in the group: the IWF's identity, whose
+// membership its affiliation checked, is affiliated to it.
+bool McServer::interworking_vouched(const std::string &group, const std::string &id) {
+  const auto *user = by_id(id);
+  if (!user || !interworking_user(*user)) return false;
+  const auto *member = by_id(peers_.at(user->peer).group_member);
+  return member && member->peer == user->peer && member->groups.contains(group);
+}
+
+//------------------------------------------------------------------------------
+// Helper: whether a user who is not in the member list known here may take part in the group's calls: a partner's in a
+// regroup (regroup_participant), or an interworking function's (interworking_vouched).
+bool McServer::call_participant(const std::string &group, const std::string &id) {
+  return regroup_participant(group, id) || interworking_vouched(group, id);
+}
+
+//------------------------------------------------------------------------------
+// TS 29.380 clause 6.4.4.4 step 1 c): on the leg of an interworking function's own identity, a Floor Request names in
+// its User ID the user the function requests the floor for: one that no other server serves.
+bool McServer::interworking_talker(const std::string &leg_user, const std::string &named) {
+  const auto *own = by_id(leg_user);
+  if (!own || own->peer.empty() || peers_.at(own->peer).group_member != leg_user) return false;
+  const auto *user = by_id(named);
+  return !user || user->peer == own->peer;
 }
 
 //------------------------------------------------------------------------------

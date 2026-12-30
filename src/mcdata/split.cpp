@@ -107,7 +107,18 @@ DataServer::User &DataServer::peer_served(const std::string &id, const std::stri
   user->peer = peer;
   if (!client.empty()) user->client = client;
   user->expires = std::time(nullptr) + static_cast<std::time_t>(max_expires_s);
+  // A user of an interworking function: its groups are also those of the function's own identity.
+  if (const auto &member = peers_.at(peer).group_member; !member.empty() && member != id)
+    vouch_groups(*user, by_id(member));
   return *user;
+}
+
+//------------------------------------------------------------------------------
+// TS 100 392-19-1 clause 9.2.1 NOTES 3 and 5 (TS 29.582 clause 9.2.2.2): the group rights of a user are its own, or, for
+// a user of an interworking function vouched for in the group (vouch_groups), those of the function's own identity, the
+// member of the group.
+const std::string &DataServer::group_speaker(const User &user, const std::string &group) const {
+  return user.vouched.contains(group) ? peers_.at(user.peer).group_member : user.id;
 }
 
 //------------------------------------------------------------------------------
@@ -205,6 +216,9 @@ SipResponse DataServer::peer_request(const SipMessage &request, const std::strin
     if (!calling.empty() && !per_group_affiliation(request, calling)) return peer_affiliation_publish(request, peer);
     return peer_registration_.receive(request, peer);
   }
+  // TS 24.282 clause 8.3.3.4: a peer's subscription to one of its users' affiliation status in a group.
+  if (request.method == "SUBSCRIBE" && presence)
+    if (auto handled = peer_registration_.subscribe(request, peer)) return *handled;
   // TS 24.282 clause 22.2.2.3.4: a serving server's subscription to a user's status for an alias (told by its
   // per-user filter), or a SUBSCRIBE in its dialog.
   if (request.method == "SUBSCRIBE" && presence &&
@@ -231,6 +245,9 @@ SipResponse DataServer::peer_request(const SipMessage &request, const std::strin
   // a user served here (message_store.cpp).
   if (request.method == "MESSAGE")
     if (const auto *copy = part(request, mcdata::store_copy_mime)) return peer_store_copy(request, peer, *copy);
+  // TS 29.582 clause 17.4.2.2: Interworking Security Data from an interworking function for a user served here.
+  if (request.method == "MESSAGE" && part(request, mcdata::interworking_data_mime))
+    return peer_security_data(request, peer);
   // TS 24.282 clauses 9.2.2.4.2 step 6 (NOTE 5) and 9.2.2.5.1: a group SDS between the functions of a regroup.
   if (request.method == "MESSAGE")
     if (auto handled = regroup_sds_from_partner(request, named, peer)) return *handled;
@@ -555,6 +572,15 @@ std::optional<SipResponse> DataServer::relay_message(const SipMessage &request, 
 std::string DataServer::controller_for(const std::string &group) const {
   const auto regroup = regroup_controllers_.find(group);
   if (regroup != regroup_controllers_.end() && peers_.contains(regroup->second)) return regroup->second;
+  return configured_controller(group);
+}
+
+//------------------------------------------------------------------------------
+// Helper: the controlling server of a group by the configuration: its own entry in mcdata.group_controllers (an
+// interworking group the IWF owns, TS 29.582 clause 8.3.3), the partner whose system it is homed in, else the
+// controller of every group.
+std::string DataServer::configured_controller(const std::string &group) const {
+  if (const auto owner = group_controllers_.find(group); owner != group_controllers_.end()) return owner->second;
   const auto partner = partner_of(group);
   return partner.empty() ? controller_ : partner;
 }
@@ -1215,11 +1241,10 @@ const PeerMap &DataServer::PartsGlue::peer_table() const { return server_.peers_
 
 //------------------------------------------------------------------------------
 // TS 24.282 clause 8.3.2.6 step 1: the controlling function associated with a group: a partner's server for a group homed
-// there; every other group of a participating function's users is controlled by its controller (mcdata.controller); a
-// combined or controlling server controls its own.
+// there, the owner named in mcdata.group_controllers; every other group of a participating function's users is
+// controlled by its controller (mcdata.controller); a combined or controlling server controls its own.
 std::string DataServer::PartsGlue::registration_group_controller(const std::string &group) {
-  const auto partner = server_.partner_of(group);
-  return partner.empty() ? server_.controller_ : partner;
+  return server_.configured_controller(group);
 }
 
 //------------------------------------------------------------------------------
@@ -1339,13 +1364,25 @@ void DataServer::PartsGlue::peer_affiliation(const std::string &id, const std::s
     }
     return;
   }
+  user.vouched.erase(group); // its own affiliation from now on
   const bool joined = affiliated && !user.groups.contains(group);
   if (affiliated)
     user.groups.insert(group);
   else
     user.groups.erase(group);
+  // An interworking function's own identity left a group: the users it vouched for left it too.
+  if (!affiliated && server_.peers_.at(peer).group_member == id)
+    for (auto &[sip, other] : server_.users_)
+      if (other.peer == peer && other.vouched.contains(group)) vouch_groups(other, &user);
   if (joined)
     server_.pending_.push_back([this, id, group] { server_.group_joined(id, group); });
+}
+
+//------------------------------------------------------------------------------
+// TS 24.282 clause 8.3.3.5: the NOTIFY to the peer.
+void DataServer::PartsGlue::registration_notify(const std::string &dialog, const std::string &state,
+                                                const std::string &pidf) {
+  server_.sip_.notify(dialog, "presence", state, "application/pidf+xml", pidf);
 }
 
 } // namespace mcx

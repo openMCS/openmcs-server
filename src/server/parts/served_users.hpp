@@ -90,6 +90,9 @@ struct ServedUser {
   // `groups`, until the owning server's outcome or its expiration. TS 24.282 clause 8.3.2.2 p4: the MCData group
   // information entries likewise (DataServer::set_groups).
   std::map<std::string, GroupEntry> entries;
+  // Those of `groups` that a user of an interworking function has by the affiliation of the function's own identity
+  // (vouch_groups), not by its own.
+  std::set<std::string> vouched;
   std::optional<keying::KeyMessage> csk;
   // The CSK that the upload of a renewed service authorisation replaced, and until when (Unix seconds) it still opens
   // what is received from the client (replace_csk, receiving_csk); set by the MCData server.
@@ -109,6 +112,13 @@ struct ServedUser {
   // the NOTE: "resources can be allocated over Rx, N5 or N33").
   bool gateway_ue = false;
 };
+
+//------------------------------------------------------------------------------
+// TS 100 392-19-1 clause 9.2.1 NOTES 3 and 5 (TS 29.379 clause 10.1.3.1.1): an interworking function that affiliates
+// under its own identity (member, ServicePeer::group_member; nullptr when nothing is known of it) does so on behalf of
+// the users it serves: such a user is taken as affiliated to the groups the member is affiliated to now, besides those
+// of its own affiliations.
+void vouch_groups(ServedUser &user, const ServedUser *member);
 
 //------------------------------------------------------------------------------
 // TS 33.180 clause 9.2.1.4 ("The MCX Server may decide to update an existing CSK at any time. This may be due to CSK

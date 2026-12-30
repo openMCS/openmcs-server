@@ -398,7 +398,8 @@ bool McServer::validate_priority(const SipMessage &message, const User &user, co
     return false;
   };
   const auto location = message_location(message);
-  if (info.alert == true && !location)
+  // An interworking function includes a location only when it has the user's (TS 29.379 clause 12.1.1 step 9).
+  if (info.alert == true && !location && !interworking_user(user))
     return reject(warn(Warning::function_not_allowed, "emergency alert requires an Emergency location report"));
 
   // Broadcast is a call-setup indication; an alert MESSAGE never carries it. An
@@ -597,9 +598,12 @@ void McServer::apply_priority(const std::string &group, const std::string &user,
   if (info.alert) {
     const auto target = info.originated_by.empty() ? user : info.originated_by;
     if (*info.alert) {
-      if (!location) throw std::runtime_error("missing admitted emergency alert location");
+      // Without one: an interworking function's user (validate_priority).
       state.alerts.insert(target);
-      state.alert_locations[target] = *location;
+      if (location)
+        state.alert_locations[target] = *location;
+      else
+        state.alert_locations.erase(target);
     } else if (info.emergency != true) {
       state.alerts.erase(target);
       state.alert_locations.erase(target);

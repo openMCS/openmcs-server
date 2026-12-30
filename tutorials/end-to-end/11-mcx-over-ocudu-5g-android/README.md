@@ -1,23 +1,23 @@
-# Tutorial 11: MCX over a real 5G cell with an Android phone (OCUDU gNB, OAI 5G core)
+# Tutorial 11: MCX over a real 5G cell with a COTS UE (OCUDU gNB, OAI 5G core)
 
-An Android phone with a programmable SIM card on a real 5G standalone cell, with OpenMCS behind it. The phone registers
-in the 5G core with the card's USIM; the OpenMCS app registers in SIP with **IMS AKA** from the card's ISIM, through a
-**P-CSCF** and with its SIP inside **IPsec ESP**. When the phone calls, the MCPTT server asks the 5G core over **N5** for
-the QoS of mission-critical voice: the phone gets a QoS flow with **5QI 65** on a radio bearer of its own, and the
+A **COTS UE** (commercial off-the-shelf user equipment), here a Motorola Moto G67 with Android and a programmable SIM card,
+on a real 5G standalone cell, with OpenMCS behind it. The UE registers in the 5G core with the card's USIM; the OpenMCS
+app registers in SIP with **IMS AKA** from the card's ISIM, through a **P-CSCF** and with its SIP inside **IPsec ESP**. When the UE calls, the MCPTT server asks the 5G core over **N5** for
+the QoS of mission-critical voice: the UE gets a QoS flow with **5QI 65** on a radio bearer of its own, and the
 speech stays clear when the cell is overloaded.
 
-<p align="center"><img src="images/architecture.svg" width="900" alt="Tutorial 11: the Android phone with its SIM card on the OCUDU gNB; through the UPF of the OAI 5G core it reaches the P-CSCF and the OpenMCS system; the MCPTT server asks the PCF for MCPTT QoS over N5; client-a is the call partner"></p>
-<p align="center"><b>Figure 1: The phone, the 5G cell, the 5G core and the OpenMCS system.</b></p>
+<p align="center"><img src="images/architecture.svg" width="900" alt="Tutorial 11: the COTS UE with its SIM card on the OCUDU gNB; through the UPF of the OAI 5G core it reaches the P-CSCF and the OpenMCS system; the MCPTT server asks the PCF for MCPTT QoS over N5; client-a is the call partner"></p>
+<p align="center"><b>Figure 1: The COTS UE, the 5G cell, the 5G core and the OpenMCS system.</b></p>
 
 <p align="center"><a href="images/setup.jpg"><img src="images/setup.jpg" width="900" alt="The setup on a desk: a mini PC with an OpenMCS sticker, a LibreSDR with four antennas, a Moto G67 with the app in a group call, a SIM card and a USB SIM card reader"></a></p>
-<p align="center"><b>Figure 2: The hardware: the PC with the OpenMCS servers (MCPTT, MCData, MCVideo), the 5G core and the gNB; the SDR; the phone; in front, the SIM card and its reader. The sticker, the label and the picture on the phone's screen (Figure 3) were added to the photo.</b></p>
+<p align="center"><b>Figure 2: The hardware: the PC with the OpenMCS servers (MCPTT, MCData, MCVideo), the 5G core and the gNB; the SDR; the phone; in front, the SIM card and its reader. The sticker, the labels and the picture on the phone's screen (Figure 3) were added to the photo.</b></p>
 
 | Part | What runs |
 |---|---|
-| Phone | the OpenMCS MC Client (Android), with a sysmoISIM-SJA5 card of PLMN 999/70 |
+| COTS UE | Moto G67 with the OpenMCS MC Client (Android) and a sysmoISIM-SJA5 card of PLMN 999/70 |
 | Radio | the [OCUDU](https://gitlab.com/ocudu/ocudu) gNB on a USRP B210 or a clone of it, band n78, 20 MHz |
 | 5G core | [tutorial 3](../03-mcx-over-oai-5g/README.md)'s OAI 5G core, on PLMN 999/70, DNN `mcptt`, default QoS flow with 5QI 69 |
-| MCX | tutorial 3's OpenMCS system, with the P-CSCF; `client-a`, a Linux MC client, is the phone's partner in the group `operations` |
+| MCX | tutorial 3's OpenMCS system, with the P-CSCF; `client-a`, a Linux MC client, is the UE's partner in the group `operations` |
 
 <p align="center"><b>Table 1: The parts of the system.</b></p>
 
@@ -29,10 +29,11 @@ speech stays clear when the cell is overloaded.
 - [Connect this computer to the UE pool](#2-connect-this-computer-to-the-ue-pool)
 - [Start the system](#3-start-the-system)
 - [Give the card its subscriptions](#4-give-the-card-its-subscriptions)
-- [Set up the phone](#5-set-up-the-phone)
+- [Set up the COTS UE](#5-set-up-the-cots-ue)
 - [Call, and see the QoS flow](#6-call-and-see-the-qos-flow)
 - [Look at the capture](#7-look-at-the-capture)
 - [Stop](#8-stop)
+- [How 5QI 65 is handled](#how-5qi-65-is-handled)
 - [Results: 5QI 65 under load](#results-5qi-65-under-load)
 
 ## What you need
@@ -42,7 +43,7 @@ speech stays clear when the cell is overloaded.
   ports and addresses.
 - **A USB 3 SDR of the USRP B200 family** and the folder with its FPGA image.
 - **The right to transmit** in band n78 where you are, or a shielded box.
-- **An Android phone with 5G standalone** in band n78, with the OpenMCS app of the `develop` build
+- **A COTS UE: an Android phone with 5G standalone** in band n78, with the OpenMCS app of the `develop` build
   ([tutorial 3](../03-mcx-over-oai-5g/README.md#what-you-need)). This tutorial was made with a Moto G67.
 - **A programmable card** with a USIM and an ISIM of PLMN 999/70 and an access rule for the app:
   [tutorial 10, section 6](../10-openmcx-ue-conformance-check/README.md#6-the-openmcs-mc-client-android) describes the
@@ -55,7 +56,7 @@ About **500 EUR**, without the PC, the antennas and shipping:
 | Item | Used in this tutorial | Price (approx.) |
 |---|---|---|
 | SDR | [LibreSDR B220 mini](https://www.aliexpress.com/item/1005008177145326.html), a clone of the USRP B210 (XC7A200T, AD9361); EU shop: [SDRstore.eu](https://www.sdrstore.eu/software-defined-radio/instruments/usrp/libresdr-b210-mini-b220-mini-2r2t-xc7a200tad9361-or-xc7a100tad9363-sdr-uhd-pluto-oai-compatible/) | 345 EUR |
-| Phone | [Motorola Moto G67 5G](https://geizhals.de/motorola-moto-g67-256gb-pantone-arctic-seal-a3711382.html) | 140 EUR |
+| COTS UE | [Motorola Moto G67 5G](https://geizhals.de/motorola-moto-g67-256gb-pantone-arctic-seal-a3711382.html) | 140 EUR |
 | SIM card | [sysmocom sysmoISIM-SJA5-S17](https://shop.sysmocom.de/sysmoISIM-SJA5-S17-SIM-USIM-ISIM-Card-10-pack-with-ADM-keys-S17-chip-for-SUCI-in-USIM/sysmoISIM-SJA5-S17-10p-adm), with its ADM keys (sold in packs of 10) | 8 EUR per card |
 | SIM programmer | [USB SIM card reader and writer](https://www.aliexpress.com/item/32859517441.html) | 5 EUR |
 | **Total** | | **498 EUR** |
@@ -121,7 +122,7 @@ then give the card that user's SIP identity (`sip:<login>@mcx.test`):
 
 Neither tool prints a key.
 
-## 5. Set up the phone
+## 5. Set up the COTS UE
 
 1. Settings → Network → SIM → Access point names: add one with the name and APN `mcptt` and the **APN type
    `default,mcx`**, and select it. `mcx` alone is not enough: Android lets an app ask for a few APN types only, and
@@ -166,7 +167,7 @@ speech on N3. Decode TCP port 8080 as HTTP2.
 
 ```mermaid
 sequenceDiagram
-    participant UE as Phone
+    participant UE as COTS UE
     participant GNB as gNB (OCUDU)
     participant CN as AMF, SMF
     participant UPF
@@ -202,29 +203,69 @@ rm -rf ../03-mcx-over-oai-5g/config      # only to start over at step 1
 
 On the phone, select the former access point name again and turn Wi-Fi on.
 
+## How 5QI 65 is handled
+
+| Part | What it does with the call's flow | Not covered |
+|---|---|---|
+| MCPTT server, PCF | Audio becomes a PCC rule with 5QI 65, ARP 3 and 41 kbit/s, guaranteed (GFBR) and at most (MFBR) | A failed request to the PCF is not sent again (see below) |
+| SMF | One QoS rule with three packet filters: speech (RTP), RTCP and floor control | Several QoS rules for one flow |
+| UPF | Downlink: puts only the packets that match the filters in QFI 2, all others in the default flow | It does not enforce the 41 kbit/s, and does not send the call's packets before others when it is overloaded itself |
+| gNB (OCUDU) | A bearer of its own for QFI 2 (RLC UM: late speech is not sent again) about 40 ms after the core's request; served before the UE's default bearer in the downlink; removed at the end of the call | Several UEs that compete for the cell; refusing or pre-empting a flow (ARP) when the cell is full; whether the 41 kbit/s are guaranteed; handover |
+| COTS UE (Moto G67) | Accepts the flow (its modem reports 5QI 65, 41 kbit/s both ways) and applies the packet filters itself: in the capture all speech packets it sends are on QFI 2; back to the default flow at the end of the call | Other UE models; the modem's inner priorities, which it does not show; its battery use |
+
+<p align="center"><b>Table 3: 5QI 65 in each part of the system.</b></p>
+
+The speech starts on the new bearer because the flow is set up before the first talker; only the first floor control packets of
+the call are still on the default flow.
+
+The UE takes one QoS rule with several filters. It refuses several rules with the same precedence (5GSM cause 83), so
+the SMF must combine them.
+
+### What is still missing
+
+- **No second attempt towards the PCF.** If the request at the start of the call fails, the whole call stays on the default
+  flow. If the request at the end fails, the 5QI 65 flow stays until the UE connects again. Both happened in our tests, each
+  time with the first or second request after a restart of the PCF. The server's log shows `pcf_app_session_create_failed`
+  or `pcf_app_session_delete_failed`.
+- **Bit rates.** The UPF does not enforce the 41 kbit/s, and whether the gNB guarantees them was not tested.
+- **Several UEs.** One UE was tested. Not tested: UEs that compete for the cell, a cell that refuses or pre-empts a flow
+  (ARP), an emergency call that raises the priority, and handover.
+- **Other services.** Only MCPTT speech was tested over this cell, not MCVideo or MCData.
+- **Other gNBs.** The table is for the OCUDU gNB. The Duranta (OAI) gNB, `develop` of December 2026 (`b310a6b`), does not
+  work with it yet: when 5QI 65 is added to a connected UE, the gNB sends the speech without ciphering while the UE expects it
+  ciphered, the UE loses the connection, and the gNB stops at the end of the call. With a local fix the calls work: in 10
+  runs each at the same load, which that cell carried without loss, the speech delay was 201 ms without 5QI 65 and
+  4.5 ms with it (default flow 5QI 9). With a 5QI 69 default flow this gNB puts both flows on one bearer, so that 5QI 65
+  has no effect on the radio.
+
 ## Results: 5QI 65 under load
 
-In a group call, the phone was sent 80 Mbit/s of UDP on the default flow, more than the cell carries (58 Mbit/s). "Without"
-means that the MCPTT server did not ask the PCF (`pcf.enabled: false`). Two runs each, 300 speech frames sent per run:
+In a group call, the UE was sent 150,000 UDP packets on the default flow at 80 Mbit/s, more than the cell carries
+(58 Mbit/s), together with 300 speech packets (6 s) and 100 pings. Runs with and without 5QI 65 alternated, 10 of each, and
+all sent the same numbers of packets. "Without" means that the MCPTT server's connection to the PCF was refused, so that the
+speech stayed on the default flow. The speech's QoS flow was checked in each run at the N3 interface. The table shows the
+average of the runs, with the lowest and highest run in brackets:
 
-| | Without 5QI 65 | With 5QI 65 |
-|---|---|---|
-| Speech frames the phone received | 199 and 201 | 299 and 299 |
-| Speech frames the phone concealed | 91 and 91 | 1 and 1 |
-| Ping lost on the default flow | 46% and 44% | 30% and 24% |
+| Default flow | 5QI 65 | Speech received, of 300 | Speech delay | 95% of the speech within | Pings received, of 100 | Ping time | Other packets received |
+|---|---|---|---|---|---|---|---|
+| 5QI 69 | without | 194 (174 to 212) | 218 ms (216 to 221) | 260 ms | 70 (63 to 78) | 0.21 s | 69% |
+| 5QI 69 | **with** | **299.8** (299 to 300) | **5.6 ms** (5.1 to 6.0) | 8.4 ms | 68 (43 to 87) | 0.21 s | 69% |
+| 5QI 9 | without | 297 (278 to 300) | 824 ms (795 to 933) | 941 ms | 99 (96 to 100) | 0.82 s | 73% |
+| 5QI 9 | **with** | **299.9** (299 to 300) | **5.2 ms** (4.8 to 5.4) | 7.0 ms | 100 (100 to 100) | 0.82 s | 74% |
 
-<p align="center"><b>Table 3: Speech to the phone while the downlink is overloaded.</b></p>
+<p align="center"><b>Table 4: Speech to the UE while the downlink is overloaded, December 2026.</b></p>
 
-With the **uplink** full (27 Mbit/s from another app), the phone's own speech got through with and without 5QI 65: at most
+- **Speech delay** is the time from the N3 interface, between UPF and gNB, until the packet reaches the app on the UE. It
+  covers the gNB, the radio and the UE, not the app's jitter buffer. The clocks of UE and computer were compared over USB
+  before and after each run, to about 1 ms.
+- The pings and the other packets are on the default flow in all runs: 5QI 65 does not protect them.
+- With a 5QI 9 default flow less is lost, but all packets on it wait about four times as long.
+- Without 5QI 65 the floor messages wait and get lost as well. In 3 of 13 runs with the 5QI 69 default flow the UE had to
+  repeat its floor request after 1 s and sent less than its 300 speech packets. These runs, with their partners, are not in
+  the table.
+- The tutorial uses 5QI 69 for the default flow. It is set in two places that must agree: the PCF's policy
+  (`../03-mcx-over-oai-5g/oai/policies`) and the SIM's subscription (`5g/load-sim.py`).
+
+With the **uplink** full (27 Mbit/s from another app), the UE's own speech got through with and without 5QI 65: at most
 one of 300 packets was lost, with gaps of at most 60 ms. The floor was granted after 47 and 61 ms with 5QI 65, and after 139 and
 157 ms without.
-
-What the parts do with 5QI 65, as seen in these runs:
-
-- **MCPTT server and PCF**: audio becomes a PCC rule with 5QI 65, ARP 3, and 41 kbit/s guaranteed and at most.
-- **SMF and UPF**: one QoS rule with the call's three packet filters. The UPF puts only the call's packets in the flow. It
-  does not enforce the 41 kbit/s.
-- **OCUDU gNB**: a separate bearer (RLC UM) about 40 ms after the core's request, served before the default bearer in the downlink,
-  and removed at the end of the call.
-
-This was one phone in one cell. How the gNB shares the cell between several phones was not tested.

@@ -14,7 +14,9 @@
                                                          becomes the check's summary
   tools/jenkins/github-checks summarize STEP OUT         print that summary (no GitHub access)
   tools/jenkins/github-checks finish-open                at the end of a run: running stages become cancelled and
-                                                         queued ones skipped
+                                                         queued ones skipped; then the results of all stages are
+                                                         posted as a comment at the end of the pull request, in place
+                                                         of the comment of an earlier run
 
 A pull request runs when it is open against main, carries the label LAB_LABEL (default lab), the last one to set that
 label has at least the role LAB_TRIGGER_ROLE on the repository (default admin: an owner), it comes from a branch of
@@ -36,6 +38,7 @@ Jenkins.
 
 import ast
 import base64
+import calendar
 import json
 import os
 import re
@@ -46,12 +49,15 @@ import urllib.error
 import urllib.request
 
 API = 'https://api.github.com'
+# GitHub lists the checks of a pull request by name, and those of GitHub Actions as "CI / 1 · Basic Checks": with "Lab /"
+# and two digits, the lab stages come after them and in order.
 STAGES = [
-    '8 · Lab Images',
-    '9 · Server Regression (TCP and TLS)',
-    '10 · Tutorials',
-    '11 · Android Regression',
+    'Lab / 08 · Lab Images',
+    'Lab / 09 · Server Regression (TCP and TLS)',
+    'Lab / 10 · Tutorials',
+    'Lab / 11 · Android Regression',
 ]
+COMMENT_MARKER = '<!-- openmcs-lab-comment -->'
 SUMMARY_LIMIT = 60000
 # Repository roles, from least to most: LAB_TRIGGER_ROLE is the least a user needs for their label to start a run.
 RANKS = {'read': 1, 'triage': 2, 'write': 3, 'maintain': 4, 'admin': 5}
@@ -60,9 +66,14 @@ FAILURES_LISTED = 30
 
 
 def stage_key(name):
-    """A stage's name without its number and in lower case: "9 · Server Regression (TCP and TLS)" and
+    """A stage's name without its number and in lower case: "Lab / 09 · Server Regression (TCP and TLS)" and
     "7 · Server regression (TCP and TLS)" are the same stage."""
     return name.split('·', 1)[-1].strip().lower()
+
+
+def stage_number(name):
+    """The number of a stage as LAB_STAGES has it: "8" for "Lab / 08 · Lab Images"."""
+    return str(int(name.split('·', 1)[0].removeprefix('Lab /')))
 
 
 STAGE_KEYS = {stage_key(name): name for name in STAGES}
@@ -144,9 +155,63 @@ class Repo:
 
     def queue(self, sha, numbers):
         for name in STAGES:
-            if name.split(' ', 1)[0] not in numbers:
+            if stage_number(name) not in numbers:
                 continue
             self.api('POST', '/check-runs', {'name': name, 'head_sha': sha, 'status': 'queued'})
+
+    def comment(self, sha):
+        """Post the results of the lab stages on the open pull requests with this head commit, as the last comment, and
+        delete the lab comment of an earlier run."""
+        text = comment_text(sha, self.runs(sha))
+        for pr in self.api('GET', f'/commits/{sha}/pulls?per_page=100'):
+            if pr['state'] != 'open' or pr['head']['sha'] != sha:
+                continue
+            old, page = [], 1
+            while True:
+                comments = self.api('GET', f'/issues/{pr["number"]}/comments?per_page=100&page={page}')
+                for c in comments:
+                    app = c.get('performed_via_github_app') or {}
+                    if app.get('id') == self.app_id and (c['body'] or '').startswith(COMMENT_MARKER):
+                        old.append(c['id'])
+                if len(comments) < 100:
+                    break
+                page += 1
+            self.api('POST', f'/issues/{pr["number"]}/comments', {'body': text})
+            for comment in old:
+                self.api('DELETE', f'/issues/comments/{comment}')
+
+
+def duration(run):
+    """How long a completed check run took, "2h 56m" or "3m 20s"; "–" for a stage that did not run."""
+    if run['conclusion'] == 'skipped' or not run.get('started_at') or not run.get('completed_at'):
+        return '–'
+    start, end = (calendar.timegm(time.strptime(run[k], '%Y-%m-%dT%H:%M:%SZ')) for k in ('started_at', 'completed_at'))
+    seconds = max(0, end - start)
+    if seconds >= 3600:
+        return f'{seconds // 3600}h {seconds % 3600 // 60:02d}m'
+    return f'{seconds // 60}m {seconds % 60:02d}s'
+
+
+def comment_text(sha, runs):
+    """The comment on the pull request: one row per lab stage, in order, with its headline and time."""
+    results = [r['conclusion'] for r in runs.values()]
+    if any(r in ('failure', 'cancelled') for r in results):
+        head = '❌ Lab run failed' if 'failure' in results else '❌ Lab run stopped'
+    elif 'success' not in results:
+        head = '⚪ Lab run did not start'
+    else:
+        head = '✅ Lab run passed'
+    lines = [COMMENT_MARKER, f'### {head} for {sha[:7]}', '', '| Stage | Result | Details | Time |', '|---|---|---|---|']
+    for name in STAGES:
+        if name not in runs:
+            continue
+        run = runs[name]
+        mark = {'success': '✅', 'failure': '❌', 'cancelled': '❌'}.get(run['conclusion'], '⚪')
+        title = ((run.get('output') or {}).get('title') or '').removeprefix(f'{name}: ')
+        details = '' if title == run['conclusion'] else title.replace('|', '\\|')
+        lines.append(f'| {name.removeprefix("Lab / ")} | {mark} {run["conclusion"]} | {details} | {duration(run)} |')
+    lines += ['', 'Run in Jenkins on the lab machine. The checks of this commit have the details.']
+    return '\n'.join(lines)
 
 
 def public(text, limit=300):
@@ -399,7 +464,8 @@ def main(argv):
     runs = repo.runs(sha)
     if command == 'start':
         name = argv[1]
-        body = {'status': 'in_progress'}
+        # Without started_at the check's time would count from when it was queued.
+        body = {'status': 'in_progress', 'started_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
         if name in runs:
             repo.api('PATCH', f'/check-runs/{runs[name]["id"]}', body)
         else:
@@ -437,6 +503,11 @@ def main(argv):
                 },
             },
         )
+    if runs:
+        try:
+            repo.comment(sha)
+        except (SystemExit, OSError) as e:  # request() exits on an HTTP error; the checks are complete without it
+            print(f'github-checks: the lab results were not posted as a comment: {e}', file=sys.stderr)
     return 0
 
 

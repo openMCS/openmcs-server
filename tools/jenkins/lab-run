@@ -44,8 +44,9 @@ mkdir -p "$OUT" "$LOCKS"
 
 # A pull request's run reports each stage to GitHub: running now, then its result with a public summary of its
 # reports (counts, and the name and reason of what failed).
-declare -A stage_of=([images]='8 · Lab Images' [server-regress]='9 · Server Regression (TCP and TLS)'
-                     [tutorials]='10 · Tutorials' [android-regress]='11 · Android Regression')
+declare -A stage_of=([images]='Lab / 08 · Lab Images'
+                     [server-regress]='Lab / 09 · Server Regression (TCP and TLS)'
+                     [tutorials]='Lab / 10 · Tutorials' [android-regress]='Lab / 11 · Android Regression')
 checks=$(dirname "$0")/github-checks
 report_end() {
     local rc=$? result=success

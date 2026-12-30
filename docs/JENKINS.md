@@ -72,10 +72,14 @@ A lab run takes hours, so a pull request is not run at every push: it runs when 
 against main with that label whose head commit has no lab checks yet. It marks stages 8 to 11 *queued* on the pull
 request and starts `lab-manual` on that commit (`PR_NUMBER`, `SERVER_SHA`). Each stage then shows as running, then
 passed or failed. The repository is public, and so are its checks. A check's title says what ran and how it went
-(`10 · Tutorials: 01 passed, 07 failed`, `9 · Server Regression (TCP and TLS): smoke: TCP 8/8, TLS 6/6`). Its summary
+(`Lab / 10 · Tutorials: 01 passed, 07 failed`, `Lab / 09 · Server Regression (TCP and TLS): smoke: TCP 8/8, TLS 6/6`). Its summary
 has the counts and, for what failed, the name and reason (for example `07-chat-group-calls: FAILED: a normal call
 while not affiliated: 403 with warning 120`). Its details show the end of the stage's console output, the same as in
 Jenkins, with every path removed. The lab's own logs and packet traces are never posted. Stages that never ran are closed as skipped.
+The checks are named `Lab / 08` to `Lab / 11`: GitHub sorts checks by name, so they follow those of CI (`CI / 1` to
+`CI / 7`), in order. At the end of the run, a comment at the bottom of the pull request lists the stages with their
+results and times; it replaces the comment of an earlier run.
+
 Only the label as an owner set it counts: the last one to set it must be an admin of the repository
 (`LAB_TRIGGER_ROLE`, default `admin`); otherwise the pull request is not run. While the label stays, each new push
 gets a new run. To run the same commit again, an owner removes the label and sets it again. The *Re-run* button of a
@@ -93,8 +97,8 @@ run on the lab machine. Run it by hand with `lab-manual` once its change has bee
 The checks link to no Jenkins page, which only the lab machine reaches: a summary names the Jenkins build, whose logs
 and traces a maintainer can read on the lab machine. These checks are never required for merging.
 
-The checks are posted by the lab's GitHub App (repository permissions: checks and commit statuses read and write;
-contents, pull requests and metadata read-only; no webhook), installed on the repository. Its private key stays on
+The checks are posted by the lab's GitHub App (repository permissions: checks, commit statuses and pull
+requests read and write; contents and metadata read-only; no webhook), installed on the repository. Its private key stays on
 the lab machine and only `github-checks` reads it; Jenkins never sees it. In `~/.config/openmcs-jenkins.env`:
 
 ```sh

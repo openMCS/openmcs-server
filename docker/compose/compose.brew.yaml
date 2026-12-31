@@ -1,0 +1,10 @@
+# With compose.iwf.yaml: the TETRA system is a base station on the host (the openMCX tetra repository's FlowStation),
+# which connects to the IWF's SwMI adapter with the Brew protocol. The port is published on the loopback address only:
+# the lab's Brew has no TLS. After provisioning with --brew:
+#   tools/mcx provision --input config/lab-iwf.json --brew
+#   .cache/deps/docker-compose-linux-x86_64 -f docker/compose/compose.yaml -f docker/compose/compose.iwf.yaml \
+#     -f docker/compose/compose.brew.yaml up -d iwf
+# The login is "username" and "password" of "swmi" in config/generated/iwf.json.
+services:
+  iwf:
+    ports: ["127.0.0.1:${IWF_BREW_PORT:-15000}:15000"]

@@ -498,8 +498,13 @@ def main():
     # columns). Only the IMSI is read here; K and OPc go into the SIP database after its start
     # (tools/load-card-keys.py), never into a generated file.
     parser.add_argument("--card-keys", type=pathlib.Path)
+    # The TETRA system of the lab's interworking function ("iwf") is a base station that connects to it with the Brew
+    # protocol (the openMCX tetra repository's FlowStation), instead of openmcx-swmi-sim (compose.brew.yaml).
+    parser.add_argument("--brew", action="store_true")
     args = parser.parse_args()
     source = json.loads(args.input.read_text())
+    if args.brew and "iwf" not in source:
+        raise SystemExit("--brew needs a lab with an interworking function (config/lab-iwf.json)")
     domain = source["domain"]
     mcdata_user = source.get("mcdata_user", "mcdata")
     mcvideo_user = source.get("mcvideo_user", "mcvideo")
@@ -1287,6 +1292,10 @@ TLS_CA = "/config/tls/ca.crt";
             # TS 33.180 clause 5.7: the GMS that signs the GKTP documents of the groups' GMKs.
             "gms_uri": endpoints["gms"] + "/xcap-root/org.openmobilealliance.groups",
         }
+        if args.brew:
+            # The base station's login ([brew] in its configuration). Without cert_file: no TLS, as the port is
+            # published on the host's loopback address only.
+            iwf_cfg["swmi"] |= {"protocol": "brew", "username": "1", "password": secrets.token_hex(16)}
         save("iwf.json", iwf_cfg)
     # The MCVideo server: the openmcx-mcvideo-server executable, on the same core as the
     # MCPTT server, with the MCVideo service profile

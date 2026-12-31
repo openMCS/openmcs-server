@@ -10,7 +10,7 @@ speech stays clear when the cell is overloaded.
 <p align="center"><b>Figure 1: The COTS UE, the 5G cell, the 5G core and the OpenMCS system.</b></p>
 
 <p align="center"><a href="images/setup.jpg"><img src="images/setup.jpg" width="900" alt="The setup on a desk: a mini PC with an OpenMCS sticker, a LibreSDR with four antennas, a Moto G67 with the app in a group call, a SIM card and a USB SIM card reader"></a></p>
-<p align="center"><b>Figure 2: The hardware: the PC with the OpenMCS servers (MCPTT, MCData, MCVideo), the 5G core and the gNB; the SDR; the phone; in front, the SIM card and its reader. The sticker, the labels and the picture on the phone's screen (Figure 3) were added to the photo.</b></p>
+<p align="center"><b>Figure 2: The hardware: the PC with the OpenMCS Server (MCPTT, MCData, MCVideo), the 5G core, the gNB and the test MC client (<code>client-a</code>); the SDR; the phone; in front, the SIM card and its reader. The sticker, the labels and the picture on the phone's screen (Figure 3) were added to the photo.</b></p>
 
 | Part | What runs |
 |---|---|
@@ -231,12 +231,8 @@ the SMF must combine them.
 - **Several UEs.** One UE was tested. Not tested: UEs that compete for the cell, a cell that refuses or pre-empts a flow
   (ARP), an emergency call that raises the priority, and handover.
 - **Other services.** Only MCPTT speech was tested over this cell, not MCVideo or MCData.
-- **Other gNBs.** The table is for the OCUDU gNB. The Duranta (OAI) gNB, `develop` of December 2026 (`b310a6b`), does not
-  work with it yet: when 5QI 65 is added to a connected UE, the gNB sends the speech without ciphering while the UE expects it
-  ciphered, the UE loses the connection, and the gNB stops at the end of the call. With a local fix the calls work: in 10
-  runs each at the same load, which that cell carried without loss, the speech delay was 201 ms without 5QI 65 and
-  4.5 ms with it (default flow 5QI 9). With a 5QI 69 default flow this gNB puts both flows on one bearer, so that 5QI 65
-  has no effect on the radio.
+- **Other gNBs.** The table is for the OCUDU gNB. The Duranta (OAI) gNB, `develop` of December 2026 (`b310a6b`), needs a patch
+  and a default flow with 5QI 9: see [tutorial 12](../12-mcx-over-duranta-5g-android/README.md).
 
 ## Results: 5QI 65 under load
 

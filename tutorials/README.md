@@ -20,9 +20,10 @@ and RANs.
 | 9 | [Sign&nbsp;in&nbsp;with&nbsp;Keycloak&nbsp;as&nbsp;IdMS](end-to-end/09-keycloak-idms/README.md) | Keycloak as the IdMS for the phones and the dispatcher. |
 | 10 | [OpenMCS&nbsp;UE&nbsp;conformance&nbsp;check](end-to-end/10-openmcx-ue-conformance-check/README.md) | Test 5.1 of TS 37.579-2 for OpenMCS's MC clients (Linux, Android) against OpenMCS, on IP access. |
 | 11 | [MCX&nbsp;over&nbsp;a&nbsp;real&nbsp;5G&nbsp;cell&nbsp;with&nbsp;a&nbsp;COTS&nbsp;UE&nbsp;(OCUDU&nbsp;gNB)](end-to-end/11-mcx-over-ocudu-5g-android/README.md) | A COTS UE (Moto G67) with its own SIM card on an SDR cell: IMS AKA from the card, and MCPTT speech on 5QI 65. |
+| 12 | [MCX&nbsp;over&nbsp;a&nbsp;real&nbsp;5G&nbsp;cell&nbsp;with&nbsp;a&nbsp;COTS&nbsp;UE&nbsp;(Duranta&nbsp;gNB)](end-to-end/12-mcx-over-duranta-5g-android/README.md) | Tutorial 11 with the gNB of OpenAirInterface (Duranta), patched for QoS flows that are added during a call. |
 
 Each tutorial has its own folder in `end-to-end/` with its Docker Compose file and `.env.example`; tutorial 7 has its
-Helm chart and values instead, tutorials 4, 8 and 11 build on tutorial 3's folder and `.env`, and tutorial 10 needs no
+Helm chart and values instead, tutorials 4, 8, 11 and 12 build on tutorial 3's folder and `.env`, and tutorial 10 needs no
 `.env` (it runs on its own network, like the unit-test tutorials).
 
 ## Unit Test Tutorials

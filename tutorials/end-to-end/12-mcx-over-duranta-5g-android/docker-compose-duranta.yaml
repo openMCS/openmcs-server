@@ -1,0 +1,17 @@
+# Tutorial 12's changes to tutorial 11's system: the Duranta (OAI) gNB, and a default QoS flow with 5QI 9.
+services:
+  oai-pcf:
+    volumes:
+    - ../12-mcx-over-duranta-5g-android/5g/policies/policy_decision.yaml:/openair-pcf/policies/policy_decisions/policy_decision.yaml:ro
+    - ../12-mcx-over-duranta-5g-android/5g/policies/pcc_rules.yaml:/openair-pcf/policies/pcc_rules/pcc_rules.yaml:ro
+  gnb:
+    image: ${GNB_IMG:-oai-gnb:b310a6b-mcx}   # built by oai/ran/build-images.sh
+    environment:
+      UHD_IMAGES_DIR: /uhd
+      USE_ADDITIONAL_OPTIONS: -E --continuous-tx --log_config.global_log_options level,nocolor,time
+    entrypoint: !override [/tini, -v, --, /opt/oai-gnb/bin/entrypoint.sh]
+    command: !override [/opt/oai-gnb/bin/nr-softmodem]
+    volumes: !override
+    - ../12-mcx-over-duranta-5g-android/5g/gnb.duranta.b200.n78.conf:/opt/oai-gnb/etc/gnb.conf:ro
+    - ${UHD_IMAGES:?set UHD_IMAGES to the folder with the FPGA image}:/uhd:ro
+    - /dev/bus/usb:/dev/bus/usb

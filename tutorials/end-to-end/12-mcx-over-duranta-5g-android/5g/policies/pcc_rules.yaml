@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: LicenseRef-CSSL-1.0
+# Tutorial 12: the PCC rule of the default QoS flow, 5QI 9 (its QoS data is tutorial 3's). The SMF turns its match-all
+# filter into the default QoS rule; it has the highest precedence value (TS 24.501 clause 6.2.5.1.1.2), so that the
+# rules of the calls, numbered from 10 up by the PCF, come first.
+
+non-gbr-rule-5qi-9:
+  flowInfos:
+    - flowDescription: permit out ip from any to assigned
+      packetFilterUsage: true
+  precedence: 255
+  refQosData:
+    - non-gbr-qos-5qi-9

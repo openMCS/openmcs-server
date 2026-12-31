@@ -1,0 +1,134 @@
+From 8b94ad0d74abfd7d9473781b2f83473994060df9 Mon Sep 17 00:00:00 2001
+From: Rohan <kharade@eurecom.fr>
+Date: Thu, 31 Dec 2026 07:22:03 +0530
+Subject: [PATCH 1/2] rrc: QoS flow added to or released from a connected UE's
+ PDU session
+
+PDU Session Resource Modify Request (NGAP) on a connected UE:
+- a new DRB: the E1 Bearer Context Modification Request carries the user
+  plane algorithms and keys. Without them the PDCP entity of the DRB sent
+  in clear, while the UE ciphered: the UE lost the connection about 1 s
+  after the first downlink data.
+- the last QoS flow of a DRB is released: the DRB is not read any more
+  after its removal from the list (assertion in get_drb()).
+- the same case: the DRB is also released in the DU and in the UE
+  (RRCReconfiguration, drb-ToReleaseList).
+
+Tested with a Moto G67 and a USRP B200 on band n78: 5QI 65 over 5QI 9.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Rohan <kharade@eurecom.fr>
+---
+ openair2/RRC/NR/nr_rrc_defs.h  |  3 +++
+ openair2/RRC/NR/rrc_gNB.c      | 15 +++++++++++++++
+ openair2/RRC/NR/rrc_gNB_NGAP.c | 25 +++++++++++++++++++++----
+ 3 files changed, 39 insertions(+), 4 deletions(-)
+
+diff --git a/openair2/RRC/NR/nr_rrc_defs.h b/openair2/RRC/NR/nr_rrc_defs.h
+index ade2afd084..a78838ab39 100644
+--- a/openair2/RRC/NR/nr_rrc_defs.h
++++ b/openair2/RRC/NR/nr_rrc_defs.h
+@@ -258,6 +258,9 @@ typedef struct gNB_RRC_UE_s {
+   seq_arr_t pduSessions;
+   // Established DRBs
+   seq_arr_t drbs;
++  // DRBs whose last QoS flow was released: still to be released in the DU (F1) and in the UE (RRC)
++  int qos_drb_rel[MAX_DRBS_PER_UE];
++  int n_qos_drb_rel;
+ 
+   rrc_action_t xids[NR_RRC_TRANSACTION_IDENTIFIER_NUMBER];
+   uint8_t e_rab_release_command_flag;
+diff --git a/openair2/RRC/NR/rrc_gNB.c b/openair2/RRC/NR/rrc_gNB.c
+index 28e3a56bb6..53a875b865 100644
+--- a/openair2/RRC/NR/rrc_gNB.c
++++ b/openair2/RRC/NR/rrc_gNB.c
+@@ -978,6 +978,15 @@ nr_rrc_reconfig_param_t get_RRCReconfiguration_params(gNB_RRC_INST *rrc, gNB_RRC
+     }
+   }
+ 
++  // DRBs released because their last QoS flow was released
++  for (int i = 0; i < UE->n_qos_drb_rel; i++) {
++    if (!params.drb_rel)
++      params.drb_rel = calloc_or_fail(MAX_DRBS_PER_UE, sizeof(int));
++    DevAssert(params.n_drb_rel < MAX_DRBS_PER_UE);
++    params.drb_rel[params.n_drb_rel++] = UE->qos_drb_rel[i];
++  }
++  UE->n_qos_drb_rel = 0;
++
+   if (UE->nas_pdu.len > 0) {
+     params.dedicated_NAS_msg_list[params.num_nas_msg++] = UE->nas_pdu;
+     UE->nas_pdu.buf = NULL;
+@@ -3702,6 +3711,12 @@ void rrc_gNB_process_e1_bearer_context_modif_resp(const e1ap_bearer_modif_resp_t
+     }
+   }
+ 
++  // DRBs whose last QoS flow was released: the DU releases RLC and logical channel, the UE is told in the RRCReconfiguration
++  for (int i = 0; i < ue->n_qos_drb_rel; i++) {
++    DevAssert(n_f1_drbs_rel < MAX_DRBS_PER_UE);
++    f1_drbs_rel[n_f1_drbs_rel++].id = ue->qos_drb_rel[i];
++  }
++
+   // Send the status transfer (N2: UL RAN Status Transfer, Xn: SN Status Transfer) if PDCP status is available
+   if (n_drb_mod) {
+     LOG_I(NR_RRC, "UE %d: received PDCP Status Info - send status transfer\n", resp->gNB_cu_cp_ue_id);
+diff --git a/openair2/RRC/NR/rrc_gNB_NGAP.c b/openair2/RRC/NR/rrc_gNB_NGAP.c
+index 156c18c673..fd92568f64 100644
+--- a/openair2/RRC/NR/rrc_gNB_NGAP.c
++++ b/openair2/RRC/NR/rrc_gNB_NGAP.c
+@@ -957,7 +957,9 @@ static void nr_rrc_send_e1_after_qos_update(gNB_RRC_UE_t *UE,
+   pdu_session_to_mod_t *pdu_mod = find_or_add_pdu_session_mod(e1_req, dst->pdusession_id);
+ 
+   // Check if any remaining QoS for this PDU session still references the same DRB
+-  FOR_EACH_SEQ_ARR (drb_t *, drb, &UE->drbs) {
++  // From the last to the first: removing a DRB moves those behind it
++  for (int d = (int)seq_arr_size(&UE->drbs) - 1; d >= 0; --d) {
++    const drb_t *drb = seq_arr_at(&UE->drbs, d);
+     if (drb->pdusession_id != dst->pdusession_id)
+       continue;
+     bool drb_still_used = false;
+@@ -968,17 +970,20 @@ static void nr_rrc_send_e1_after_qos_update(gNB_RRC_UE_t *UE,
+       }
+     }
+     if (!drb_still_used) {
+-      if (nr_rrc_remove_drb_by_id(&UE->drbs, drb->drb_id)) {
++      const int drb_id = drb->drb_id; // drb is not valid any more after the removal
++      if (nr_rrc_remove_drb_by_id(&UE->drbs, drb_id)) {
+         LOG_I(NR_RRC,
+               "UE %d: removed DRB ID %d for PDU session %d (no remaining QoS flows mapped)\n",
+               UE->rrc_ue_id,
+-              drb->drb_id,
++              drb_id,
+               dst->pdusession_id);
+       }
++      DevAssert(UE->n_qos_drb_rel < MAX_DRBS_PER_UE);
++      UE->qos_drb_rel[UE->n_qos_drb_rel++] = drb_id;
+       // Add DRB to remove directly to e1_req
+       DevAssert(pdu_mod->n_drb_to_remove < E1AP_MAX_NUM_DRBS);
+       drb_to_remove_t *rem = &pdu_mod->drbs_to_remove[pdu_mod->n_drb_to_remove++];
+-      rem->id = drb->drb_id;
++      rem->id = drb_id;
+       continue;
+     }
+ 
+@@ -1259,6 +1264,18 @@ int rrc_gNB_process_NGAP_PDUSESSION_MODIFY_REQ(const ngap_pdusession_modify_req_
+     if (e1_req.numPDUSessionsMod > 0 && ue_associated_to_cuup(UE)) {
+       e1_req.gNB_cu_cp_ue_id = UE->rrc_ue_id;
+       e1_req.gNB_cu_up_ue_id = UE->rrc_ue_id;
++      /* The CU-UP needs the user plane algorithms and keys for the PDCP entity of a new DRB:
++       * without them it sends and receives in clear, while the UE ciphers. */
++      bool new_drb = false;
++      for (int i = 0; i < e1_req.numPDUSessionsMod; i++)
++        new_drb |= e1_req.pduSessionMod[i].numDRB2Setup > 0;
++      if (new_drb) {
++        security_information_t *sec = e1_req.secInfo = calloc_or_fail(1, sizeof(*e1_req.secInfo));
++        sec->cipheringAlgorithm = rrc->security.do_drb_ciphering ? UE->ciphering_algorithm : 0;
++        sec->integrityProtectionAlgorithm = rrc->security.do_drb_integrity ? UE->integrity_algorithm : 0;
++        nr_derive_key(UP_ENC_ALG, sec->cipheringAlgorithm, UE->kgnb, (uint8_t *)sec->encryptionKey);
++        nr_derive_key(UP_INT_ALG, sec->integrityProtectionAlgorithm, UE->kgnb, (uint8_t *)sec->integrityProtectionKey);
++      }
+       sctp_assoc_t assoc_id = get_existing_cuup_for_ue(UE);
+       rrc->cucp_cuup.bearer_context_mod(assoc_id, &e1_req);
+     }
+-- 
+2.53.0
+

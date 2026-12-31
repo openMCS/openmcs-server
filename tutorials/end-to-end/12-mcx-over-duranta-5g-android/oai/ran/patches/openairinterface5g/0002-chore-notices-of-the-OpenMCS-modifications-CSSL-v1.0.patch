@@ -1,0 +1,50 @@
+From e556b9b474fa834cfee9931d0962652971dfa153 Mon Sep 17 00:00:00 2001
+From: Rohan <kharade@eurecom.fr>
+Date: Thu, 31 Dec 2026 10:26:08 +0530
+Subject: [PATCH 2/2] chore: notices of the OpenMCS modifications (CSSL v1.0
+ section 5.2)
+
+Signed-off-by: Rohan <kharade@eurecom.fr>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ openair2/RRC/NR/nr_rrc_defs.h  | 1 +
+ openair2/RRC/NR/rrc_gNB.c      | 1 +
+ openair2/RRC/NR/rrc_gNB_NGAP.c | 1 +
+ 3 files changed, 3 insertions(+)
+
+diff --git a/openair2/RRC/NR/nr_rrc_defs.h b/openair2/RRC/NR/nr_rrc_defs.h
+index a78838ab39..8e8036f9e1 100644
+--- a/openair2/RRC/NR/nr_rrc_defs.h
++++ b/openair2/RRC/NR/nr_rrc_defs.h
+@@ -1,5 +1,6 @@
+ /*
+  * SPDX-License-Identifier: LicenseRef-CSSL-1.0
++ * Modified by OpenMCS, 2026-12-31 (MCX over 5G: QoS flows with 5QI 65)
+  */
+ 
+ /*!
+diff --git a/openair2/RRC/NR/rrc_gNB.c b/openair2/RRC/NR/rrc_gNB.c
+index 53a875b865..204791564a 100644
+--- a/openair2/RRC/NR/rrc_gNB.c
++++ b/openair2/RRC/NR/rrc_gNB.c
+@@ -1,5 +1,6 @@
+ /*
+  * SPDX-License-Identifier: LicenseRef-CSSL-1.0
++ * Modified by OpenMCS, 2026-12-31 (MCX over 5G: QoS flows with 5QI 65)
+  */
+ 
+ /*!
+diff --git a/openair2/RRC/NR/rrc_gNB_NGAP.c b/openair2/RRC/NR/rrc_gNB_NGAP.c
+index fd92568f64..85c4b0270f 100644
+--- a/openair2/RRC/NR/rrc_gNB_NGAP.c
++++ b/openair2/RRC/NR/rrc_gNB_NGAP.c
+@@ -1,5 +1,6 @@
+ /*
+  * SPDX-License-Identifier: LicenseRef-CSSL-1.0
++ * Modified by OpenMCS, 2026-12-31 (MCX over 5G: QoS flows with 5QI 65)
+  */
+ 
+ /*!
+-- 
+2.53.0
+

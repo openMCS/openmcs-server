@@ -499,7 +499,7 @@ def main():
     # (tools/load-card-keys.py), never into a generated file.
     parser.add_argument("--card-keys", type=pathlib.Path)
     # The TETRA system of the lab's interworking function ("iwf") is a base station that connects to it with the Brew
-    # protocol (the openMCX tetra repository's FlowStation), instead of openmcx-swmi-sim (compose.brew.yaml).
+    # protocol (the openMCS flowstation repository), instead of openmcx-swmi-sim (compose.brew.yaml).
     parser.add_argument("--brew", action="store_true")
     args = parser.parse_args()
     source = json.loads(args.input.read_text())

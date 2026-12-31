@@ -1,4 +1,4 @@
-# With compose.iwf.yaml: the TETRA system is a base station on the host (the openMCX tetra repository's FlowStation),
+# With compose.iwf.yaml: the TETRA system is a base station on the host (the openMCS flowstation repository),
 # which connects to the IWF's SwMI adapter with the Brew protocol. The port is published on the loopback address only:
 # the lab's Brew has no TLS. After provisioning with --brew:
 #   tools/mcx provision --input config/lab-iwf.json --brew

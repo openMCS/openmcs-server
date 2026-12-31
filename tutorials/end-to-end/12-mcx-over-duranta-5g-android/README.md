@@ -193,4 +193,4 @@ number of packets sent to the UE. The averages, with the lowest and highest run 
 - **Release of a flow on a shared bearer.** The patch releases a bearer with its last flow. A flow that leaves a
   bearer other flows still use is not unmapped in the UE.
 - **Everything in [tutorial 11's list](../11-mcx-over-ocudu-5g-android/README.md#what-is-still-missing)** except its last point: no second
-  attempt towards the PCF, bit rates, several UEs, MCVideo and MCData.
+  attempt towards the PCF, bit rates, MCVideo and MCData. [Tutorial 13](../13-two-phones-dispatcher-5g/README.md) has two UEs.

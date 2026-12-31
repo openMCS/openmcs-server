@@ -1,0 +1,11 @@
+# Tutorial 13: tutorial 12's system (the OAI 5G core, the patched Duranta gNB and OpenMCS) with tutorial 2's dispatcher
+# position beside it. Settings: tutorial 3's .env.
+name: openmcx-5g
+include:
+- path:
+  - ../03-mcx-over-oai-5g/docker-compose-5g-core.yaml
+  - ../03-mcx-over-oai-5g/docker-compose-5g-core-aka.yaml
+  - ../11-mcx-over-ocudu-5g-android/docker-compose-radio.yaml
+  - ../12-mcx-over-duranta-5g-android/docker-compose-duranta.yaml
+- path: ../02-dispatcher-with-android/docker-compose-dispatcher.yaml
+  env_file: ../03-mcx-over-oai-5g/.env

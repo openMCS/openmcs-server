@@ -115,10 +115,18 @@ void McServer::PartsGlue::peer_affiliation(const std::string &id, const std::str
   else
     groups.erase(group);
   if (groups != user.groups) server_.apply_affiliation(user, std::move(groups));
-  // An interworking function's own identity left a group: the users it vouched for left it too.
-  if (!affiliated && server_.peers_.at(peer).group_member == id)
-    for (auto &[sip, other] : server_.users_)
-      if (other.peer == peer && other.vouched.contains(group)) vouch_groups(other, server_.by_id(id));
+  // An interworking function's own identity left a group: the users it vouched for left it too. It affiliated again (its
+  // TETRA system was away for a moment): those still in the group's call go on, their next request may be a Floor
+  // Request on the leg, which no SIP request of theirs precedes (peer_requester).
+  if (server_.peers_.at(peer).group_member != id) return;
+  const auto in_call = [&](const std::string &member) {
+    return std::ranges::any_of(server_.legs_, [&](const auto &leg) {
+      return leg.second->user == member && leg.second->session && leg.second->session->group == group;
+    });
+  };
+  for (auto &[sip, other] : server_.users_)
+    if (other.peer == peer && (other.vouched.contains(group) || (affiliated && other.id != id && in_call(other.id))))
+      vouch_groups(other, server_.by_id(id));
 }
 
 //------------------------------------------------------------------------------

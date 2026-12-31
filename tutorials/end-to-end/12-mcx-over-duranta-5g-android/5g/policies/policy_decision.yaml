@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: LicenseRef-CSSL-1.0
+# Tutorial 12: PCF local policy decisions. As tutorial 3's, with 5QI 9 instead of 69 for the default QoS flow of the
+# DNN "mcptt": the Duranta gNB puts 5QI 65 on the bearer of a default flow with 5QI 69, but not on one with 5QI 9.
+
+decision_dnn_mcptt:
+  dnn: mcptt
+  pcc_rules:
+    - non-gbr-rule-5qi-9
+
+decision_default:
+  default: true
+  pcc_rules:
+    - non-gbr-rule-5qi-9

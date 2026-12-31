@@ -1,0 +1,41 @@
+OpenMCS modifications of the Duranta (OpenAirInterface) gNB
+===========================================================
+
+The image oai-gnb:b310a6b-mcx built from this directory contains the gNB (nr-softmodem) of Duranta, the
+OpenAirInterface RAN project (https://github.com/duranta-project/openairinterface5g), branch develop of December 2026,
+commit b310a6b, modified by OpenMCS for tutorial 12 (MCX over 5G with a COTS UE).
+
+License
+-------
+OpenAirInterface is distributed under the Collaborative Standards Software License v1.0 (CSSL), included as LICENSE
+in this directory and in the image (/usr/share/doc/openmcx-oai/LICENSE), and at https://openairinterface.org/oai-cssl/.
+The modifications (the patches in this directory) are distributed under the same license. OpenMCS itself is
+under its own license; these modifications are not.
+
+Patents (CSSL section 3): the patent license granted with the software covers study, testing and research purposes
+only (section 3.1). Any other use, for example commercial deployment, requires a license of the Essential Patents on
+FRAND terms from the Contributors and/or the Licensor (section 3.2).
+
+Modifications (CSSL section 5.2)
+--------------------------------
+Each modified file carries the notice "Modified by OpenMCS, <date of the change> (MCX over 5G ...)". The changes, as
+patches against commit b310a6b:
+
+  patches/openairinterface5g/0001   A QoS flow that the core adds to, or releases from, the PDU session of a connected
+                                    UE (NGAP PDU Session Resource Modify Request):
+                                    - The CU-UP gets the ciphering algorithm and key for the flow's new radio bearer
+                                      (E1 Bearer Context Modification Request). Before, the gNB sent the bearer's
+                                      packets in clear while the UE expected them ciphered, and the UE lost the
+                                      connection.
+                                    - The gNB does not read a bearer any more after it removed it from its list.
+                                      Before, it stopped with an assertion when the flow was released.
+                                    - The bearer of a released flow is also released in the DU (F1) and in the UE
+                                      (RRCReconfiguration, drb-ToReleaseList). Before, both kept it.
+  patches/openairinterface5g/0002   The modification notices.
+
+Corresponding source
+--------------------
+The complete source of the image is the upstream repository at commit b310a6b with the patches above applied:
+build-images.sh recreates it and builds the image from it with Duranta's own Dockerfiles. The image names the commit
+and the patches' SHA-256 in /usr/share/doc/openmcx-oai/SOURCE and as labels. This also provides the source of the
+third-party components the image contains, under their own licenses.

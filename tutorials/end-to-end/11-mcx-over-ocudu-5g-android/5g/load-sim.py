@@ -2,7 +2,8 @@
 #
 # OpenMCS Licence Information : AGPL-3.0-or-later
 #
-"""Give a SIM its subscription in tutorial 11's OAI 5G core: PLMN 999/70, DNN mcptt, default QoS flow with 5QI 69.
+"""Give a SIM its subscription in the OAI 5G core of tutorials 11 and 12: PLMN 999/70, DNN mcptt, and the 5QI of the
+default QoS flow, which must be the one of the PCF's policy: 69 in tutorial 11, 9 in tutorial 12 (--default-5qi 9).
 
     5g/load-sim.py --card-keys ~/.openmcx-secrets/cards.csv --card <ICCID>
 
@@ -23,6 +24,7 @@ import subprocess
 import sys
 
 PLMN = "99970"
+PRIORITY = {69: 5, 9: 90}  # TS 23.501 table 5.7.4-1
 DNN = {
     "mcptt": {
         "pduSessionTypes": {"defaultSessionType": "IPV4"},
@@ -48,7 +50,11 @@ def main():
     parser.add_argument("--card-keys", type=pathlib.Path, required=True)
     parser.add_argument("--card", required=True, help="the card's ICCID")
     parser.add_argument("--container", default="openmcx-oai-mysql")
+    parser.add_argument("--default-5qi", type=int, choices=sorted(PRIORITY), default=69)
     args = parser.parse_args()
+    DNN["mcptt"]["5gQosProfile"].update(
+        {"5qi": args.default_5qi, "priorityLevel": PRIORITY[args.default_5qi]}
+    )
     with args.card_keys.open(newline="") as handle:
         if os.fstat(handle.fileno()).st_mode & (stat.S_IRWXG | stat.S_IRWXO):
             sys.exit(f"{args.card_keys}: readable or writable by others; chmod 600 it")
@@ -103,7 +109,7 @@ REPLACE INTO SessionManagementSubscriptionData (ueid, servingPlmnid, singleNssai
             f"{args.container}: the database refused the subscription (exit status {done.returncode})"
         )
     print(
-        f"the SIM {imsi[:5]}…{imsi[-4:]} has a subscription in the 5G core: DNN mcptt, 5QI 69"
+        f"the SIM {imsi[:5]}…{imsi[-4:]} has a subscription in the 5G core: DNN mcptt, 5QI {args.default_5qi}"
     )
 
 

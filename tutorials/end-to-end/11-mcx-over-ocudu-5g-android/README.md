@@ -39,9 +39,9 @@ speech stays clear when the cell is overloaded.
 ## Prerequisites
 
 - **A Linux computer** with Docker and Docker Compose v2 (2.24 or later), a CPU with AVX-512 (for this gNB image), a
-  USB 3 port, about 8 CPU cores free and **sudo** (step 2). The systems of the other tutorials must be stopped: this one uses the same
+  USB 3 port, about 8 CPU cores free and **sudo** (step 2). Stop the systems of the other tutorials first: this one uses the same
   ports and addresses.
-- **A USB 3 SDR of the USRP B200 family** and the folder with its FPGA image.
+- **A USB 3 SDR of the USRP B200 family**, connected to this computer, and a folder on this computer with its FPGA image.
 - **The right to transmit** in band n78 where you are, or a shielded box.
 - **A COTS UE: an Android phone with 5G standalone** in band n78, with the OpenMCS app of the `develop` build
   ([tutorial 3](../03-mcx-over-oai-5g/README.md#what-you-need)). This tutorial was made with a Moto G67.
@@ -69,22 +69,33 @@ uses the same hardware, and describes the FPGA image the LibreSDR needs.
 
 ## 1. Create the configuration
 
-The system runs with tutorial 3's folder: its `.env` and its `config`.
+This tutorial uses the `.env` file and the `config` folder of tutorial 3.
 
-```bash
-cd tutorials/end-to-end/11-mcx-over-ocudu-5g-android
-cp ../03-mcx-over-oai-5g/.env.example ../03-mcx-over-oai-5g/.env
-```
+1. Copy tutorial 3's example `.env` file:
 
-In `../03-mcx-over-oai-5g/.env`, set `HOST_IP` to this computer's address, and add `UHD_IMAGES=` with the folder of the
-SDR's FPGA image. Then:
+   ```bash
+   cd tutorials/end-to-end/11-mcx-over-ocudu-5g-android
+   cp ../03-mcx-over-oai-5g/.env.example ../03-mcx-over-oai-5g/.env
+   ```
 
-```bash
-docker compose run --rm setup
-```
+2. Open `../03-mcx-over-oai-5g/.env` in an editor and set two values:
 
-This is tutorial 3's setup, and two additions (`5g/setup.py`): the activations of MCX Admin offer the P-CSCF
-`192.168.72.140:5060`, and `client-a` takes the servers' media from `HOST_IP`.
+   ```
+   HOST_IP=<IPv4 address of this computer>
+   UHD_IMAGES=<full path of the folder with the SDR's FPGA image>
+   ```
+
+   `HOST_IP` is already in the file; add the line `UHD_IMAGES`.
+3. Create the configuration:
+
+   ```bash
+   docker compose run --rm setup
+   ```
+
+   The last line of the output must start with `5G phone: the activations offer the P-CSCF 192.168.72.140:5060`.
+
+The command runs tutorial 3's setup and then changes two settings (`5g/setup.py`): the activations of MCX Admin contain the
+address of the P-CSCF, so that the app can use IMS AKA, and `client-a` exchanges its media with the servers through `HOST_IP`.
 
 ## 2. Add the route from this computer to the COTS UE
 
@@ -92,8 +103,9 @@ This is tutorial 3's setup, and two additions (`5g/setup.py`): the activations o
 (cd ../03-mcx-over-oai-5g && sudo ./host-network.sh add)
 ```
 
-[Tutorial 3, step 3](../03-mcx-over-oai-5g/README.md#3-connect-this-computer-to-the-ue-pool) explains the route and the
-NAT rules.
+The script adds the route to the UEs' IP addresses (`12.1.1.0/24`) through the UPF and the NAT rules for the OpenMCS servers, and
+loads the kernel's IPsec modules. It prints one line that starts with `added: route 12.1.1.0/24`.
+[Tutorial 3, step 3](../03-mcx-over-oai-5g/README.md#3-connect-this-computer-to-the-ue-pool) explains the route and the NAT rules.
 
 ## 3. Start the 5G network and the OpenMCS servers
 
@@ -102,48 +114,70 @@ docker compose up -d
 docker compose ps --format 'table {{.Name}}\t{{.Status}}'
 ```
 
-The gains in `5g/gnb.ocudu.b200.n78.yaml` are for a phone within a metre or two of the antennas. The gNB logs a line
-per second for each phone; if it shows `pusch_rsrp_db=ovl`, the phone overloads the receiver: lower `rx_gain`.
+These commands start the OAI 5G core, the OCUDU gNB, the OpenMCS servers and the test client `client-a`. Every container must be
+`healthy` or `Up`.
+
+The transmit and receive gains in `5g/gnb.ocudu.b200.n78.yaml` are set for the LibreSDR, with the UE up to two metres from the
+antennas. For a USRP B210, which has no transmit amplifier, set `tx_gain` to about 80. While a UE is connected, the gNB logs one
+line per second for it. If this line shows `pusch_rsrp_db=ovl`, the UE's signal overloads the receiver: lower `rx_gain` and
+restart the gNB with `docker compose restart gnb`.
 
 ## 4. Register the SIM card in the 5G core and the SIP core
 
-```bash
-5g/load-sim.py --card-keys <key file> --card <ICCID>
-```
+Replace `<key file>` with the CSV file of the card's keys and `<ICCID>` with the card's number. Neither tool prints a key.
 
-This writes the card's subscription into the 5G core. The MC user's IMS subscription goes into the SIP core: create the
-user in MCX Admin ([tutorial 1, steps 4 and 5](../01-mcx-over-wlan-android/README.md#4-open-mcx-admin)), here `alice`,
-then give the card that user's SIP identity (`sip:<login>@mcx.test`):
+1. Add the card to the 5G core, with a subscription for the DNN `mcptt`:
 
-```bash
-../../../tools/load-card-keys.py --card-keys <key file> --card <ICCID> \
-    --default-impu sip:alice@mcx.test --container openmcx-sip-db
-```
+   ```bash
+   5g/load-sim.py --card-keys <key file> --card <ICCID>
+   ```
 
-Neither tool prints a key.
+   The output must end with `has a subscription in the 5G core: DNN mcptt, 5QI 69`.
+2. In MCX Admin (`https://HOST_IP:8446/`), create the user `alice` with the template `phone-user` in the group
+   `sip:operations@mcx.test`, and set the user's password
+   ([tutorial 1, steps 4 and 5](../01-mcx-over-wlan-android/README.md#4-open-mcx-admin)).
+3. Add the card to the SIP core, with its keys and the SIP identity of `alice`. For another user, write `sip:<login>@mcx.test`:
+
+   ```bash
+   ../../../tools/load-card-keys.py --card-keys <key file> --card <ICCID> \
+       --default-impu sip:alice@mcx.test --container openmcx-sip-db
+   ```
+
+   The output must end with `loaded`.
 
 ## 5. Connect the COTS UE to the 5G cell
 
-1. Settings → Network → SIM → Access point names: add one with the name and APN `mcptt` and the **APN type
-   `default,mcx`**, and select it. `mcx` alone is not enough: Android lets an app ask for a few APN types only, and
-   `mcx` is not one of them. With `default`, the PDU session is the phone's normal data connection, which every app can use.
-2. Turn Wi-Fi off. The phone shows 5G, and has an address of `12.1.1.0/24`.
-3. Activate the app with the user's link or QR code from MCX Admin. Settings → Network and SIM in the app shows **IMS AKA
-   with the card**.
+On the COTS UE, with the SIM card inserted:
+
+1. In Android's settings, open Network → SIM → Access point names. Add an access point with the name and APN `mcptt`, the **APN type
+   `default,mcx`** and the **APN protocol `IPv4`**. Save it and select it. The type `mcx` alone is not enough, because Android does
+   not let an app request it. With `default`, the PDU session is the phone's normal data connection, which every app can use.
+2. Turn mobile data on and Wi-Fi off. The status bar shows 5G, and the UE gets an IP address from `12.1.1.0/24`.
+3. In MCX Admin, open **Activation**, choose the user `alice` and **Issue link**. In the OpenMCS app, choose **Scan QR code**, scan
+   the code and sign in with the user's password.
+4. In the app, open Settings → **Network and SIM**. The line **Registration** must show **IMS AKA with the card**, and the top of
+   the app must show **ready**.
 
 ## 6. Start a call and observe the QoS flow
 
-Call the group `operations` on the phone; `client-a` joins. Let it talk:
+1. In the app, open the tab **Call** and choose **Call** next to the group `operations`. `client-a` joins automatically, and the app
+   shows it as Admin.
+2. On this computer, let `client-a` request the floor and play a speech file:
 
-```bash
-docker cp <a 16 kHz mono 16-bit WAV file> openmcx-client-a:/tmp/talk.wav
-docker exec openmcx-client-a mcx-client --config /config/client-a.json --command "ptt /tmp/talk.wav"
-```
+   ```bash
+   docker cp <a 16 kHz mono 16-bit WAV file> openmcx-client-a:/tmp/talk.wav
+   docker exec openmcx-client-a mcx-client --config /config/client-a.json --command "ptt /tmp/talk.wav"
+   ```
+
+   The app shows **Admin is talking** and plays the speech (Figure 3).
+3. Hold **PTT** in the app to request the floor and speak. Release it to give the floor back.
+4. Choose **Hang up** to end the call.
 
 <p align="center"><img src="images/phone-call-5g.png" width="270" alt="The app during the group call Operations over 5G: Admin is talking, wait for the floor to be free, PTT Floor busy"></p>
-<p align="center"><b>Figure 3: client-a (shown as Admin) talks in the group call.</b></p>
+<p align="center"><b>Figure 3: COTS UE in the group call. client-a (shown as Admin) has the floor and is speaking.</b></p>
 
-Then:
+At the start of the call the MCPTT server requests QoS from the PCF, and the gNB creates a second radio bearer for the UE, with
+5QI 65. At the end of the call this bearer is removed. Check this in the logs:
 
 ```bash
 docker logs openmcx-mcptt-server 2>&1 | grep pcf_app_session          # the N5 request and its answer
@@ -157,13 +191,17 @@ docker logs openmcx-gnb 2>&1 | grep 'apping'                          # the radi
 [SDAP    ] [I] ue=0 psi=5: Unmapping DL QFI=2 DRB2                     the end of the call
 ```
 
-The rule has three packet filters, each for one pair of ports: speech (RTP), its RTCP, and floor control. Everything else stays in the
-default flow.
+The MCPTT server's log must show `pcf_app_session_created` with `"status":201`. The QoS rule in the SMF's log has three packet
+filters, each for one pair of ports: speech (RTP), its RTCP, and floor control. All other traffic stays in the default flow.
 
 ## 7. Analyse the packet capture
 
-[`5qi65-call.pcapng.gz`](captures/5qi65-call.pcapng.gz) holds one group call with speech both ways: N5, N7, N4, N2 and the
-speech on N3. Decode TCP port 8080 as HTTP2.
+[`5qi65-call.pcapng.gz`](captures/5qi65-call.pcapng.gz) is a capture of one group call in which `client-a` and the UE
+both speak. It contains N5, N7, N4 and N2, and the speech and floor control on N3.
+
+1. Open the file in Wireshark.
+2. Choose Analyze → Decode As, and set TCP port 8080 to HTTP2. Wireshark then shows the N5 and N7 messages.
+3. Compare the messages with Figure 4, which gives their frame numbers.
 
 ```mermaid
 sequenceDiagram
@@ -188,20 +226,28 @@ sequenceDiagram
 
 <p align="center"><b>Figure 4: The QoS flow of a call, with the frame numbers of the capture.</b></p>
 
-Useful display filters: `ngap.fiveQI == 65`, `pfcp.msg_type == 52`, and
-`gtp.ext_hdr.pdu_ses_con.qos_flow_id == 2` (the call's packets on N3).
+These display filters show single parts of the call:
+
+| Display filter | Shows |
+|---|---|
+| `ngap.fiveQI == 65` | The N2 request that adds the 5QI 65 flow in the gNB |
+| `pfcp.msg_type == 52` | The N4 requests from the SMF that change the PDU session in the UPF |
+| `gtp.ext_hdr.pdu_ses_con.qos_flow_id == 2` | The speech and floor control packets of the call on N3 |
 
 ## 8. Stop the lab
 
-```bash
-docker compose down -v
-(cd ../03-mcx-over-oai-5g && sudo ./host-network.sh remove)
-rm -rf ../03-mcx-over-oai-5g/config      # only to start over at step 1
-```
+1. Stop and delete the containers, and remove the route and the NAT rules:
 
-`down` deletes the N6 network and with it the route of step 2: run step 2 again before the next `up`.
+   ```bash
+   docker compose down -v
+   (cd ../03-mcx-over-oai-5g && sudo ./host-network.sh remove)
+   rm -rf ../03-mcx-over-oai-5g/config      # optional: deletes the configuration; step 1 creates a new one
+   ```
 
-On the phone, select the former access point name again and turn Wi-Fi on.
+2. On the COTS UE, select the previous access point again and turn Wi-Fi on.
+
+`docker compose down` also deletes the network that the route of step 2 uses. Before the next `docker compose up -d`, run step 2
+again. The option `-v` also deletes the databases with the user `alice` and the SIM card's registration, so repeat steps 4 and 5 too.
 
 ## How each component handles 5QI 65
 

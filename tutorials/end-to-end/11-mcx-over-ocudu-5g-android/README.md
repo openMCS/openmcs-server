@@ -23,20 +23,20 @@ speech stays clear when the cell is overloaded.
 
 **Contents**
 
-- [What you need](#what-you-need)
+- [Prerequisites](#prerequisites)
 - [Hardware and cost](#hardware-and-cost)
-- [Make the configuration](#1-make-the-configuration)
-- [Connect this computer to the UE pool](#2-connect-this-computer-to-the-ue-pool)
-- [Start the system](#3-start-the-system)
-- [Give the card its subscriptions](#4-give-the-card-its-subscriptions)
-- [Set up the COTS UE](#5-set-up-the-cots-ue)
-- [Call, and see the QoS flow](#6-call-and-see-the-qos-flow)
-- [Look at the capture](#7-look-at-the-capture)
-- [Stop](#8-stop)
-- [How 5QI 65 is handled](#how-5qi-65-is-handled)
-- [Results: 5QI 65 under load](#results-5qi-65-under-load)
+- [Create the configuration](#1-create-the-configuration)
+- [Add the route from this computer to the COTS UE](#2-add-the-route-from-this-computer-to-the-cots-ue)
+- [Start the 5G network and the OpenMCS servers](#3-start-the-5g-network-and-the-openmcs-servers)
+- [Register the SIM card in the 5G core and the SIP core](#4-register-the-sim-card-in-the-5g-core-and-the-sip-core)
+- [Connect the COTS UE to the 5G cell](#5-connect-the-cots-ue-to-the-5g-cell)
+- [Start a call and observe the QoS flow](#6-start-a-call-and-observe-the-qos-flow)
+- [Analyse the packet capture](#7-analyse-the-packet-capture)
+- [Stop the lab](#8-stop-the-lab)
+- [How each component handles 5QI 65](#how-each-component-handles-5qi-65)
+- [Results: speech with and without 5QI 65 under load](#results-speech-with-and-without-5qi-65-under-load)
 
-## What you need
+## Prerequisites
 
 - **A Linux computer** with Docker and Docker Compose v2 (2.24 or later), a CPU with AVX-512 (for this gNB image), a
   USB 3 port, about 8 CPU cores free and **sudo** (step 2). The systems of the other tutorials must be stopped: this one uses the same
@@ -67,7 +67,7 @@ The PC is a [GEEKOM A9 Max](https://www.geekom.de/geekom-a9-max-mini-pc/) mini P
 [LibreSDR tutorial](https://github.com/openairinterface/oai-cn5g-fed/blob/libresdr-tutorial/docs/DEPLOY_SA5G_LIBRESDR.md)
 uses the same hardware, and describes the FPGA image the LibreSDR needs.
 
-## 1. Make the configuration
+## 1. Create the configuration
 
 The system runs with tutorial 3's folder: its `.env` and its `config`.
 
@@ -86,7 +86,7 @@ docker compose run --rm setup
 This is tutorial 3's setup, and two additions (`5g/setup.py`): the activations of MCX Admin offer the P-CSCF
 `192.168.72.140:5060`, and `client-a` takes the servers' media from `HOST_IP`.
 
-## 2. Connect this computer to the UE pool
+## 2. Add the route from this computer to the COTS UE
 
 ```bash
 (cd ../03-mcx-over-oai-5g && sudo ./host-network.sh add)
@@ -95,7 +95,7 @@ This is tutorial 3's setup, and two additions (`5g/setup.py`): the activations o
 [Tutorial 3, step 3](../03-mcx-over-oai-5g/README.md#3-connect-this-computer-to-the-ue-pool) explains the route and the
 NAT rules.
 
-## 3. Start the system
+## 3. Start the 5G network and the OpenMCS servers
 
 ```bash
 docker compose up -d
@@ -105,7 +105,7 @@ docker compose ps --format 'table {{.Name}}\t{{.Status}}'
 The gains in `5g/gnb.ocudu.b200.n78.yaml` are for a phone within a metre or two of the antennas. The gNB logs a line
 per second for each phone; if it shows `pusch_rsrp_db=ovl`, the phone overloads the receiver: lower `rx_gain`.
 
-## 4. Give the card its subscriptions
+## 4. Register the SIM card in the 5G core and the SIP core
 
 ```bash
 5g/load-sim.py --card-keys <key file> --card <ICCID>
@@ -122,7 +122,7 @@ then give the card that user's SIP identity (`sip:<login>@mcx.test`):
 
 Neither tool prints a key.
 
-## 5. Set up the COTS UE
+## 5. Connect the COTS UE to the 5G cell
 
 1. Settings → Network → SIM → Access point names: add one with the name and APN `mcptt` and the **APN type
    `default,mcx`**, and select it. `mcx` alone is not enough: Android lets an app ask for a few APN types only, and
@@ -131,7 +131,7 @@ Neither tool prints a key.
 3. Activate the app with the user's link or QR code from MCX Admin. Settings → Network and SIM in the app shows **IMS AKA
    with the card**.
 
-## 6. Call, and see the QoS flow
+## 6. Start a call and observe the QoS flow
 
 Call the group `operations` on the phone; `client-a` joins. Let it talk:
 
@@ -160,7 +160,7 @@ docker logs openmcx-gnb 2>&1 | grep 'apping'                          # the radi
 The rule has three packet filters, each for one pair of ports: speech (RTP), its RTCP, and floor control. Everything else stays in the
 default flow.
 
-## 7. Look at the capture
+## 7. Analyse the packet capture
 
 [`5qi65-call.pcapng.gz`](captures/5qi65-call.pcapng.gz) holds one group call with speech both ways: N5, N7, N4, N2 and the
 speech on N3. Decode TCP port 8080 as HTTP2.
@@ -191,7 +191,7 @@ sequenceDiagram
 Useful display filters: `ngap.fiveQI == 65`, `pfcp.msg_type == 52`, and
 `gtp.ext_hdr.pdu_ses_con.qos_flow_id == 2` (the call's packets on N3).
 
-## 8. Stop
+## 8. Stop the lab
 
 ```bash
 docker compose down -v
@@ -203,7 +203,7 @@ rm -rf ../03-mcx-over-oai-5g/config      # only to start over at step 1
 
 On the phone, select the former access point name again and turn Wi-Fi on.
 
-## How 5QI 65 is handled
+## How each component handles 5QI 65
 
 | Part | What it does with the call's flow | Not covered |
 |---|---|---|
@@ -221,7 +221,7 @@ the call are still on the default flow.
 The UE takes one QoS rule with several filters. It refuses several rules with the same precedence (5GSM cause 83), so
 the SMF must combine them.
 
-### What is still missing
+### Known limitations
 
 - **A PCF that does not recover in time.** The server sends a failed request again, four times within about 8 s
   ([POLICY.md](../../../docs/POLICY.md)). If the one at the start of the call still fails, or the PCF got it but its answer was
@@ -234,7 +234,7 @@ the SMF must combine them.
 - **Other gNBs.** The table is for the OCUDU gNB. The Duranta (OAI) gNB, `develop` of December 2026 (`b310a6b`), needs a patch
   and a default flow with 5QI 9: see [tutorial 12](../12-mcx-over-duranta-5g-android/README.md).
 
-## Results: 5QI 65 under load
+## Results: speech with and without 5QI 65 under load
 
 In a group call, the UE was sent 150,000 UDP packets on the default flow at 80 Mbit/s, more than the cell carries
 (58 Mbit/s), together with 300 speech packets (6 s) and 100 pings. Runs with and without 5QI 65 alternated, 10 of each, and

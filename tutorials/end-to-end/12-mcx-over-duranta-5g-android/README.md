@@ -5,7 +5,7 @@ so that core and RAN are both from OAI. The rest is the same: a **COTS UE** (Mot
 cell, **IMS AKA** from the card, and MCPTT speech on a QoS flow with **5QI 65** that the MCPTT server asks for over **N5**.
 
 Duranta needs a patch for this. Without it, the UE loses its connection in the first call with 5QI 65
-([what the patch does](#what-the-patch-does)). The patch and a build script are in [`oai/ran/`](oai/ran/NOTICE).
+([what the gNB patch fixes](#what-the-gnb-patch-fixes)). The patch and a build script are in [`oai/ran/`](oai/ran/NOTICE).
 
 <p align="center"><img src="images/architecture.svg" width="900" alt="Tutorial 12: the COTS UE with its SIM card on the patched Duranta gNB; through the UPF of the OAI 5G core it reaches the P-CSCF and the OpenMCS system; the MCPTT server asks the PCF for MCPTT QoS over N5; client-a is the call partner"></p>
 <p align="center"><b>Figure 1: The COTS UE, the 5G cell, the 5G core and the OpenMCS system.</b></p>
@@ -17,33 +17,33 @@ Duranta needs a patch for this. Without it, the UE loses its connection in the f
 |---|---|---|
 | gNB | OCUDU, its published image | Duranta, `develop` of December 2026 (`b310a6b`) with a patch, built by you |
 | CPU | AVX-512 for that image | AVX2 |
-| Default QoS flow | 5QI 69 | 5QI 9 ([why](#why-the-default-flow-has-5qi-9)) |
+| Default QoS flow | 5QI 69 | 5QI 9 ([why](#why-the-default-qos-flow-uses-5qi-9)) |
 | 5G core, OpenMCS system, UE, SIM card, SDR | | the same |
 
 <p align="center"><b>Table 1: The differences to tutorial 11.</b></p>
 
 **Contents**
 
-- [What you need](#what-you-need)
-- [Build the gNB](#1-build-the-gnb)
-- [Make the configuration](#2-make-the-configuration)
-- [Start the system](#3-start-the-system)
-- [Give the card its subscriptions, and set up the COTS UE](#4-give-the-card-its-subscriptions-and-set-up-the-cots-ue)
-- [Call, and see the QoS flow](#5-call-and-see-the-qos-flow)
-- [Stop](#6-stop)
-- [What the patch does](#what-the-patch-does)
-- [Why the default flow has 5QI 9](#why-the-default-flow-has-5qi-9)
-- [Results: 5QI 65 under load](#results-5qi-65-under-load)
-- [What is still missing](#what-is-still-missing)
+- [Prerequisites](#prerequisites)
+- [Build the patched gNB image](#1-build-the-patched-gnb-image)
+- [Create the configuration](#2-create-the-configuration)
+- [Start the 5G network and the OpenMCS servers](#3-start-the-5g-network-and-the-openmcs-servers)
+- [Register the SIM card and connect the COTS UE](#4-register-the-sim-card-and-connect-the-cots-ue)
+- [Start a call and observe the QoS flow](#5-start-a-call-and-observe-the-qos-flow)
+- [Stop the lab](#6-stop-the-lab)
+- [What the gNB patch fixes](#what-the-gnb-patch-fixes)
+- [Why the default QoS flow uses 5QI 9](#why-the-default-qos-flow-uses-5qi-9)
+- [Results: speech with and without 5QI 65 under load](#results-speech-with-and-without-5qi-65-under-load)
+- [Known limitations](#known-limitations)
 
-## What you need
+## Prerequisites
 
 The [hardware](../11-mcx-over-ocudu-5g-android/README.md#hardware-and-cost) and
-[the rest of tutorial 11's list](../11-mcx-over-ocudu-5g-android/README.md#what-you-need), except AVX-512. Building the gNB
+[the rest of tutorial 11's list](../11-mcx-over-ocudu-5g-android/README.md#prerequisites), except AVX-512. Building the gNB
 needs about 15 GB of free disk space. The systems of the other tutorials must be stopped: this one uses the same ports
 and addresses.
 
-## 1. Build the gNB
+## 1. Build the patched gNB image
 
 ```bash
 cd tutorials/end-to-end/12-mcx-over-duranta-5g-android
@@ -54,9 +54,9 @@ The script fetches Duranta at the commit the patch was made for, applies the pat
 Duranta's own Dockerfiles. This takes about 20 minutes on a
 computer with 24 threads.
 
-## 2. Make the configuration
+## 2. Create the configuration
 
-As in [tutorial 11, step 1](../11-mcx-over-ocudu-5g-android/README.md#1-make-the-configuration), with tutorial 3's folder:
+As in [tutorial 11, step 1](../11-mcx-over-ocudu-5g-android/README.md#1-create-the-configuration), with tutorial 3's folder:
 
 ```bash
 cp ../03-mcx-over-oai-5g/.env.example ../03-mcx-over-oai-5g/.env
@@ -70,7 +70,7 @@ docker compose run --rm setup
 (cd ../03-mcx-over-oai-5g && sudo ./host-network.sh add)
 ```
 
-## 3. Start the system
+## 3. Start the 5G network and the OpenMCS servers
 
 ```bash
 docker compose up -d
@@ -83,7 +83,7 @@ frequency and addresses. Its gains are for the LibreSDR of tutorial 11, and for 
 antennas. `att_tx` and `att_rx` are attenuations: a **smaller** number is **more** power. A USRP B210 has no amplifier behind
 it and needs a smaller `att_tx` (Duranta's file has 14).
 
-## 4. Give the card its subscriptions, and set up the COTS UE
+## 4. Register the SIM card and connect the COTS UE
 
 The card's subscription in the 5G core, with **5QI 9** for the default flow:
 
@@ -92,13 +92,13 @@ The card's subscription in the 5G core, with **5QI 9** for the default flow:
 ```
 
 The IMS subscription and the phone are as in tutorial 11:
-[step 4](../11-mcx-over-ocudu-5g-android/README.md#4-give-the-card-its-subscriptions) from "The MC user's IMS subscription"
-on, and [step 5](../11-mcx-over-ocudu-5g-android/README.md#5-set-up-the-cots-ue).
+[step 4](../11-mcx-over-ocudu-5g-android/README.md#4-register-the-sim-card-in-the-5g-core-and-the-sip-core) from "The MC user's IMS subscription"
+on, and [step 5](../11-mcx-over-ocudu-5g-android/README.md#5-connect-the-cots-ue-to-the-5g-cell).
 
-## 5. Call, and see the QoS flow
+## 5. Start a call and observe the QoS flow
 
 Call the group `operations` on the phone, and let `client-a` talk, as in
-[tutorial 11, step 6](../11-mcx-over-ocudu-5g-android/README.md#6-call-and-see-the-qos-flow). Then:
+[tutorial 11, step 6](../11-mcx-over-ocudu-5g-android/README.md#6-start-a-call-and-observe-the-qos-flow). Then:
 
 ```bash
 docker logs openmcx-mcptt-server 2>&1 | grep pcf_app_session                       # the N5 request and its answer
@@ -128,7 +128,7 @@ speech on N3. Decode TCP port 8080 as HTTP2.
 
 <p align="center"><b>Table 2: The QoS flow of a call in the capture.</b></p>
 
-## 6. Stop
+## 6. Stop the lab
 
 ```bash
 docker compose down -v
@@ -138,7 +138,7 @@ rm -rf ../03-mcx-over-oai-5g/config      # only to start over at step 2
 
 On the phone, select the former access point name again and turn Wi-Fi on.
 
-## What the patch does
+## What the gNB patch fixes
 
 The core adds the call's QoS flow to the PDU session of a UE that is already connected (NGAP PDU Session Resource Modify
 Request). At this point Duranta has three faults. The lost connection and the stop were seen on the air with `develop`
@@ -155,7 +155,7 @@ Request). At this point Duranta has three faults. The lost connection and the st
 The faults do not show when the speech shares the bearer of the default flow (next section): no bearer is added or released.
 The patch was not yet offered to the Duranta project.
 
-## Why the default flow has 5QI 9
+## Why the default QoS flow uses 5QI 9
 
 Duranta puts a new flow on a bearer that already carries flows it finds suitable. With tutorial 11's 5QI 69 for the default
 flow, it puts the speech on **the bearer of the default flow**. The core still marks the speech with its own QoS flow, but
@@ -165,9 +165,9 @@ speech gets a bearer of its own.
 The 5QI of the default flow is set in two places that must agree: the PCF's policy (`5g/policies`) and the SIM's subscription
 (`load-sim.py --default-5qi 9`).
 
-## Results: 5QI 65 under load
+## Results: speech with and without 5QI 65 under load
 
-Measured as in [tutorial 11](../11-mcx-over-ocudu-5g-android/README.md#results-5qi-65-under-load): in a group call, 300 speech
+Measured as in [tutorial 11](../11-mcx-over-ocudu-5g-android/README.md#results-speech-with-and-without-5qi-65-under-load): in a group call, 300 speech
 packets (6 s) each way, 100 pings, and UDP packets on the default flow. Runs with and without 5QI 65 alternated, with the same
 number of packets sent to the UE. The averages, with the lowest and highest run in brackets:
 
@@ -187,10 +187,10 @@ number of packets sent to the UE. The averages, with the lowest and highest run 
 - The speech from the UE took about 40 to 50 ms, with and without 5QI 65. In tutorial 11 it took about 14 ms.
 - The pings are on the default flow in all runs: 5QI 65 does not protect them.
 
-## What is still missing
+## Known limitations
 
 - **Two flows on one bearer.** With a 5QI 69 default flow, 5QI 65 has no effect on the radio (see above).
 - **Release of a flow on a shared bearer.** The patch releases a bearer with its last flow. A flow that leaves a
   bearer other flows still use is not unmapped in the UE.
-- **Everything in [tutorial 11's list](../11-mcx-over-ocudu-5g-android/README.md#what-is-still-missing)** except its last point: a PCF that
+- **Everything in [tutorial 11's list](../11-mcx-over-ocudu-5g-android/README.md#known-limitations)** except its last point: a PCF that
   does not recover in time, bit rates, MCVideo and MCData. [Tutorial 13](../13-two-phones-dispatcher-5g/README.md) has two UEs.

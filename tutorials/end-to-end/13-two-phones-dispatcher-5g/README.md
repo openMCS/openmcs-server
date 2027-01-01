@@ -40,7 +40,7 @@ The tutorial also tests private calls, messages, video and location between the 
 
 ## Prerequisites
 
-The hardware and software of [tutorial 12](../12-mcx-over-duranta-5g-android/README.md#what-you-need), and:
+The hardware and software of [tutorial 12](../12-mcx-over-duranta-5g-android/README.md#prerequisites), and:
 
 - **a second COTS UE** that supports 5G standalone in band n78. Both UEs need the `develop` build of the OpenMCS app;
 - **a second programmable SIM card**. The [pack used in tutorial 11](../11-mcx-over-ocudu-5g-android/README.md#hardware-and-cost) contains 10;
@@ -48,9 +48,9 @@ The hardware and software of [tutorial 12](../12-mcx-over-duranta-5g-android/REA
 
 ## 1. Build and configure the gNB
 
-1. Build the patched gNB image as in [tutorial 12, step 1](../12-mcx-over-duranta-5g-android/README.md#1-build-the-gnb).
+1. Build the patched gNB image as in [tutorial 12, step 1](../12-mcx-over-duranta-5g-android/README.md#1-build-the-patched-gnb-image).
 2. Set `HOST_IP` and `UHD_IMAGES` in tutorial 3's `.env` file, as in
-   [tutorial 12, step 2](../12-mcx-over-duranta-5g-android/README.md#2-make-the-configuration).
+   [tutorial 12, step 2](../12-mcx-over-duranta-5g-android/README.md#2-create-the-configuration).
 3. Create the configuration of this tutorial, and add the route from this computer to the UEs (`12.1.1.0/24`):
 
 ```bash

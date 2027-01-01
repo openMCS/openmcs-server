@@ -13,7 +13,7 @@
 // Test control (not part of N5):
 //
 //	GET  /mock/requests              the recorded requests
-//	POST /mock/config {"fail_create": true}
+//	POST /mock/config {"fail_create": true}, or {"fail_next": 2}: refuse the next two requests
 //	POST /mock/notify {"id": "...", "kind": "notify"|"terminate", "body": {...}}
 //	     sends the notification to the AF's notifUri of that app session
 //	GET  /healthz
@@ -55,6 +55,7 @@ type pcf struct {
 	sessions   map[string]json.RawMessage // id -> AppSessionContext
 	records    []record
 	failCreate bool
+	failNext   int
 	file       *os.File
 }
 
@@ -83,6 +84,12 @@ func (p *pcf) serveN5(w http.ResponseWriter, r *http.Request) {
 	defer func() { p.save(rec); p.mu.Unlock() }()
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, base), "/")
 	parts := strings.Split(rest, "/")
+	if p.failNext > 0 {
+		p.failNext--
+		rec.Status = 503
+		problem(w, 503, "NF_CONGESTION")
+		return
+	}
 	switch {
 	case r.Method == http.MethodPost && rest == "":
 		var ctx struct {
@@ -148,10 +155,11 @@ func (p *pcf) serveMock(w http.ResponseWriter, r *http.Request) {
 	case "/mock/config":
 		var c struct {
 			FailCreate bool `json:"fail_create"`
+			FailNext   int  `json:"fail_next"`
 		}
 		json.NewDecoder(r.Body).Decode(&c)
 		p.mu.Lock()
-		p.failCreate = c.FailCreate
+		p.failCreate, p.failNext = c.FailCreate, c.FailNext
 		p.mu.Unlock()
 		w.WriteHeader(204)
 	case "/mock/notify":

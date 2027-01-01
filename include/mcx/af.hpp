@@ -53,6 +53,9 @@ struct PcfConfig {
   // release_on_terminate: a PCF-initiated termination also releases the leg.
   bool release_on_terminate = false;
   unsigned timeout_ms = 2000;
+  // A request that failed for a passing reason is sent again up to this many times, first after retry_ms, then after
+  // twice the last wait.
+  unsigned retries = 4, retry_ms = 500;
   // Call priority -> ReservPriority (TS 29.514 5.6.3.x: PRIO_1 lowest .. PRIO_16).
   // An empty value sends no resPrio.
   std::map<std::string, std::string> prio_map{{"normal", ""}, {"imminent", "PRIO_12"}, {"emergency", "PRIO_16"}};
@@ -127,6 +130,7 @@ public:
   State state() const { return state_; }
   const std::string &id() const { return id_; }
   bool finished() const { return state_ == State::released; }
+  bool stopping() const { return stop_wanted_; }  // the leg is gone, a request is still in progress
 
 private:
   Op settle();
@@ -137,7 +141,7 @@ private:
 const char *state_name(Lifecycle::State);
 
 struct Event {
-  enum class Kind { created, create_failed, updated, update_failed, deleted, delete_failed, notified, terminated };
+  enum class Kind { created, create_failed, updated, update_failed, deleted, delete_failed, notified, terminated, retrying };
   Kind kind;
   std::string key, app_session_id, detail;
   long status = 0;
@@ -200,6 +204,9 @@ private:
     Lifecycle life;
     SessionRequest desired, sent, inflight;
     std::string notif_id;
+    unsigned tries = 0;      // how often the request in progress was sent again
+    Op waiting = Op::none;   // the request to send again at retry_at
+    std::chrono::steady_clock::time_point retry_at;
   };
   struct Job {
     std::string key;
@@ -213,12 +220,16 @@ private:
     long status = 0;
     std::string location, error;
     Json body;
+    bool again = false;  // failed for a passing reason, and safe to repeat
   };
   struct Notification {
     std::string notif_id, kind;
     Json body;
   };
   void dispatch(const std::string &key, Entry &, Op);
+  void forget(const std::string &key);
+  void stop(const std::string &key, Entry &);
+  bool send_again(const Result &, Entry &, std::vector<Event> &);
   void work();
   void listen();
   int receive(const std::string &method, std::string path, const std::string &body);
@@ -229,7 +240,7 @@ private:
   PcfConfig cfg_;
   std::map<std::string, Entry> entries_;
   std::map<std::string, std::string> by_notif_;  // notif_id -> key
-  std::uint64_t opened_ = 0, created_ = 0, failed_ = 0, deleted_ = 0, updated_ = 0, notified_ = 0, terminated_ = 0;
+  std::uint64_t opened_ = 0, created_ = 0, failed_ = 0, deleted_ = 0, updated_ = 0, notified_ = 0, terminated_ = 0, retried_ = 0;
   std::mutex mutex_;
   std::condition_variable wake_;
   std::deque<Job> jobs_;

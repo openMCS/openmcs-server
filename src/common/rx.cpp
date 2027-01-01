@@ -488,6 +488,7 @@ const char *RxClient::event_name(Event::Kind kind) const {
   case Event::Kind::delete_failed: return "rx_session_termination_failed";
   case Event::Kind::notified: return "rx_re_auth";
   case Event::Kind::terminated: return "rx_abort_session";
+  case Event::Kind::retrying: return "rx_request_retry";  // N5 only
   }
   return "rx_event";
 }

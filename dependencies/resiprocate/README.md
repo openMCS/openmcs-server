@@ -6,9 +6,9 @@ upstream release with OpenMCS's patches as commits on a release branch, each bui
 | | |
 |---|---|
 | Branch | `openmcx-1.14`, from upstream's tag `resiprocate-1.14.0` (632e215) |
-| Pinned | commit `6e114d3cb` on branch `openmcx-1.14` (tag `openmcx-1.14.0-1` + the hosts-file fallback); between OpenMCS releases `main` pins a commit of `openmcx-1.14`, and the fork is tagged at the next release |
-| Archive | `https://github.com/openMCS/resiprocate/archive/6e114d3cb1cfad67c9136033ac2ed52e111c204e.tar.gz` |
-| SHA-256 | `6541a3950c0b5b9727580b927ff31fb90d2f0c4ea789c4dea0083998e717f2ef` (also in `dependencies/lock.json`, `build.sh` and `docker/Dockerfile.dev`/`.centos`) |
+| Pinned | tag `openmcx-1.14.0-2` (commit `6e114d3cb` on branch `openmcx-1.14`), the tag of OpenMCS 2.0.0; between OpenMCS releases `main` pins a commit of `openmcx-1.14`, and the fork is tagged at the next release |
+| Archive | `https://github.com/openMCS/resiprocate/archive/refs/tags/openmcx-1.14.0-2.tar.gz` |
+| SHA-256 | `32500485c457e13761c5ee08b48c6871ecf815d9c23412d1da119ab0df3d7cae` (also in `dependencies/lock.json`, `build.sh` and `docker/Dockerfile.dev`/`.centos`) |
 
 Licence: the Vovida Software License 1.0 (BSD-style, with a clause on the name "VOCAL") for rutil, the stack and DUM;
 the bundled `rutil/dns/ares` is under the MIT-style c-ares licence. OpenMCS's commits are under the same licence.

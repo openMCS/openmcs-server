@@ -16,7 +16,7 @@ Built into the OpenMCS programs or their images (versions pinned in dependencies
 source archives are fetched from the listed upstream and verified by SHA-256):
 
   reSIProcate 1.14.0       Vovida Software License 1.0 (BSD-style)   https://github.com/resiprocate/resiprocate
-                           from OpenMCS's fork https://github.com/openMCS/resiprocate (commit 6e114d3cb, with
+                           from OpenMCS's fork https://github.com/openMCS/resiprocate (tag openmcx-1.14.0-2, with
                            OpenMCS's patches, dependencies/resiprocate); its bundled resolver (rutil/dns/ares) is
                            under the MIT-style c-ares licence. The licence text is resiprocate-LICENSE.md in each image.
   hostap MILENAGE (src/crypto/milenage.c and .h of hostap_2_11, unmodified, in dependencies/hostap)

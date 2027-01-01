@@ -265,6 +265,7 @@ int free_port() {
 struct MockPcf {
   int fd = -1, port = 0;
   std::atomic<bool> stop{false}, fail_create{false}, no_goaway{false};
+  std::atomic<int> refuse{0}, refuse_with{503}, slow_ms{0};  // the next requests to refuse, how; the time one answer takes
   std::mutex mutex;
   std::vector<std::string> requests;
   std::thread thread;
@@ -292,6 +293,11 @@ struct MockPcf {
     {
       std::lock_guard lock(mutex);
       requests.push_back(r.method + " " + r.path + " " + r.body);
+    }
+    if (slow_ms) std::this_thread::sleep_for(std::chrono::milliseconds(slow_ms.exchange(0)));
+    if (refuse > 0) {
+      refuse--;
+      return {refuse_with, {}, {}};
     }
     if (r.method == "POST" && r.path == "/npcf-policyauthorization/v1/app-sessions") {
       if (fail_create) return {503, {}, {}};
@@ -393,7 +399,7 @@ void test_client() {
   auto cfg = PcfConfig::parse({{"enabled", true}, {"pcf_uri", "http://127.0.0.1:" + std::to_string(pcf.port)}, 
                                {"notif_bind", "127.0.0.1:" + std::to_string(notif)},
                                {"notif_uri_base", "http://127.0.0.1:" + std::to_string(notif) + "/n5"},
-                               {"ue_subnets", {"12.1.1.0/24"}}});
+                               {"ue_subnets", {"12.1.1.0/24"}}, {"retries", 0}});
   PolicyAuthorizationClient client(cfg);
   assert(client.covers("12.1.1.5") && !client.covers("172.20.0.5"));
 
@@ -524,13 +530,95 @@ void test_unreachable() {
   const int notif = free_port();
   auto cfg = PcfConfig::parse({{"enabled", true}, {"pcf_uri", "http://127.0.0.1:" + std::to_string(free_port())},
                                {"notif_bind", "127.0.0.1:" + std::to_string(notif)}, {"timeout_ms", 300},
+                               {"retries", 1}, {"retry_ms", 20},
                                {"notif_uri_base", "http://127.0.0.1:" + std::to_string(notif)}});
   PolicyAuthorizationClient client(cfg);
   const auto began = std::chrono::steady_clock::now();
   client.open("d", request());
   assert(std::chrono::steady_clock::now() - began < 50ms);
-  const auto events = pump(client, 1);
-  assert(events.size() == 1 && events[0].kind == Event::Kind::create_failed && !events[0].detail.empty());
+  const auto events = pump(client, 2);
+  assert(events.size() == 2 && events[0].kind == Event::Kind::retrying);
+  assert(events[1].kind == Event::Kind::create_failed && !events[1].detail.empty());
+}
+
+// A request that failed for a passing reason is sent again.
+void test_retries() {
+  using K = Event::Kind;
+  MockPcf pcf;
+  auto cfg = PcfConfig::parse({{"enabled", true}, {"pcf_uri", "http://127.0.0.1:" + std::to_string(pcf.port)},
+                               {"notif_bind", "127.0.0.1:" + std::to_string(free_port())}, {"timeout_ms", 300},
+                               {"retries", 2}, {"retry_ms", 100}, {"notif_uri_base", "http://127.0.0.1:9/n5"}});
+  PolicyAuthorizationClient client(cfg);
+  std::size_t before = 0;
+  const auto sent = [&] { return pcf.seen().size() - before; };
+  const auto mark = [&] { before = pcf.seen().size(); };
+  const auto kinds = [](const std::vector<Event> &events) {
+    std::vector<K> out;
+    for (const auto &e : events) out.push_back(e.kind);
+    return out;
+  };
+
+  // Refused twice, then accepted, with the waits doubling; what changed meanwhile is in the create that is accepted.
+  pcf.refuse = 2;
+  const auto began = std::chrono::steady_clock::now();
+  client.open("a", request());
+  auto events = pump(client, 1);
+  client.refresh("a", request("emergency"));
+  events = pump(client, 3, events);
+  assert((kinds(events) == std::vector{K::retrying, K::retrying, K::created}) && events[0].status == 503);
+  assert(std::chrono::steady_clock::now() - began >= 300ms);
+  assert(sent() == 3 && pcf.seen().back().find("PRIO_16") != std::string::npos);
+  std::this_thread::sleep_for(50ms);
+  assert(client.poll().empty() && sent() == 3 && client.status().at("active") == 1);
+
+  // An update and a delete, also when no answer came.
+  mark();
+  pcf.refuse = 1;
+  client.refresh("a", request());
+  assert((kinds(pump(client, 2)) == std::vector{K::retrying, K::updated}) && sent() == 2);
+  mark();
+  pcf.slow_ms = 500;
+  client.close("a");
+  assert((kinds(pump(client, 2)) == std::vector{K::retrying, K::deleted}) && sent() == 2 && client.keys().empty());
+
+  // Given up after the last attempt.
+  mark();
+  pcf.refuse = 3;
+  client.open("b", request());
+  assert((kinds(pump(client, 3)) == std::vector{K::retrying, K::retrying, K::create_failed}) && sent() == 3);
+  client.close("b");
+  assert(client.keys().empty());
+
+  // The call ends while the create waits: nothing more is sent. While an update waits: the delete only.
+  mark();
+  pcf.refuse = 1;
+  client.open("c", request());
+  pump(client, 1);
+  client.close("c");
+  assert(client.keys().empty());
+  std::this_thread::sleep_for(200ms);
+  assert(client.poll().empty() && sent() == 1);
+  client.open("d", request());
+  pump(client, 1);
+  mark();
+  pcf.refuse = 1;
+  client.refresh("d", request("emergency"));
+  pump(client, 1);
+  client.close("d");
+  assert((kinds(pump(client, 1)) == std::vector{K::deleted}) && sent() == 2);
+
+  // A clear refusal is not repeated, nor is a create the PCF may have got: it could open a second session.
+  mark();
+  pcf.refuse_with = 403;
+  pcf.refuse = 1;
+  client.open("e", request());
+  assert((kinds(pump(client, 1)) == std::vector{K::create_failed}));
+  pcf.slow_ms = 500;
+  client.open("f", request());
+  assert((kinds(pump(client, 1)) == std::vector{K::create_failed}));
+  std::this_thread::sleep_for(300ms);
+  assert(client.poll().empty() && sent() == 2);
+  assert(client.status().at("retries") == 8 && client.status().at("failed") == 3);
 }
 }  // namespace
 
@@ -543,5 +631,6 @@ int main() {
   test_idle_connection(true);
   test_idle_connection(false);
   test_unreachable();
+  test_retries();
   std::cout << "af tests passed\n";
 }

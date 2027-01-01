@@ -7,7 +7,7 @@
 
 Run against a fixture prepared with --pcf --priority --floor-queue --private-call:
 mock-pcf (tests/integration/mock_pcf.go) records every request over HTTP/2 cleartext
-and can send notifications to the server. Check IDs N5-01..N5-07 are listed in
+and can send notifications to the server. Check IDs N5-01..N5-09 are listed in
 docs/architecture/5g-ims-mcx-functional-entities.md (OpenMCS N5 AF).
 """
 import argparse
@@ -234,14 +234,15 @@ def main():
         time.sleep(1)
         check('N5-06 no second delete of the terminated app session', len(deletes(mark)) == 2, deletes(mark))
 
-        # N5-07 the PCF refuses: best effort, the call is set up anyway and nothing is deleted.
+        # N5-07 the PCF refuses every attempt: best effort, the call is set up anyway and nothing is deleted.
+        attempts = 1 + pcf_cfg.get('retries', 4)
         mock('/mock/config', dict(fail_create=True))
         mark = len(requests())
         failed_before = pcf_status().get('failed', 0)
         command('client-a', f"private {ids['client-b']} auto")
         wait('N5-07 private call active despite the refusal', lambda: all(status(r).get('call_state') == 'active'
                                                                          for r in ('client-a', 'client-b')))
-        wait('N5-07 both creates refused with 503', lambda: len(creates(mark)) == 2 and
+        wait('N5-07 both creates refused with 503, each time', lambda: len(creates(mark)) == 2 * attempts and
              all(r['status'] == 503 for r in creates(mark)) and pcf_status().get('failed', 0) - failed_before == 2)
         command('client-a', 'hangup')
         wait('N5-07 the call ended', lambda: idle('client-a', 'client-b'))
@@ -249,10 +250,22 @@ def main():
         check('N5-07 nothing to delete', not deletes(mark) and not pcf_status().get('sessions'), requests()[mark:])
         mock('/mock/config', dict(fail_create=False))
 
+        # N5-09 the PCF refuses for a moment: the creates, and then a delete, are sent again and accepted.
+        mock('/mock/config', dict(fail_next=2))
+        mark = len(requests())
+        command('client-a', f"private {ids['client-b']} auto")
+        wait('N5-09 both app sessions created at the second attempt', lambda: pcf_status().get('active') == 2 and
+             sorted(r['status'] for r in creates(mark)) == [201, 201, 503, 503])
+        mock('/mock/config', dict(fail_next=1))
+        mark = len(requests())
+        command('client-a', 'hangup')
+        wait('N5-09 both deleted, one at the second attempt', lambda: sorted(r['status'] for r in deletes(mark)) == [204, 204, 503]
+             and not pcf_status().get('sessions'))
+
         # Overall: every created app session was deleted exactly once.
         everything = requests()
         created = {r['id'] for r in everything if r['method'] == 'POST' and r['path'] == BASE and r['status'] == 201}
-        deleted = [r['id'] for r in everything if r['path'].endswith('/delete')]
+        deleted = [r['id'] for r in everything if r['path'].endswith('/delete') and r['status'] == 204]
         observations['totals'] = dict(created=len(created), deleted=len(deleted), patched=len(patches()))
         check('N5-08 every app session deleted exactly once', sorted(deleted) == sorted(created), observations['totals'])
         result['passed'] = True

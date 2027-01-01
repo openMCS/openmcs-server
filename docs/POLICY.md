@@ -18,6 +18,13 @@ Policy requests are best effort by default: when the PCF or PCRF refuses or does
 `"required": true` releases such a leg instead (BYE with Reason cause 503). `"release_on_terminate": true` also
 releases a leg whose policy session the network ends.
 
+On N5, a request that fails for a passing reason (the PCF does not answer or cannot be reached, or answers 429, 500, 502,
+503 or 504) is sent again, up to `retries` times (4 by default): first after `retry_ms` (500), then each time after twice
+the last wait, 7.5 s in all. The event is `pcf_request_retry`. Until the last attempt the leg counts as neither
+authorised nor refused, also with `"required": true`. Any other refusal is final. So is a create the PCF may have got without
+the server seeing the answer (a timeout, 502, 504): a second one could open a second session for the same media. Rx requests
+are not sent again.
+
 ## What is requested
 
 The AF never sends a QCI or 5QI. Policy control picks it from the application identifier and the media type, by

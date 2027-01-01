@@ -207,7 +207,7 @@ On the phone, select the former access point name again and turn Wi-Fi on.
 
 | Part | What it does with the call's flow | Not covered |
 |---|---|---|
-| MCPTT server, PCF | Audio becomes a PCC rule with 5QI 65, ARP 3 and 41 kbit/s, guaranteed (GFBR) and at most (MFBR) | A failed request to the PCF is not sent again (see below) |
+| MCPTT server, PCF | Audio becomes a PCC rule with 5QI 65, ARP 3 and 41 kbit/s, guaranteed (GFBR) and at most (MFBR) | A PCF that stays unreachable for longer than about 8 s (see below) |
 | SMF | One QoS rule with three packet filters: speech (RTP), RTCP and floor control | Several QoS rules for one flow |
 | UPF | Downlink: puts only the packets that match the filters in QFI 2, all others in the default flow | It does not enforce the 41 kbit/s, and does not send the call's packets before others when it is overloaded itself |
 | gNB (OCUDU) | A bearer of its own for QFI 2 (RLC UM: late speech is not sent again) about 40 ms after the core's request; served before the UE's default bearer in the downlink; removed at the end of the call | Several UEs that compete for the cell; refusing or pre-empting a flow (ARP) when the cell is full; whether the 41 kbit/s are guaranteed; handover |
@@ -223,10 +223,10 @@ the SMF must combine them.
 
 ### What is still missing
 
-- **No second attempt towards the PCF.** If the request at the start of the call fails, the whole call stays on the default
-  flow. If the request at the end fails, the 5QI 65 flow stays until the UE connects again. Both happened in our tests, each
-  time with the first or second request after a restart of the PCF. The server's log shows `pcf_app_session_create_failed`
-  or `pcf_app_session_delete_failed`.
+- **A PCF that does not recover in time.** The server sends a failed request again, four times within about 8 s
+  ([POLICY.md](../../../docs/POLICY.md)). If the one at the start of the call still fails, or the PCF got it but its answer was
+  lost, the whole call stays on the default flow. If the one at the end still fails, the 5QI 65 flow stays until the UE connects
+  again. The server's log then shows `pcf_app_session_create_failed` or `pcf_app_session_delete_failed`.
 - **Bit rates.** The UPF does not enforce the 41 kbit/s, and whether the gNB guarantees them was not tested.
 - **Several UEs.** One UE was tested. Not tested: UEs that compete for the cell, a cell that refuses or pre-empts a flow
   (ARP), an emergency call that raises the priority, and handover.

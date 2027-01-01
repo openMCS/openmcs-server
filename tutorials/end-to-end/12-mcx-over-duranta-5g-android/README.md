@@ -192,5 +192,5 @@ number of packets sent to the UE. The averages, with the lowest and highest run 
 - **Two flows on one bearer.** With a 5QI 69 default flow, 5QI 65 has no effect on the radio (see above).
 - **Release of a flow on a shared bearer.** The patch releases a bearer with its last flow. A flow that leaves a
   bearer other flows still use is not unmapped in the UE.
-- **Everything in [tutorial 11's list](../11-mcx-over-ocudu-5g-android/README.md#what-is-still-missing)** except its last point: no second
-  attempt towards the PCF, bit rates, MCVideo and MCData. [Tutorial 13](../13-two-phones-dispatcher-5g/README.md) has two UEs.
+- **Everything in [tutorial 11's list](../11-mcx-over-ocudu-5g-android/README.md#what-is-still-missing)** except its last point: a PCF that
+  does not recover in time, bit rates, MCVideo and MCData. [Tutorial 13](../13-two-phones-dispatcher-5g/README.md) has two UEs.

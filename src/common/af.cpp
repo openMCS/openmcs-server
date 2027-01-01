@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <utility>
 
 namespace mcx::af {
 namespace {
@@ -114,6 +115,8 @@ PcfConfig PcfConfig::parse(const Json &j) {
   c.required = j.value("required", false);
   c.release_on_terminate = j.value("release_on_terminate", false);
   c.timeout_ms = j.value("timeout_ms", c.timeout_ms);
+  c.retries = j.value("retries", c.retries);
+  c.retry_ms = j.value("retry_ms", c.retry_ms);
   const auto prio_map = j.value("prio_map", Json::object());
   for (const auto &[name, value] : prio_map.items()) {
     if (name != "normal" && name != "imminent" && name != "emergency")
@@ -130,6 +133,7 @@ PcfConfig PcfConfig::parse(const Json &j) {
   if (!c.sd.empty() && !std::regex_match(c.sd, std::regex("[0-9a-fA-F]{6}")))
     throw std::runtime_error("invalid pcf.snssai.sd");
   if (!c.audio_bw_kbps || !c.timeout_ms) throw std::runtime_error("invalid pcf bandwidth or timeout");
+  if (c.retries > 10 || !c.retry_ms || c.retry_ms > 60000) throw std::runtime_error("invalid pcf.retries or retry_ms");
   if (c.enabled && c.pcf_uri.empty() && c.nrf_uri.empty())
     throw std::runtime_error("pcf.enabled needs pcf_uri or nrf_uri");
   if (c.notif_bind.find(':') == std::string::npos) throw std::runtime_error("pcf.notif_bind is host:port");
@@ -329,6 +333,7 @@ const char *event_name(Event::Kind k) {
   case Event::Kind::delete_failed: return "pcf_app_session_delete_failed";
   case Event::Kind::notified: return "pcf_notification";
   case Event::Kind::terminated: return "pcf_termination_requested";
+  case Event::Kind::retrying: return "pcf_request_retry";
   }
   return "pcf_event";
 }
@@ -390,11 +395,40 @@ void PolicyAuthorizationClient::refresh(const std::string &key, const SessionReq
 void PolicyAuthorizationClient::close(const std::string &key) {
   const auto it = entries_.find(key);
   if (it == entries_.end()) return;
-  dispatch(key, it->second, it->second.life.stop());
-  if (it->second.life.finished()) {
-    by_notif_.erase(it->second.notif_id);
-    entries_.erase(it);
+  stop(key, it->second);
+  if (it->second.life.finished()) forget(key);
+}
+void PolicyAuthorizationClient::forget(const std::string &key) {
+  const auto it = entries_.find(key);
+  by_notif_.erase(it->second.notif_id);
+  entries_.erase(it);
+}
+// The leg is gone or the PCF ends the session. A create or update that waits to be sent again is dropped: the one was
+// never accepted, so there is nothing to delete, and the other no longer matters.
+void PolicyAuthorizationClient::stop(const std::string &key, Entry &entry) {
+  dispatch(key, entry, entry.life.stop());
+  if (entry.waiting != Op::create && entry.waiting != Op::update) return;
+  const auto dropped = entry.waiting;
+  entry.waiting = Op::none;
+  entry.tries = 0;
+  dispatch(key, entry, dropped == Op::create ? entry.life.created(false, {}) : entry.life.updated(false));
+}
+// Whether the failed request of this result is to be sent again: poll() does so when its wait is over. The life of the
+// session stands still until then, as if the answer had not come yet.
+bool PolicyAuthorizationClient::send_again(const Result &r, Entry &entry, std::vector<Event> &events) {
+  const bool wanted = r.op == Op::remove || !entry.life.stopping();
+  if (!r.again || !wanted || entry.tries >= cfg_.retries) {
+    entry.tries = 0;
+    return false;
   }
+  const auto wait = std::chrono::milliseconds(static_cast<std::int64_t>(cfg_.retry_ms) << entry.tries);
+  entry.tries++;
+  entry.waiting = r.op;
+  entry.retry_at = std::chrono::steady_clock::now() + wait;
+  retried_++;
+  events.push_back({Event::Kind::retrying, r.key, entry.life.id(),
+                    r.error + "; again in " + std::to_string(wait.count()) + " ms", r.status, r.body});
+  return true;
 }
 void PolicyAuthorizationClient::dispatch(const std::string &key, Entry &entry, Op op) {
   while (op == Op::update) {
@@ -432,6 +466,7 @@ std::vector<Event> PolicyAuthorizationClient::poll() {
     const auto it = entries_.find(r.key);
     if (it == entries_.end()) continue;
     auto &e = it->second;
+    if (send_again(r, e, events)) continue;
     const bool ok = r.error.empty() && r.status >= 200 && r.status < 300;
     Event ev{Event::Kind::created, r.key, e.life.id(), r.error, r.status, r.body};
     if (r.op == Op::create) {
@@ -457,10 +492,13 @@ std::vector<Event> PolicyAuthorizationClient::poll() {
       events.push_back(ev);
       e.life.removed();
     }
-    if (e.life.finished()) {
-      by_notif_.erase(e.notif_id);
-      entries_.erase(it);
-    }
+    if (e.life.finished()) forget(r.key);
+  }
+  const auto now = std::chrono::steady_clock::now();
+  for (auto &[key, e] : entries_) {
+    if (e.waiting == Op::none || now < e.retry_at) continue;
+    // With what is wanted by now: a create or update is built anew.
+    dispatch(key, e, std::exchange(e.waiting, Op::none));
   }
   for (auto &n : notifications) {
     if (n.kind == "rejected") {
@@ -474,11 +512,8 @@ std::vector<Event> PolicyAuthorizationClient::poll() {
     if (n.kind == "terminate") {
       terminated_++;
       events.push_back({Event::Kind::terminated, key, e.life.id(), n.body.value("termCause", std::string{}), 0, n.body});
-      dispatch(key, e, e.life.terminated());
-      if (e.life.finished()) {
-        by_notif_.erase(e.notif_id);
-        entries_.erase(key);
-      }
+      stop(key, e);
+      if (e.life.finished()) forget(key);
     } else {
       notified_++;
       std::string what;
@@ -506,7 +541,7 @@ Json PolicyAuthorizationClient::status() const {
   }
   return {{"enabled", true}, {"active", active}, {"sessions", sessions}, {"opened", opened_}, {"created", created_},
           {"updated", updated_}, {"deleted", deleted_}, {"failed", failed_}, {"notifications", notified_},
-          {"terminations", terminated_}};
+          {"terminations", terminated_}, {"retries", retried_}};
 }
 std::vector<Event> PolicyAuthorizationClient::shutdown(std::chrono::milliseconds wait) {
   for (const auto &key : keys()) close(key);
@@ -540,6 +575,7 @@ PolicyAuthorizationClient::Result PolicyAuthorizationClient::perform(const Job &
     const auto root = pcf_root();
     if (root.empty()) {
       result.error = "no PCF: NRF discovery found none";
+      result.again = true;
       return result;
     }
     url = root + "/npcf-policyauthorization/v1/app-sessions";
@@ -601,6 +637,12 @@ PolicyAuthorizationClient::Result PolicyAuthorizationClient::perform(const Job &
   curl_slist_free_all(headers);
   if (code != CURLE_OK) {
     result.error = std::string(method) + " " + url + ": " + curl_easy_strerror(code);
+    // An update or a delete may be repeated. A create only if the PCF cannot have got it: a second one would open a
+    // second session for the same media, and the first could not be deleted, its id being unknown.
+    curl_off_t sending = 0;
+    curl_easy_getinfo(c, CURLINFO_PRETRANSFER_TIME_T, &sending);
+    result.again = job.op != Op::create || !sending || code == CURLE_SEND_ERROR;
+    if (job.op != Op::none) discovered_.clear();  // the PCF may have moved: ask the NRF again
     return result;
   }
   long version = 0;
@@ -615,6 +657,9 @@ PolicyAuthorizationClient::Result PolicyAuthorizationClient::perform(const Job &
   if (result.body.is_discarded()) result.body = nullptr;
   if (result.status >= 300) {
     result.error = method + " " + url + ": HTTP " + std::to_string(result.status);
+    // Overload and passing errors (TS 29.500 clause 5.2.7.2); a gateway's 502 or 504 leaves open whether the PCF got it.
+    const auto s = result.status;
+    result.again = s == 429 || s == 500 || s == 503 || (job.op != Op::create && (s == 502 || s == 504));
     if (result.body.is_object() && result.body.contains("detail"))
       result.error += " " + result.body.at("detail").dump();
   }

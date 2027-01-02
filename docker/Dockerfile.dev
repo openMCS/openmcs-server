@@ -4,7 +4,7 @@
 
 # The Ubuntu release (UBUNTU) and its pinned image (BASE_IMAGE) come from dependencies/lock.json; tools/build-images
 # --ubuntu passes both. The package names of each release are in docker/packages.
-ARG BASE_IMAGE=ubuntu:26.04@sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78
+ARG BASE_IMAGE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 FROM ${BASE_IMAGE}
 ARG UBUNTU=26.04
 ENV DEBIAN_FRONTEND=noninteractive
@@ -14,9 +14,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends $(packages "$UB
 # Pinned sources and toolchains, fetched and verified by the build (docker/fetch; DEPS_MIRROR for offline builds).
 # tools/check-dependencies.py keeps these arguments equal to dependencies/lock.json.
 ARG DEPS_MIRROR=
-ARG GO_FILE=go1.27.1.linux-amd64.tar.gz
-ARG GO_URL=https://go.dev/dl/go1.27.1.linux-amd64.tar.gz
-ARG GO_SHA256=63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445
+ARG GO_FILE=go1.27.5.linux-amd64.tar.gz
+ARG GO_URL=https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 ARG RESIPROCATE_FILE=resiprocate-openmcx-1.14.0-2.tar.gz
 ARG RESIPROCATE_URL=https://github.com/openMCS/resiprocate/archive/refs/tags/openmcx-1.14.0-2.tar.gz
 ARG RESIPROCATE_SHA256=32500485c457e13761c5ee08b48c6871ecf815d9c23412d1da119ab0df3d7cae

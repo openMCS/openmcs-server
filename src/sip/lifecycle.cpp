@@ -16,7 +16,11 @@
 #include "resip/stack/Transport.hxx"
 #include "rutil/DataStream.hxx"
 #include "rutil/Log.hxx"
+#include "rutil/dns/AresDns.hxx"
+#include "rutil/dns/ExternalDnsFactory.hxx"
 
+#include <netdb.h>
+#include <netinet/in.h>
 #include <sys/epoll.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -27,6 +31,31 @@
 
 namespace mcx {
 namespace {
+
+//------------------------------------------------------------------------------
+// The stack's name lookups (RFC 3263 section 4.2). reSIProcate asks the DNS server for a name as it is written, and
+// for an A record without an answer it takes the hosts file. Here it takes the system's resolver instead, which reads
+// the hosts file and also applies the search domains of resolv.conf: in Kubernetes "sip-core" is known to the DNS only
+// as sip-core.<namespace>.svc.cluster.local. The name in the request stays the one TLS verifies.
+class SystemResolver : public resip::AresDns {
+public:
+  bool hostFileLookup(const char *target, in_addr &address) override {
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    addrinfo *found = nullptr;
+    if (getaddrinfo(target, nullptr, &hints, &found) != 0 || found == nullptr) return false;
+    address = reinterpret_cast<const sockaddr_in *>(found->ai_addr)->sin_addr;
+    freeaddrinfo(found);
+    return true;
+  }
+};
+
+//------------------------------------------------------------------------------
+// Helper: gives every stack a SystemResolver (the stack owns it).
+class SystemResolverCreator : public resip::ExternalDnsCreator {
+public:
+  resip::ExternalDns *createExternalDns() override { return std::make_unique<SystemResolver>().release(); }
+};
 
 //------------------------------------------------------------------------------
 // Helper: what a SIP message is, for the log: the method and Request-URI, or the status.
@@ -137,6 +166,8 @@ void SipEngine::Impl::start() {
     return true;
   }();
   (void)logging;
+  static SystemResolverCreator resolver;
+  resip::ExternalDnsFactory::setExternalCreator(&resolver);
   poll_group.reset(resip::FdPollGrp::create("epoll"));
   resip::SipStackOptions options;
   options.mPollGrp = poll_group.get();

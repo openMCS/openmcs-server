@@ -8,13 +8,14 @@
 #   docker build -f tutorials/end-to-end/01-mcx-over-wlan-android/setup/Dockerfile -t openmcx-setup:TAG .          (from the repository root)
 
 FROM python:3.12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ca-certificates curl openssl \
     && rm -rf /var/lib/apt/lists/*
 
-# The generator renders docker/compose/compose.yaml with Docker Compose (no Docker daemon is needed for that); the
-# version and checksum of dependencies/lock.json.
-ARG COMPOSE_URL=https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-x86_64
-ARG COMPOSE_SHA256=dba9d98e1ba5bfe11d88c99b9bd32fc4a0624a30fafe68eea34d61a3e42fd372
+# The generator renders docker/compose/compose.yaml with Docker Compose (no Docker daemon is needed for that).
+# The labs run the version of dependencies/lock.json; this one goes out with the image, so it follows the security
+# updates.
+ARG COMPOSE_URL=https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64
+ARG COMPOSE_SHA256=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
 RUN mkdir -p /opt/mcxserver/.cache/deps \
     && curl -fsSL -o /opt/mcxserver/.cache/deps/docker-compose-linux-x86_64 "$COMPOSE_URL" \
     && echo "$COMPOSE_SHA256  /opt/mcxserver/.cache/deps/docker-compose-linux-x86_64" | sha256sum -c - \

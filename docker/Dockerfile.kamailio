@@ -17,7 +17,7 @@
 # applied to it (/usr/src/kamailio-patches).
 
 ARG DEV_IMAGE=openmcx-dev:0.7
-ARG RUNTIME_BASE=ubuntu:26.04@sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78
+ARG RUNTIME_BASE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG UBUNTU=26.04
 
 FROM ${DEV_IMAGE} AS build
@@ -90,8 +90,10 @@ ARG UBUNTU
 ARG KAMAILIO_FILE=kamailio-6.1.4.tar.gz
 ENV DEBIAN_FRONTEND=noninteractive
 COPY docker/packages /usr/local/bin/packages
-RUN apt-get update && apt-get install -y --no-install-recommends $(packages "$UBUNTU" kamailio) \
-    && rm -rf /var/lib/apt/lists/*
+# The security updates since the base image was made; pebble (a service manager of that image, not a package) is not
+# used here.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends $(packages "$UBUNTU" kamailio) \
+    && rm -rf /var/lib/apt/lists/* /usr/bin/pebble
 COPY --from=build /opt/kamailio /opt/kamailio
 COPY --from=build /install/doc/COPYING /usr/share/doc/kamailio/COPYING
 COPY --from=build /src/${KAMAILIO_FILE} /usr/src/${KAMAILIO_FILE}

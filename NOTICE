@@ -34,7 +34,7 @@ source archives are fetched from the listed upstream and verified by SHA-256):
   Go standard library      BSD-3-Clause             https://go.dev
   go-sql-driver/mysql      MPL-2.0                  https://github.com/go-sql-driver/mysql
   filippo.io/edwards25519  BSD-3-Clause             https://github.com/FiloSottile/edwards25519
-  Docker Compose 2.40.3 (setup image only)
+  Docker Compose 5.8.1 (setup image only)
                            Apache-2.0               https://github.com/docker/compose
   Python 3.12 (setup image, python:3.12-slim)
                            PSF-2.0                  https://www.python.org

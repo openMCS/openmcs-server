@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "platform": "linux/amd64",
-  "base_image": "ubuntu:26.04@sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78",
+  "base_image": "ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd",
   "base_images": {
-    "24.04": "ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3",
-    "26.04": "ubuntu:26.04@sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78"
+    "24.04": "ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09",
+    "26.04": "ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
   },
   "software": [
     {
@@ -15,10 +15,10 @@
       "use": "image"
     },
     {
-      "file": "go1.27.1.linux-amd64.tar.gz",
-      "url": "https://go.dev/dl/go1.27.1.linux-amd64.tar.gz",
-      "sha256": "63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445",
-      "bytes": 70553950,
+      "file": "go1.27.5.linux-amd64.tar.gz",
+      "url": "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",
+      "sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+      "bytes": 70771336,
       "use": "image"
     },
     {

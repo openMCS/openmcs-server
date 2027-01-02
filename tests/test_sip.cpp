@@ -11,6 +11,8 @@
 #include "mcx/sip.hpp"
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -35,6 +37,8 @@
 namespace {
 
 int failures = 0;
+// A name that only the system's resolver knows (getaddrinfo below), as 127.0.0.1.
+constexpr const char *test_name = "sip-core.invalid";
 volatile std::sig_atomic_t poll_signal_received = 0;
 
 //------------------------------------------------------------------------------
@@ -1399,6 +1403,56 @@ void test_request_on_wire_at_return() {
 }
 
 //------------------------------------------------------------------------------
+// The system's resolver in place of the C library's, for test_name alone.
+extern "C" int getaddrinfo(const char *name, const char *service, const addrinfo *hints, addrinfo **result) {
+  using Function = int (*)(const char *, const char *, const addrinfo *, addrinfo **);
+  static const auto system = reinterpret_cast<Function>(::dlsym(RTLD_NEXT, "getaddrinfo"));
+  if (name != nullptr && std::string(name) == test_name) name = "127.0.0.1";
+  return system(name, service, hints, result);
+}
+
+//------------------------------------------------------------------------------
+// RFC 3263 section 4.2: a SIP core whose name only the system's resolver knows (a Kubernetes Service by its short name,
+// found through the search domains) is reached.
+void test_next_hop_by_system_resolver() {
+  const int listener = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  const int yes = 1;
+  (void)::setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(15074);
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (listener < 0 || ::bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0 ||
+      ::listen(listener, 1) != 0) {
+    check(false, "test listener on 127.0.0.1:15074");
+    if (listener >= 0) ::close(listener);
+    return;
+  }
+  mcx::SipConfig config;
+  config.listen_address = "127.0.0.1";
+  config.advertise_address = "127.0.0.1";
+  config.listen_port = 15073;
+  config.core_uri = std::string("sip:") + test_name + ":15074;transport=tcp";
+  config.identity = "sip:name@openmcx.test";
+  config.tls.enabled = false;
+  config.tls.ca_file.clear();
+  config.tls.cert_file.clear();
+  config.tls.key_file.clear();
+  mcx::SipEngine engine(config, {});
+  engine.start();
+  engine.request("MESSAGE", "sip:peer@openmcx.test", "text/plain", "text", {}, [](const mcx::SipResponse &) {});
+  bool reached = false;
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (!reached && std::chrono::steady_clock::now() < end) {
+    engine.poll(std::chrono::milliseconds(10));
+    pollfd item{listener, POLLIN, 0};
+    reached = ::poll(&item, 1, 0) > 0;
+  }
+  check(reached, "a next hop whose name only the system's resolver knows is reached");
+  ::close(listener);
+}
+
+//------------------------------------------------------------------------------
 // The SIP message log of log level debug (src/sip/lifecycle.cpp, docs/USAGE.md section 7): a MESSAGE to the engine
 // itself over debug TCP gives a "SIP ->" and a "SIP <-" line for the request and for its 200, each with the method or
 // status, From, To, Call-ID, CSeq, the peer, the transport and the size; the body is never written.
@@ -2216,6 +2270,7 @@ int main() {
   test_tls_and_identity_configuration_are_required();
   test_native_mutual_tls_request_callbacks_when_configured();
   test_request_on_wire_at_return();
+  test_next_hop_by_system_resolver();
   test_sip_message_log();
   test_reliable_provisional_and_early_update();
   test_reliable_provisional_holds_2xx();

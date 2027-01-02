@@ -24,9 +24,9 @@ ARG RUNTIME_IMAGE=quay.io/centos/centos:stream10-minimal@sha256:3c35d4bea3ef4ccc
 # programs and their unit tests; stripped copies in /install/stripped, the libraries to copy in /install/libs.
 FROM ${BUILDER_IMAGE} AS build
 ARG DEPS_MIRROR=
-ARG GO_FILE=go1.27.1.linux-amd64.tar.gz
-ARG GO_URL=https://go.dev/dl/go1.27.1.linux-amd64.tar.gz
-ARG GO_SHA256=63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445
+ARG GO_FILE=go1.27.5.linux-amd64.tar.gz
+ARG GO_URL=https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 ARG RESIPROCATE_FILE=resiprocate-openmcx-1.14.0-2.tar.gz
 ARG RESIPROCATE_URL=https://github.com/openMCS/resiprocate/archive/refs/tags/openmcx-1.14.0-2.tar.gz
 ARG RESIPROCATE_SHA256=32500485c457e13761c5ee08b48c6871ecf815d9c23412d1da119ab0df3d7cae

@@ -15,7 +15,7 @@
 # machine code is the same -O2 build), plus curl and Python for the lab's health checks.
 
 ARG DEV_IMAGE=openmcx-dev:0.7
-ARG RUNTIME_BASE=ubuntu:26.04@sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78
+ARG RUNTIME_BASE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 # The Ubuntu release of RUNTIME_BASE and of the development image; its package names are in docker/packages.
 ARG UBUNTU=26.04
 
@@ -54,8 +54,10 @@ FROM ${RUNTIME_BASE} AS runtime
 ARG UBUNTU
 ENV DEBIAN_FRONTEND=noninteractive UBUNTU=${UBUNTU}
 COPY docker/packages /usr/local/bin/packages
-RUN apt-get update && apt-get install -y --no-install-recommends $(packages "$UBUNTU" runtime) \
-    && rm -rf /var/lib/apt/lists/*
+# The security updates since the base image was made; pebble (a service manager of that image, not a package) is not
+# used here.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends $(packages "$UBUNTU" runtime) \
+    && rm -rf /var/lib/apt/lists/* /usr/bin/pebble
 COPY tools/healthcheck.py /healthcheck.py
 WORKDIR /workspace
 # The licence of OpenMCS and the third-party notices, in every image (NOTICE lists the sources).
